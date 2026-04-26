@@ -185,7 +185,7 @@ for i in range(3):
     perturbed_parameters[i] += 1e5
     perturbed_parameters[i+3] += 1e1
 
-perturbed_parameters[6] += 1e5
+perturbed_parameters[6] += 1e6
 parameters_to_estimate.parameter_vector = perturbed_parameters
 
 # Create input object for covariance analysis
@@ -218,7 +218,7 @@ plt.show()
 
 
 # Create input object for the estimation
-convergence_checker = estimation_analysis.estimation_convergence_checker(maximum_iterations=5)
+convergence_checker = estimation_analysis.estimation_convergence_checker(maximum_iterations=6)
 estimation_input = estimation_analysis.EstimationInput(
     simulated_observations,
     convergence_checker=convergence_checker)
@@ -321,3 +321,23 @@ cbar.set_label("Time since first observation [s]")
 plt.tight_layout()
 plt.show()
 
+# residuals history plot
+residual_history = estimation_output.residual_history
+
+fig, ((ax1, ax2), (ax3, ax4), (ax5, ax6)) = plt.subplots(3, 2, figsize=(9, 9))
+subplots_list = [ax1, ax2, ax3, ax4, ax5, ax6]
+for i in range(6):
+    res_u = residual_history[0::2, i]
+    res_v = residual_history[1::2, i]
+    subplots_list[i].scatter(t_rel, res_u, color="steelblue", s=12, label="u")
+    subplots_list[i].scatter(t_rel, res_v, color="tomato", s=12, label="v")
+    subplots_list[i].axhline(1, color="red", linestyle="--", linewidth=1)
+    subplots_list[i].axhline(-1, color="red", linestyle="--", linewidth=1)
+    subplots_list[i].set_ylabel("Observation Residual [px]")
+    subplots_list[i].set_title("Iteration " + str(i + 1))
+    subplots_list[i].legend()
+
+ax5.set_xlabel("Time since start [s]")
+ax6.set_xlabel("Time since start [s]")
+plt.tight_layout()
+plt.show()
