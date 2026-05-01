@@ -3,9 +3,9 @@ requires = ["setuptools"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "Asteroid Eyes Tool" # Think of a cooler name later
+name = "NABOO" # Numerical_Asteroid_Body_Optical_Observation
 version = "0.0"
-requires-python = ">= 3.12" # May work with lower versions
+requires-python = ">= 3.11" # May work with lower versions
 authors = [
   { name = "Diogo Spinola", email = "D.G.LINODESOUSASPINOLA@student.tudelft.nl" },
 ]
