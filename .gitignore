@@ -1,1 +1,11 @@
 .vscode
+NABOO.egg-info
+__pycache__
+.ipynb_checkpoints
+*.pyc
+*.pyo
+*.pyd
+*.so
+*.dylib
+*.egg
+*.egg-info
