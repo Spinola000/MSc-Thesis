@@ -4,7 +4,7 @@ This script performs the following steps:
 - Simulation of pixel observations of a spacecraft by the camera
 - Estimation of the spacecraft's initial state from the simulated observations
 """
-from tudatpy.dynamics.environment_setup.cameras import pinhole_camera
+from tudatpy.dynamics.environment_setup.vehicle_systems import pinhole_camera
 from tudatpy.astro.time_representation import DateTime
 from tudatpy.astro.element_conversion import keplerian_to_cartesian
 import tudatpy.dynamics.environment_setup as es
@@ -69,9 +69,9 @@ bodies = es.create_system_of_bodies(body_settings)
 camera_settings_2 = pinhole_camera("camera_2", np.array([0.0, -np.pi/2, 0.0]), focal_lengths=(1000, 1000), optical_center=(2000,2000))
 es.add_camera(bodies.get("spacecraft_2"), camera_settings_2)
 
-observable_position = bodies.get("spacecraft_2").get_camera("camera_1").calculateObservableBodyFixedPosition(np.array([-1,1,1]))
+observable_position = bodies.get("spacecraft_2").system_models.get_camera("camera_1").calculateObservableBodyFixedPosition(np.array([-1,1,1]))
 print(observable_position)
-observable_position_2 = bodies.get("spacecraft_2").get_camera("camera_2").calculateObservableInertialPosition(np.array([-1,1,1]), 0.0)
+observable_position_2 = bodies.get("spacecraft_2").system_models.get_camera("camera_2").calculateObservableInertialPosition(np.array([-1,1,1]), 0.0)
 print(observable_position_2)
 
 bodies_to_propagate = ["spacecraft"]
