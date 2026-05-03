@@ -14,5 +14,21 @@ authors = [
 where = ["src"]
 
 [tool.ruff]
-# Allow lines to be as long as 120.
-line-length = 120
+# Allow lines to be as long as 100.
+line-length = 100
+indent-width = 4
+extend-select = ["E", "F"]
+ignore = []
+
+[tool.ruff.format]
+# Like Black, use double quotes for strings.
+quote-style = "double"
+
+# Like Black, indent with spaces, rather than tabs.
+indent-style = "space"
+
+# Like Black, respect magic trailing commas.
+skip-magic-trailing-comma = false
+
+# Like Black, automatically detect the appropriate line ending.
+line-ending = "auto"
