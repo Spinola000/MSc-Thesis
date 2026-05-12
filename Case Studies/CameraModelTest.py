@@ -105,8 +105,8 @@ propagator_settings = ps.propagator.translational(
 )
 
 linkEnds = {
-    observable_models_setup.links.LinkEndType.observer: observable_models_setup.links.body_component_link_end_id("spacecraft_2", "camera_2"),
-    observable_models_setup.links.LinkEndType.observed_body: observable_models_setup.links.body_origin_link_end_id("spacecraft"),
+    observable_models_setup.links.LinkEndType.receiver: observable_models_setup.links.body_reference_point_link_end_id("spacecraft_2", "camera_2"),
+    observable_models_setup.links.LinkEndType.transmitter: observable_models_setup.links.body_origin_link_end_id("spacecraft"),
 }
 
 # Create link and observation settings for each observable
@@ -120,7 +120,6 @@ observation_simulation_settings = observations_setup.observations_simulation_set
     observable_models_setup.model_settings.camera_pixels_type,
     link_definition,
     observation_times,
-    observable_models_setup.links.LinkEndType.observer
 )
 
 # Add Gaussian noise to the simulated observations
