@@ -111,13 +111,13 @@ linkEnds = {
 
 # Create link and observation settings for each observable
 link_definition = observable_models_setup.links.LinkDefinition(linkEnds)
-observation_settings_list = [observable_models_setup.model_settings.camera_pixels(link_definition)]
+observation_settings_list = [observable_models_setup.model_settings.pixel_coordinates(link_definition)]
 
 # Define observation simulation times for each link (separated by steps of 1 minute)
 buffer = 60.0
 observation_times = np.arange(t_init + buffer, t_final, 60)
 observation_simulation_settings = observations_setup.observations_simulation_settings.tabulated_simulation_settings(
-    observable_models_setup.model_settings.camera_pixels_type,
+    observable_models_setup.model_settings.pixel_coordinates_type,
     link_definition,
     observation_times,
 )
@@ -127,7 +127,7 @@ noise_level = 1 # px
 observations_setup.random_noise.add_gaussian_noise_to_observable(
     [observation_simulation_settings],
     noise_level,
-    observable_models_setup.model_settings.camera_pixels_type,
+    observable_models_setup.model_settings.pixel_coordinates_type,
 )
 
 # Create viability settings
@@ -152,7 +152,7 @@ estimator = estimation_analysis.Estimator(
     observation_settings_list,
     propagator_settings)
 
-pixels_parser = observations.observations_processing.observation_parser(observable_models_setup.model_settings.camera_pixels_type)
+pixels_parser = observations.observations_processing.observation_parser(observable_models_setup.model_settings.pixel_coordinates_type)
 
 simulated_observations = observations_setup.observations_wrapper.simulate_observations(
     [observation_simulation_settings],

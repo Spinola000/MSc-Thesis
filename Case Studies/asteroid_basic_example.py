@@ -284,7 +284,7 @@ link_defenitions = [
 ]
 # %% Observation settings
 observation_settings = [
-    observable_models_setup.model_settings.camera_pixels(
+    observable_models_setup.model_settings.pixel_coordinates(
         link_defenitions[i]
     ) for i in range(number_of_random_hopping_targets)
 ]
@@ -310,7 +310,7 @@ observation_times = [
 # %% Create tabulated observation simulation settings
 observations_simulation_settings = [
     observations_setup.observations_simulation_settings.tabulated_simulation_settings(
-        observable_models_setup.model_settings.camera_pixels_type,
+        observable_models_setup.model_settings.pixel_coordinates_type,
         link_defenitions[i],
         observation_times[i],
         observable_models_setup.links.LinkEndType.receiver
@@ -332,7 +332,7 @@ noise_level_pixels = 0.1 # px
 observations_setup.random_noise.add_gaussian_noise_to_observable(
     observations_simulation_settings,
     noise_level_pixels,
-    observable_models_setup.model_settings.camera_pixels_type,
+    observable_models_setup.model_settings.pixel_coordinates_type,
 )
 
 noise_level_cartesian = 0.1 # m
@@ -375,7 +375,7 @@ fig, ax = plot_pixel_coordinates(simulated_observations, color_skip=1)
 fig.show()
 # %% Add weights to the observations, for the estimation.
 pixels_parser = observations_processing.observation_parser(
-    observable_models_setup.model_settings.camera_pixels_type)
+    observable_models_setup.model_settings.pixel_coordinates_type)
 
 cartesian_parser = observations_processing.observation_parser(
     observable_models_setup.model_settings.position_observable_type)
