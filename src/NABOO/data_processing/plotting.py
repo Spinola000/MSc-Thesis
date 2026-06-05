@@ -16,101 +16,99 @@ from NABOO.data_processing.data_handling import get_state_history_per_body
 import numpy as np
 from matplotlib import pyplot as plt
 
+
+def _plot_bodies_on_3d_ax(
+    ax: plt.Axes,
+    state_history_per_body: dict[str, dict[float, np.ndarray]],
+    bodies: list[str],
+    mark_size: int,
+) -> None:
+    color_cycle = plt.rcParams["axes.prop_cycle"].by_key().get("color", [])
+    first_markers_added = False
+    for i, body in enumerate(bodies):
+        body_history = state_history_per_body.get(body, {})
+        if not body_history:
+            continue
+        positions = np.array([s[:3] for s in body_history.values()])
+        color = color_cycle[i % len(color_cycle)] if color_cycle else None
+        ax.plot(positions[:, 0], positions[:, 1], positions[:, 2], label=body, color=color)
+        start_label: str | None = "Initial time" if not first_markers_added else None
+        end_label: str | None = "Final time" if not first_markers_added else None
+        ax.scatter(*positions[0], color="g", marker="o", s=mark_size, label=start_label)
+        ax.scatter(*positions[-1], color="r", marker="x", s=mark_size, label=end_label)
+        first_markers_added = True
+
+
 def trajectory_3d(
-    state_history: dict[str, np.ndarray] | dict[str, dict[str, np.ndarray]],
+    state_history: dict[str, np.ndarray] | dict[str, dict[float, np.ndarray]],
     names_bodies: list[str],
     central_body_name: str,
     mark_size: int = 50,
     *,
-    bodies_to_plot: list[str] | None = None
-    ) -> tuple[plt.Figure, plt.Axes]:
-    if bodies_to_plot is not None:
+    bodies_to_plot: list[str] | None = None,
+) -> tuple[plt.Figure, plt.Axes]:
+    # Convert combined format to per-body if needed
+    first_value = next(iter(state_history.values()))
+    if isinstance(first_value, dict):
+        state_history_per_body = state_history
+    else:
         state_history_per_body = get_state_history_per_body(state_history, names_bodies)
-        state_history = {}
-        for i, body in enumerate(bodies_to_plot):
-            for epoch, state in state_history_per_body[body].items():
-                if epoch not in state_history:
-                    state_history[epoch] = np.zeros(len(bodies_to_plot) * 6)
-                state_history[epoch][i * 6 : i * 6 + 6] = state
-        names_bodies = bodies_to_plot
 
-    fig, ax = tudat_trajectory_3d(
-        state_history,
-        names_bodies,
-        central_body_name=central_body_name,
-    )
-    fig.set_dpi(200)
+    bodies = bodies_to_plot if bodies_to_plot is not None else list(state_history_per_body.keys())
 
-    states = np.array(list(state_history.values()))
-    
-    for i in range(len(names_bodies)):
-        body_states = states[:, i * 6 : i * 6 + 6]
-        if not np.all(np.isnan(body_states)):
-            start_index = np.where(~np.isnan(body_states))[0][0]
-        else:
-            continue
-        start = body_states[start_index, :3]
-        end = body_states[-1, :3]
+    fig = plt.figure(dpi=200)
+    ax = fig.add_subplot(111, projection="3d")
 
-        if i == 0:
-            ax.scatter(*start, color="g", marker="o", s=mark_size, label="Initial time")
-            ax.scatter(*end, color="r", marker="x", s=mark_size, label="Final time")
-        else:
-            ax.scatter(*start, color="g", marker="o", s=mark_size)
-            ax.scatter(*end, color="r", marker="x", s=mark_size)
+    ax.scatter(0, 0, 0, color="k", s=mark_size * 2, label=central_body_name)
+    _plot_bodies_on_3d_ax(ax, state_history_per_body, bodies, mark_size)
 
+    ax.set_xlabel("x [m]")
+    ax.set_ylabel("y [m]")
+    ax.set_zlabel("z [m]")
     ax.legend()
+
     return fig, ax
 
+
 def trajectory_3d_no_identification(
-    state_history: dict[str, np.ndarray],
+    state_history: dict[str, np.ndarray] | dict[str, dict[float, np.ndarray]],
     name_bodies: list[str],
     bodies_to_identify: list[str],
     central_body_name: str,
     mark_size: int = 50,
 ) -> tuple[plt.Figure, plt.Axes]:
-    state_history_per_body = get_state_history_per_body(state_history, name_bodies)
-
-    identified_bodies = [body for body in name_bodies if body in bodies_to_identify]
-    other_bodies = [body for body in name_bodies if body not in bodies_to_identify]
-
-    if identified_bodies:
-        identified_state_history: dict[float, np.ndarray] = {}
-        for i, body in enumerate(identified_bodies):
-            for epoch, state in state_history_per_body[body].items():
-                if epoch not in identified_state_history:
-                    identified_state_history[epoch] = np.zeros(len(identified_bodies) * 6)
-                identified_state_history[epoch][i * 6 : i * 6 + 6] = state
-
-        fig, ax = tudat_trajectory_3d(
-            identified_state_history,
-            identified_bodies,
-            central_body_name=central_body_name,
-        )
+    # Convert combined format to per-body if needed
+    first_value = next(iter(state_history.values()))
+    if isinstance(first_value, dict):
+        state_history_per_body = state_history
     else:
-        fig = plt.figure()
-        ax = fig.add_subplot(111, projection="3d")
+        state_history_per_body = get_state_history_per_body(state_history, name_bodies)
 
-    # Plot non-identified bodies manually
-    if other_bodies:
-        other_bodies_color = "tab:gray"
-        for body in other_bodies:
-            states = np.array([state[:3] for state in state_history_per_body[body].values()])
-            if states.size > 0 and not np.all(np.isnan(states)):
-                ax.plot(states[:, 0], states[:, 1], states[:, 2],
-                       color=other_bodies_color, linestyle="--", linewidth=1.5, alpha=0.5)
+    all_bodies = list(state_history_per_body.keys())
+    identified_bodies = [b for b in all_bodies if b in bodies_to_identify]
+    other_bodies = [b for b in all_bodies if b not in bodies_to_identify]
 
-    fig.set_dpi(200)
+    fig = plt.figure(dpi=200)
+    ax = fig.add_subplot(111, projection="3d")
+
+    ax.scatter(0, 0, 0, color="k", s=mark_size * 2, label=central_body_name)
+    _plot_bodies_on_3d_ax(ax, state_history_per_body, identified_bodies, mark_size)
+
+    other_bodies_color = "tab:gray"
+    for body in other_bodies:
+        positions = np.array([s[:3] for s in state_history_per_body[body].values()])
+        if positions.size > 0:
+            ax.plot(positions[:, 0], positions[:, 1], positions[:, 2],
+                    color=other_bodies_color, linestyle="--", linewidth=1.5, alpha=0.5)
+
+    ax.set_xlabel("x [m]")
+    ax.set_ylabel("y [m]")
+    ax.set_zlabel("z [m]")
 
     handles, labels = ax.get_legend_handles_labels()
-    filtered = [
-        (handle, label)
-        for handle, label in zip(handles, labels)
-        if label and label != "_nolegend_"
-    ]
+    filtered = [(h, l) for h, l in zip(handles, labels) if l and l != "_nolegend_"]
     if filtered:
-        filtered_handles, filtered_labels = zip(*filtered)
-        ax.legend(filtered_handles, filtered_labels)
+        ax.legend(*zip(*filtered))
 
     return fig, ax
 

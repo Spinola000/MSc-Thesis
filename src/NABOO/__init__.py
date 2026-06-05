@@ -10,3 +10,4 @@ Scope: MSc Thesis, Delft University of Technology, 2026
 from pathlib import Path
 
 DATA_DIR = Path(__file__).parent.parent.parent / "data"
+OUTPUT_DIR = Path(__file__).parent.parent.parent / "output"
