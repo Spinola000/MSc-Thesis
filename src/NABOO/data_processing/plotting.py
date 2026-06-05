@@ -8,16 +8,32 @@ from tudatpy.plotting import trajectory_3d as tudat_trajectory_3d  # noqa: F401
 from tudatpy.estimation.observations import observations_processing, ObservationCollection
 from tudatpy.estimation import observable_models_setup
 from tudatpy.estimation.estimation_analysis import CovarianceAnalysisOutput
+from tudatpy.dynamics.parameters import EstimatableParameterSet
+from tudatpy.dynamics import parameters_setup
+
+from NABOO.data_processing.data_handling import get_state_history_per_body
 
 import numpy as np
 from matplotlib import pyplot as plt
 
 def trajectory_3d(
-    state_history: dict[str, np.ndarray],
+    state_history: dict[str, np.ndarray] | dict[str, dict[str, np.ndarray]],
     names_bodies: list[str],
     central_body_name: str,
-    mark_size: int = 50
+    mark_size: int = 50,
+    *,
+    bodies_to_plot: list[str] | None = None
     ) -> tuple[plt.Figure, plt.Axes]:
+    if bodies_to_plot is not None:
+        state_history_per_body = get_state_history_per_body(state_history, names_bodies)
+        state_history = {}
+        for i, body in enumerate(bodies_to_plot):
+            for epoch, state in state_history_per_body[body].items():
+                if epoch not in state_history:
+                    state_history[epoch] = np.zeros(len(bodies_to_plot) * 6)
+                state_history[epoch][i * 6 : i * 6 + 6] = state
+        names_bodies = bodies_to_plot
+
     fig, ax = tudat_trajectory_3d(
         state_history,
         names_bodies,
@@ -46,36 +62,85 @@ def trajectory_3d(
     ax.legend()
     return fig, ax
 
+def trajectory_3d_no_identification(
+    state_history: dict[str, np.ndarray],
+    name_bodies: list[str],
+    bodies_to_identify: list[str],
+    central_body_name: str,
+    mark_size: int = 50,
+) -> tuple[plt.Figure, plt.Axes]:
+    state_history_per_body = get_state_history_per_body(state_history, name_bodies)
+
+    identified_bodies = [body for body in name_bodies if body in bodies_to_identify]
+    other_bodies = [body for body in name_bodies if body not in bodies_to_identify]
+
+    if identified_bodies:
+        identified_state_history: dict[float, np.ndarray] = {}
+        for i, body in enumerate(identified_bodies):
+            for epoch, state in state_history_per_body[body].items():
+                if epoch not in identified_state_history:
+                    identified_state_history[epoch] = np.zeros(len(identified_bodies) * 6)
+                identified_state_history[epoch][i * 6 : i * 6 + 6] = state
+
+        fig, ax = tudat_trajectory_3d(
+            identified_state_history,
+            identified_bodies,
+            central_body_name=central_body_name,
+        )
+    else:
+        fig = plt.figure()
+        ax = fig.add_subplot(111, projection="3d")
+
+    # Plot non-identified bodies manually
+    if other_bodies:
+        other_bodies_color = "tab:gray"
+        for body in other_bodies:
+            states = np.array([state[:3] for state in state_history_per_body[body].values()])
+            if states.size > 0 and not np.all(np.isnan(states)):
+                ax.plot(states[:, 0], states[:, 1], states[:, 2],
+                       color=other_bodies_color, linestyle="--", linewidth=1.5, alpha=0.5)
+
+    fig.set_dpi(200)
+
+    handles, labels = ax.get_legend_handles_labels()
+    filtered = [
+        (handle, label)
+        for handle, label in zip(handles, labels)
+        if label and label != "_nolegend_"
+    ]
+    if filtered:
+        filtered_handles, filtered_labels = zip(*filtered)
+        ax.legend(filtered_handles, filtered_labels)
+
+    return fig, ax
+
+
 
 def plot_pixel_coordinates(
     simulated_observations: ObservationCollection,
     color_skip: int = 0,
+    *,
+    bodies_to_plot: list[str] | None = None
 ) -> tuple[plt.Figure, plt.Axes]:
     pixels_parser = observations_processing.observation_parser(
-        observable_models_setup.model_settings.camera_pixels_type
+        observable_models_setup.model_settings.pixel_coordinates_type
         )
     simulated_pixels_observations = simulated_observations.get_single_observation_sets(
         pixels_parser
-        )
+    )
+    number_of_observations = len(simulated_pixels_observations)
 
-    fig, ax = plt.subplots(2, 1, figsize=(8, 10), dpi = 100)
+    fig, ax = plt.subplots(1, 1, figsize=(16 + 2*number_of_observations//30, 14), constrained_layout=True, dpi=100)
 
     default_colors = plt.rcParams["axes.prop_cycle"].by_key().get("color", [])
     if default_colors:
         color_offset = max(0, color_skip) % len(default_colors)
         shifted_colors = default_colors[color_offset:] + default_colors[:color_offset]
-        ax[1].set_prop_cycle(color=shifted_colors)
+        ax.set_prop_cycle(color=shifted_colors)
 
     # Pixel evolution in time
     for observation_set in simulated_pixels_observations:
         observations = np.array(observation_set.computed_observations)
-        if observations.size == 0:
-            t_rel = []
-        else:
-            t_rel = [
-                time.to_float() - observation_set.observation_times[0]
-                .to_float() for time in observation_set.observation_times
-                ]
         observed_body = observation_set.link_definition.link_end_id(
             observable_models_setup.links.LinkEndType.transmitter
             ).body_name
@@ -89,60 +154,59 @@ def plot_pixel_coordinates(
         else:
             u = np.array([])
             v = np.array([])
-        ax[0].plot(t_rel, u, label=f"u [px] ({observer} -> {observed_body})")
-        ax[0].plot(t_rel, v, label=f"v [px] ({observer} -> {observed_body})")
 
         # Pixel track in image plane
-        ax[1].scatter(u, v, label=f"{observer} -> {observed_body}", s=10)
+        if bodies_to_plot is None or (observed_body in bodies_to_plot):
+            ax.scatter(u, v, label=f"{observer} -> {observed_body}", s=10)
 
     first_obs_label_added = False
     last_obs_label_added = False
     for observation_set in simulated_pixels_observations:
         observations = np.array(observation_set.computed_observations)
-        if observations.size == 0:
+        observed_body = observation_set.link_definition.link_end_id(
+            observable_models_setup.links.LinkEndType.transmitter
+        ).body_name
+        if observations.size == 0 or (bodies_to_plot is not None and observed_body not in bodies_to_plot):
             continue
 
         u = observations[:, 0]
         v = observations[:, 1]
         first_label = "First observation" if not first_obs_label_added else None
         last_label = "Last observation" if not last_obs_label_added else None
-        ax[1].scatter(u[0], v[0], color="g", marker="o", s=50, label=first_label, zorder=5)
-        ax[1].scatter(u[-1], v[-1], color="r", marker="x", s=50, label=last_label, zorder=5)
+        ax.scatter(u[0], v[0], color="g", marker="o", s=50, label=first_label, zorder=5)
+        ax.scatter(u[-1], v[-1], color="r", marker="x", s=50, label=last_label, zorder=5)
         first_obs_label_added = True
         last_obs_label_added = True
 
-    ax[0].set_xlabel("Time since first observation [s]")
-    ax[0].set_ylabel("Pixel coordinate [px]")
-    ax[0].set_title("Pixel coordinates vs time")
-    ax[0].grid(True)
-    ax[0].legend(
-                loc="upper left",
-                bbox_to_anchor=(1.01, 1),
-                fontsize="medium",
-                title="Observation links"
-                )
+    ax.set_xlabel("u [px]")
+    ax.set_ylabel("v [px]")
+    ax.set_title("Pixel track in image plane")
+    ax.grid(True)
+    ax.legend(
+        loc="upper left",
+        bbox_to_anchor=(1.02, 1),
+        fontsize="medium",
+        title="Observation links",
+        ncol=number_of_observations//30 + 1,
+    )
 
-    ax[1].set_xlabel("u [px]")
-    ax[1].set_ylabel("v [px]")
-    ax[1].set_title("Pixel track in image plane")
-    ax[1].grid(True)
-    ax[1].legend(
-                loc="upper left",
-                bbox_to_anchor=(1.01, 1),
-                fontsize="medium",
-                title="Observation links"
-        )
-
-
-    plt.tight_layout()
     return fig, ax
 
+
 def plot_covariance_matrix(
-    covariance_output: CovarianceAnalysisOutput
+    covariance_output: CovarianceAnalysisOutput,
+    *,
+    index_start: int = 0,
+    size: int | None = None
 ) -> tuple[plt.Figure, plt.Axes]:
     fig, ax = plt.subplots(figsize=(8, 6))
-
-    plt.imshow((np.abs(covariance_output.correlations)), aspect='auto', interpolation='none')
+    if size is not None:
+        covariance_mat = covariance_output.correlations[
+            index_start:index_start+size, index_start:index_start+size
+        ]
+    else:
+        covariance_mat = covariance_output.correlations[index_start:, index_start:]
+    plt.imshow((np.abs(covariance_mat)), aspect='auto', interpolation='none')
     plt.colorbar()
 
     plt.title("Correlation Matrix")
@@ -160,7 +224,7 @@ def plot_pixels_residuals_history(
     number_of_iterations = residuals_history.shape[1]
 
     pixels_parser = observations_processing.observation_parser(
-        observable_models_setup.model_settings.camera_pixels_type
+        observable_models_setup.model_settings.pixel_coordinates_type
         )
 
     lengths = {}
@@ -177,13 +241,18 @@ def plot_pixels_residuals_history(
             lengths[f"{observer} -> {observed_body}"] = 2*len(observation_set.computed_observations)
             if observation_set.observation_times[0].to_float() < first_observation_time:
                 first_observation_time = observation_set.observation_times[0].to_float()
+    
+    for observation_set in simulated_observations.get_single_observation_sets(pixels_parser):
             observation_times.append(
                 [time.to_float() - first_observation_time
                 for time in observation_set.observation_times]
             )
 
     fig, axs = plt.subplots(
-        (number_of_iterations + 1)//2, 2, figsize=(8, 4 * ((number_of_iterations + 1)//2)), dpi=100
+        (number_of_iterations + 1)//2, 2,
+        figsize=(14, 5 * ((number_of_iterations + 1)//2)),
+        dpi=300,
+        constrained_layout=True
         )
     axs = axs.flatten()
 
@@ -210,9 +279,86 @@ def plot_pixels_residuals_history(
         axs[i].set_xlabel("Time since first observation [s]")
         axs[i].set_ylabel("Residual Value")
         axs[i].grid(True)
-        axs[i].legend()
         axs[i].set_yscale("log")
 
+    handles, labels = axs[1].get_legend_handles_labels()
+    fig.legend(
+        handles,
+        labels,
+        loc='upper center',
+        bbox_to_anchor=(1.1, 1),
+        fontsize="large",
+        title="Observation links"
+    )
     fig.tight_layout()
     
     return fig, axs
+
+def plot_spherical_harmonics_SNR(
+    estimated_parameters_set_per_case: dict[str, EstimatableParameterSet],
+    noise_per_case: dict[str, np.ndarray],
+    thruth_parameters: np.ndarray,
+    central_body_name: str,
+    maximum_degree: int,
+    maximum_order: int,
+) -> tuple[plt.Figure, np.ndarray]:
+    if set(estimated_parameters_set_per_case.keys()) != set(noise_per_case.keys()):
+        raise ValueError(
+            "The keys of estimated_parameters_set_per_case and noise_per_case must be the same."
+        )
+    fig, ax = plt.subplots(1, 2, figsize=(10, 6), dpi=300, constrained_layout=True)
+    for case, estimated_parameters in estimated_parameters_set_per_case.items():
+        
+        cosine_indices  =estimated_parameters.indices_for_parameter_type((
+                parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type
+                , (central_body_name, "")))[0]
+        if maximum_order >= 1 and maximum_degree >= 2:
+            sine_indices = estimated_parameters.indices_for_parameter_type((
+                parameters_setup.EstimatableParameterTypes.spherical_harmonics_sine_coefficient_block_type
+                , (central_body_name, "")))[0]
+        signal_zonal = np.empty(maximum_degree - 1)
+        noise_zonal = np.empty(maximum_degree - 1)
+        signal_tess_sect = np.empty(maximum_degree - 1)
+        noise_tess_sect = np.empty(maximum_degree - 1)
+        for degree in range(2, maximum_degree + 1):
+            degree_index = degree - 2
+            order_count = min(degree, maximum_order)
+            cosine_offset = sum(min(k, maximum_order) + 1 for k in range(2, degree))
+            signal_zonal[degree_index] = np.abs(thruth_parameters[cosine_indices[0] + cosine_offset])
+            noise_zonal[degree_index] = np.abs(noise_per_case[case][cosine_indices[0] + cosine_offset])
+
+            if degree >= 2 and maximum_order >= 1:
+                sine_offset = sum(min(k, maximum_order) for k in range(2, degree))
+                cosine_slice = slice(
+                    cosine_indices[0] + cosine_offset + 1,
+                    cosine_indices[0] + cosine_offset + order_count + 1,
+                )
+                sine_slice = slice(
+                    sine_indices[0] + sine_offset,
+                    sine_indices[0] + sine_offset + order_count,
+                )
+                signal_tess_sect[degree - 2] = np.sqrt(np.mean(
+                    thruth_parameters[cosine_slice] ** 2 + thruth_parameters[sine_slice] ** 2
+                ))
+                noise_tess_sect[degree - 2] = np.sqrt(np.mean(
+                    noise_per_case[case][cosine_slice] ** 2 + noise_per_case[case][sine_slice] ** 2
+                ))
+        ax[0].plot(range(2, maximum_degree + 1), signal_zonal / noise_zonal, label=case, marker="o")
+        ax[1].plot(range(2, maximum_degree + 1), signal_tess_sect / noise_tess_sect, label=case, marker="o")
+
+    ax[0].set_title("SNR of zonal coefficients")
+    ax[0].set_xlabel("Degree")
+    ax[0].set_ylabel("SNR")
+    ax[0].set_yscale("log")
+    ax[0].grid(True)
+    ax[0].legend()
+    
+    ax[1].set_title("SNR of tesseral and sectoral coefficients")
+    ax[1].set_xlabel("Degree")
+    ax[1].set_ylabel("SNR")
+    ax[1].set_yscale("log")
+    ax[1].grid(True)
+    ax[1].legend()
+    
+    return fig, ax
+    
