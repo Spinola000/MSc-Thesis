@@ -509,8 +509,8 @@ estimator = estimation_analysis.Estimator(
 
 # %% Get apriori covariance matrix for the estimation.
 inverse_apriori_covariance_per_type = {
-    parameters_setup.EstimatableParameterTypes.gravitational_parameter_type: lambda: [(gravitational_parameter_IOD[1]*10)**-2],
-    parameters_setup.EstimatableParameterTypes.initial_body_state_type: lambda: (gravitational_parameter_IOD[3]*10)**-2,
+    parameters_setup.EstimatableParameterTypes.gravitational_parameter_type: lambda: [(1)**-2],
+    parameters_setup.EstimatableParameterTypes.initial_body_state_type: lambda: (gravitational_parameter_IOD[3]*1e2)**-2,
     parameters_setup.EstimatableParameterTypes.arc_wise_initial_body_state_type:
         lambda: [500**-2]*3 + [1**-2]*3,
     parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type:
