@@ -212,12 +212,14 @@ simulation_body_acceleration_settings = {
 
 # %% integrator settings - these are shared between all arcs
 integrator_settings_multi_arcs = propagation_setup.integrator.runge_kutta_fixed_step_size(
-    initial_time_step=5.0,
-    coefficient_set=propagation_setup.integrator.rkf_45
+    initial_time_step=5,
+    coefficient_set=propagation_setup.integrator.rkf_45,
+    order_to_use = propagation_setup.integrator.OrderToIntegrate.higher
 )
 integrator_settings_single_arc = propagation_setup.integrator.runge_kutta_fixed_step_size(
     initial_time_step=100.0,
-    coefficient_set=propagation_setup.integrator.rkf_45
+    coefficient_set=propagation_setup.integrator.rkf_45,
+    order_to_use = propagation_setup.integrator.OrderToIntegrate.higher
 )
 
 # %% Create Simple Camera Pixels Simulator.
