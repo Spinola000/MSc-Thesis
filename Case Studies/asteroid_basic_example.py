@@ -369,21 +369,19 @@ fig.show()
 
 # %% Propagation settings for the estimator
 buffer_time = 1
-probe_initial_times = {
-    single_obs_set.link_definition.link_end_id(
-        observable_models_setup.links.LinkEndType.transmitter
-    ).body_name: single_obs_set.observation_times[0].to_float() - buffer_time
-    for single_obs_set in simulated_observations.get_single_observation_sets(pixels_parser)
-}
-
-probe_initial_states = {}
+probe_initial_times = {}
 for single_obs_set in simulated_observations.get_single_observation_sets(pixels_parser):
     observed_body = single_obs_set.link_definition.link_end_id(
         observable_models_setup.links.LinkEndType.transmitter
     ).body_name
-    probe_initial_states[observed_body] = bodies.get(observed_body).ephemeris.cartesian_state(
-        probe_initial_times[observed_body]
-    )
+    if observed_body not in probe_initial_times:
+        probe_initial_times[observed_body] = single_obs_set.observation_times[0].to_float() - buffer_time
+    elif single_obs_set.observation_times[0].to_float() - buffer_time < probe_initial_times[observed_body]:
+        probe_initial_times[observed_body] = single_obs_set.observation_times[0].to_float() - buffer_time
+
+probe_initial_states = {}
+for probe, initial_time in probe_initial_times.items():
+    probe_initial_states[probe] = bodies.get(probe).ephemeris.cartesian_state(initial_time)
 
 single_observation_sets = simulated_observations.get_single_observation_sets(pixels_parser)
 last_pixel_observation_time_per_probe = {
