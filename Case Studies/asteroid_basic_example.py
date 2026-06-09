@@ -361,7 +361,7 @@ fig, ax = plot_pixel_coordinates(simulated_observations, color_skip=1)
 fig.show()
 
 # %% Propagation settings for the estimator
-buffer_time = 10
+buffer_time = 1
 probe_initial_times = {
     single_obs_set.link_definition.link_end_id(
         observable_models_setup.links.LinkEndType.transmitter
