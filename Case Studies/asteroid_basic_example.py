@@ -298,6 +298,13 @@ time_until_first_observation = {
      for single_obs_set in simulated_observations.get_single_observation_sets(pixels_parser)
 }
 
+max_time_between_observations = {
+    single_obs_set.link_definition.link_end_id(
+        observable_models_setup.links.LinkEndType.transmitter
+    ).body_name: np.max(np.diff([t.to_float() for t in single_obs_set.observation_times])) if single_obs_set.number_of_observables > 1 else 0
+     for single_obs_set in simulated_observations.get_single_observation_sets(pixels_parser)
+}
+
 number_of_observations_per_probe = {
     single_obs_set.link_definition.link_end_id(
         observable_models_setup.links.LinkEndType.transmitter
