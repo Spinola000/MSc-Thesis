@@ -554,9 +554,34 @@ covariance_input.define_covariance_settings(
 
 covariance_output = estimator.compute_covariance(covariance_input)
 
+corr_per_probe = {}
+for i, probe in enumerate(observed_probes):
+    corr_per_probe[probe] = (
+        np.average(
+            np.abs(covariance_output.correlations)[i*6:i*6 + 3, i*6:i*6     +   3]
+        ),
+        np.average(
+            np.abs(covariance_output.correlations)[i*6 + 3:i*6 + 6, i*6 + 3:i*6 + 6]
+        )
+    )
+
 # %% Formal errors and covariance matrix
 formal_errors = covariance_output.formal_errors
 print(f'Formal Errors:\n{formal_errors}')
+
+formal_errors_per_probe = {
+    probe: formal_errors[i*6: (i+1)*6]
+    for i, probe in enumerate(observed_probes)
+}
+
+pre_estimation_true_errors = truth_parameters - parameters_to_estimate.parameter_vector
+print(f'True Errors:\n\n{pre_estimation_true_errors}\n')
+
+initial_true_errors_per_probe = {
+    probe: pre_estimation_true_errors[i*6: (i+1)*6]
+    for i, probe in enumerate(observed_probes)
+}
+
 
 fig, ax = plot_covariance_matrix(covariance_output)
 fig.show()
