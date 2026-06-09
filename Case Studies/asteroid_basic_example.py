@@ -7,6 +7,7 @@ development of the NABOO tool.
 import numpy as np
 
 from tudatpy.astro.time_representation import DateTime
+from tudatpy.astro.element_conversion import cartesian_to_keplerian
 from tudatpy.interface import spice
 from tudatpy.dynamics import environment_setup
 from tudatpy.dynamics import propagation_setup
@@ -53,8 +54,11 @@ load_all_spice_kernels()
 # Define the small body
 small_body_name = "Bennu"
 
+# Camera properties
+camera_sensor_size = (2592, 2192)
+
 # Settings for PROBES/Optical targets.
-number_of_random_hopping_targets = 1000
+number_of_random_hopping_targets = 200
 time_separation_between_probes = 10.1111111 # seconds
 time_until_first_launch = 10 # seconds, due to interpolation errors
 
@@ -62,7 +66,7 @@ time_until_first_launch = 10 # seconds, due to interpolation errors
 maximum_degree_to_estimate = 10
 maximum_order_to_estimate = 10
 
-observer_position_observations_available = True
+separate_processing_for_observer_positions = False
 
 # Initial and final epochs of the simulation.
 t_init = DateTime(2026, 4, 14 , 12, 0, 0).to_epoch()
@@ -86,17 +90,7 @@ R_small_body = spice.get_average_radius(small_body_name) + 30
 
 probes = [f"Probe-{i+1:0{int(np.log10(number_of_random_hopping_targets))+1}d}"
     for i in range(number_of_random_hopping_targets)]
-probe_initial_states = {probe: probe_initial_state
-for probe, probe_initial_state in zip(probes, gen_rnd_surface_initial_states(
-    number_of_initial_states=number_of_random_hopping_targets,
-    surface_radius=R_small_body + 5, # 10 m above the surface
-    latitude_range=(-90, 90), # degrees
-    longitude_range=(-180, 180), # degrees
-    speed_mean=0.1, # m/s
-    speed_std=0.02, # m/s
-    flight_path_angle_range=(10, 60), # degrees
-    seed=2003,
-))}
+
 probe_initial_times = {
     probe: t_init + time_until_first_launch + i*time_separation_between_probes
     for i, probe in enumerate(probes)
@@ -158,8 +152,21 @@ camera_settings = pinhole_camera(
     optical_center=(1296.0, 1096.0), # px
 )
 observer_settings.camera_settings = [camera_settings]
-observer_settings.ephemeris_settings = environment_setup.ephemeris.tabulated(
-    dict(), frame_origin=global_frame_origin, frame_orientation=global_frame_orientation
+kepler_ephemeris_settings = environment_setup.ephemeris.keplerian(
+    initial_keplerian_state = cartesian_to_keplerian(
+        observer_initial_state,
+        gravitational_parameter=body_settings.get(small_body_name).gravity_field_settings.gravitational_parameter
+    ),
+    initial_state_epoch = t_init,
+    central_body_gravitational_parameter=body_settings.get(small_body_name).gravity_field_settings.gravitational_parameter,
+    frame_origin=global_frame_origin,
+    frame_orientation=global_frame_orientation,
+)
+observer_settings.ephemeris_settings = environment_setup.ephemeris.tabulated_from_existing(
+    ephemeris_settings=kepler_ephemeris_settings,
+    start_time = t_init,
+    end_time = t_final,
+    time_step = 10.0,
 )
 # Set up the rotation model for the observer. 
 orientation = np.array([
@@ -177,6 +184,24 @@ for probe in probes:
 
 # %% Finally create the system of bodies.
 bodies = environment_setup.create_system_of_bodies(body_settings)
+
+# %%
+# Create probe initial states
+probe_initial_states = {probe: probe_initial_state
+for probe, probe_initial_state in zip(probes, gen_rnd_surface_initial_states(
+    number_of_initial_states=number_of_random_hopping_targets,
+    surface_radius=R_small_body + 5, # 10 m above the surface
+    latitude_range=(-90, 90), # degrees
+    longitude_range=(-180, 180), # degrees
+    speed_mean=0.06, # m/s
+    speed_std=0.04, # m/s
+    flight_path_angle_range=(30, 90), # degrees
+    seed=2003,
+    first_obs_visible=True,
+    sensor_size=camera_sensor_size,
+    list_of_observers=[bodies.get("Observer")],
+    initial_times=list(probe_initial_times.values()),
+))}
 
 # %% Probe acceleration settings for simulation.
 simulation_body_acceleration_settings = {
@@ -208,7 +233,7 @@ camera_pixels_simulator = SimpleCameraPixelsSimulator(
     general_acceleration_settings=simulation_body_acceleration_settings,
     integrator_settings_multi_arcs=integrator_settings_multi_arcs,
     integrator_settings_single_arc=integrator_settings_single_arc,
-    observer_positions_available=observer_position_observations_available,
+    observer_positions_available=True,
 )
 
 # %% Plot all trajectories in 3D, to check if everything went ok with the propagation.
@@ -250,7 +275,7 @@ noise_level_cartesian = 5 # m
 simulated_observations = camera_pixels_simulator.simulate_observations(
     noise_level=noise_level_pixels,
     time_between_observations=time_between_observations,
-    camera_sensor_size=(2592, 2192),
+    camera_sensor_size= camera_sensor_size,
     noise_level_observer_positions=noise_level_cartesian,
     time_between_position_observations=1,
 )
@@ -457,9 +482,10 @@ parameter_vector[gravitational_paramter_index] = (
     gravitational_parameter_IOD[0]
 )
 
-parameter_vector[:len(observer_initial_state)] = (
-   gravitational_parameter_IOD[2]
-)
+if not separate_processing_for_observer_positions:
+    parameter_vector[:len(observer_initial_state)] = (
+       gravitational_parameter_IOD[2]
+    )
 
 parameters_to_estimate.parameter_vector = parameter_vector
 

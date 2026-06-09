@@ -19,6 +19,7 @@ from tudatpy.dynamics.propagation_setup.acceleration import (
     AccelerationSettings
     )
 import tudatpy.dynamics.propagation_setup as propagation_setup
+from tudatpy.dynamics.environment import Body
 
 def gen_rnd_surface_initial_states(
     number_of_initial_states: int,
@@ -30,22 +31,56 @@ def gen_rnd_surface_initial_states(
     speed_std: float = 0.02,
     flight_path_angle_range: tuple[float, float] = (10, 30),
     heading_angle_range: tuple[float, float] = (0, 360),
-    seed: int|None = None
+    seed: int|None = None,
+    first_obs_visible: bool = False,
+    sensor_size: tuple[float, float]|None = None,
+    list_of_observers: list[Body] = [],
+    initial_times: list[float]|None = None
 ) -> list[np.ndarray]:
+    if first_obs_visible and not list_of_observers:
+        raise ValueError("List of observers must be provided if first_obs_visible is True")
+    if first_obs_visible and initial_times is None:
+        raise ValueError("Initial times must be provided if first_obs_visible is True")
+    if first_obs_visible and sensor_size is None:
+        raise ValueError("Sensor size must be provided if first_obs_visible is True")
     rand_gen = rnd.default_rng(seed)
     initial_states = []
-    for _ in range(number_of_initial_states):
-        initial_state = element_conversion.spherical_to_cartesian_elementwise(
-            radial_distance=surface_radius,
-            latitude=np.deg2rad(rand_gen.uniform(*latitude_range)),
-            longitude=np.deg2rad(rand_gen.uniform(*longitude_range)),
-            speed=rand_gen.normal(speed_mean, speed_std),
-            flight_path_angle=np.arccos(rand_gen.uniform(
-                np.cos(np.deg2rad(flight_path_angle_range[1])),
-                np.cos(np.deg2rad(flight_path_angle_range[0]))
-                )),
-            heading_angle=np.deg2rad(rand_gen.uniform(*heading_angle_range))
-        )
+    for i in range(number_of_initial_states):
+        initial_state_accepted = False
+        while not initial_state_accepted:
+            initial_state = element_conversion.spherical_to_cartesian_elementwise(
+                radial_distance=surface_radius,
+                latitude=np.deg2rad(rand_gen.uniform(*latitude_range)),
+                longitude=np.deg2rad(rand_gen.uniform(*longitude_range)),
+                speed=rand_gen.normal(speed_mean, speed_std),
+                flight_path_angle=np.arccos(rand_gen.uniform(
+                    np.cos(np.deg2rad(flight_path_angle_range[1])),
+                    np.cos(np.deg2rad(flight_path_angle_range[0]))
+                    )),
+                heading_angle=np.deg2rad(rand_gen.uniform(*heading_angle_range))
+            )
+            if not first_obs_visible:
+                initial_state_accepted = True
+            else:
+                for observer in list_of_observers:
+                    camera = list(observer.system_models.camera_dict.values())[0]
+                    observer_pos = observer.ephemeris.cartesian_position(initial_times[i])
+                    pos = initial_state[:3]
+                    rel_pos = pos - observer_pos
+                    rotation_matrix = observer.rotation_model.inertial_to_body_fixed_rotation(initial_times[i])
+                    rel_pos_body_fixed = rotation_matrix @ rel_pos
+                    camera_observation = camera.calculateObservableBodyFixedPosition(rel_pos_body_fixed)
+                    if (
+                            camera_observation[0] > 0 and
+                            camera_observation[0] < sensor_size[0] and
+                            camera_observation[1] > 0 and
+                            camera_observation[1] < sensor_size[1] and
+                            np.dot(pos[:3], observer_pos) > 0 # Target on observer side of asteroid
+                        ):
+                        initial_state_accepted = True
+                        break # Observed by at least one observer.
+
+                
         initial_states.append(initial_state)
 
     return initial_states
