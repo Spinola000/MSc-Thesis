@@ -94,12 +94,12 @@ def trajectory_3d_no_identification(
     ax.scatter(0, 0, 0, color="k", s=mark_size * 2, label=central_body_name)
     _plot_bodies_on_3d_ax(ax, state_history_per_body, identified_bodies, mark_size)
 
-    other_bodies_color = "tab:gray"
+    other_bodies_color = "tab:cyan"
     for body in other_bodies:
         positions = np.array([s[:3] for s in state_history_per_body[body].values()])
         if positions.size > 0:
             ax.plot(positions[:, 0], positions[:, 1], positions[:, 2],
-                    color=other_bodies_color, linestyle="--", linewidth=1.5, alpha=0.5)
+                    color=other_bodies_color, linestyle="--", linewidth=0.5, alpha=0.5)
 
     ax.set_xlabel("x [m]")
     ax.set_ylabel("y [m]")
