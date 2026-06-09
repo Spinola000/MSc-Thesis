@@ -398,7 +398,7 @@ estimator_propagator_settings = create_single_acceleration_propagator_settings(
     multi_arc_bodies_initial_states={
         probe: probe_initial_states[probe] for probe in observed_probes
     },
-    single_arc_bodies_initial_states={"Observer": observer_initial_state},
+    single_arc_bodies_initial_states={"Observer": observer_initial_state} if not separate_processing_for_observer_positions else {},
     body_acceleration_settings=estimator_body_acceleration_settings,
     global_initial_time=t_init,
     global_final_time=t_final,
