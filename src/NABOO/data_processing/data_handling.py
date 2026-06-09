@@ -4,6 +4,8 @@ This module contains tools for creation or handling data involved in the NABOO t
 """
 import numpy as np
 
+from dataclasses import dataclass
+
 from tudatpy.interface import spice
 from tudatpy.dynamics.propagation import MultiArcSimulationResults, HybridArcSimulationResults
 from tudatpy.astro.time_representation import Time
@@ -15,6 +17,12 @@ from tudatpy.estimation import observable_models_setup
 
 from NABOO import DATA_DIR
 
+@dataclass
+class ScenarioOutput:
+    """Class to store the output of a scenario simulation and estimation"""
+    truth_parameters: np.ndarray
+    estimated_parameters: EstimatableParameterSet
+    formal_errors: np.ndarray
 
 def load_all_spice_kernels() -> None:
     """ Load standard tudat spice kernels plus data folder spice kernels
