@@ -587,13 +587,14 @@ fig, ax = plot_covariance_matrix(covariance_output)
 fig.show()
 # %% Create the estimation input
 convergence_checker = estimation_analysis.estimation_convergence_checker(
-    maximum_iterations=20,
+    maximum_iterations=30,
     number_of_iterations_without_improvement=2
 )
 estimation_input = estimation_analysis.EstimationInput(
     simulated_observations,
     convergence_checker=convergence_checker,
-    inverse_apriori_covariance=inverse_apriori_covariance
+    inverse_apriori_covariance=inverse_apriori_covariance,
+    apply_final_parameter_correction=False,
     )
 
 # Set methodological options
