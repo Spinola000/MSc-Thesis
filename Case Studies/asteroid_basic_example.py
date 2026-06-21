@@ -816,12 +816,12 @@ formal_errors_harmonic_parameters = get_data_per_harmonic_parameter(
 
 for parameter, true_error in true_errors_harmonic_parameters.items():
     print(
-        f'True error for {"C" if parameter[0] == "cosine" else "S"}'
-        f'_{parameter[1]}_{parameter[2]}: {true_error}')
-    print(
         f"Value of {'C' if parameter[0] == 'cosine' else 'S'}_{parameter[1]}_{parameter[2]}"
         f": {true_values_of_harmonic_parameters[parameter]}"
     )
+    print(
+        f'True error for {"C" if parameter[0] == "cosine" else "S"}'
+        f'_{parameter[1]}_{parameter[2]}: {true_error}')
     print(
         f"Formal error for {'C' if parameter[0] == 'cosine' else 'S'}"
         f'_{parameter[1]}_{parameter[2]}: {formal_errors_harmonic_parameters[parameter]}'
