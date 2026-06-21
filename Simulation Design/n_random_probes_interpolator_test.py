@@ -13,7 +13,7 @@ from tudatpy.dynamics.simulator import create_dynamics_simulator
 from tudatpy.dynamics.environment import SystemOfBodies
 
 from NABOO import DATA_DIR
-from NABOO.data_processing.data_handling import load_all_spice_kernels
+from NABOO.data_processing.data_handling import load_all_spice_kernels, merge_all_arcs_state_history
 from NABOO.simulation.simulation_inputs import gen_rnd_surface_initial_states
 
 load_all_spice_kernels()
@@ -26,7 +26,7 @@ load_all_spice_kernels()
 small_body_name = "Bennu"
 base_frame_origin = small_body_name
 base_frame_orientation = "J2000"
-propagation_time = 3600 * 24  # seconds
+propagation_time = 3600  # seconds
 
 # Probe parameters
 number_of_probes = 50
@@ -37,22 +37,6 @@ benchmark_time_step = 10  # seconds
 integrator_to_use = propagation_setup.integrator.rk_4
 
 time_steps_to_test = [20, 30, 100, 200]
-
-# Interpolation methods to test
-interpolation_methods = {
-    "lagrange_4": {
-        "name": "Lagrange 4th order",
-        "interpolator": environment_setup.interpolation.lagrange(4),
-    },
-    "lagrange_6": {
-        "name": "Lagrange 6th order",
-        "interpolator": environment_setup.interpolation.lagrange(6),
-    },
-    "cubic_spline": {
-        "name": "Cubic Spline",
-        "interpolator": environment_setup.interpolation.cubic_spline(),
-    },
-}
 
 # ============================================================================
 # SETUP
@@ -74,9 +58,9 @@ probe_initial_states = {
             surface_radius=R_small_body,
             latitude_range=(-90, 90),
             longitude_range=(-180, 180),
-            speed_mean=0.1,
-            speed_std=0.02,
-            flight_path_angle_range=(10, 50),
+            speed_mean=0.6,
+            speed_std=0.04,
+            flight_path_angle_range=(30, 90),
             seed=2003,
         ),
     )
@@ -137,12 +121,12 @@ for probe in probes:
 
 benchmark_bodies = environment_setup.create_system_of_bodies(bodies_settings)
 
-benchmark_acceleration_models = propagation_setup.create_acceleration_models(
+benchmark_acceleration_models = {probe:propagation_setup.create_acceleration_models(
     benchmark_bodies,
-    {probe: acceleration_settings for probe in probes},
-    bodies_to_propagate=probes,
+    {probe: acceleration_settings},
+    bodies_to_propagate=[probe],
     central_bodies=[small_body_name]
-)
+) for probe in probes}
 
 integrator_settings = propagation_setup.integrator.runge_kutta_fixed_step(
     benchmark_time_step, integrator_to_use
@@ -152,7 +136,7 @@ benchmark_propagator_settings = propagation_setup.propagator.multi_arc(
     [
         propagation_setup.propagator.translational(
             [small_body_name],
-            benchmark_acceleration_models,
+            benchmark_acceleration_models[probe],
             [probe],
             probe_initial_states[probe],
             probe_initial_times[probe],
@@ -162,164 +146,159 @@ benchmark_propagator_settings = propagation_setup.propagator.multi_arc(
         )
         for probe in probes
     ],
-    transfer_propagator_settings=[]
 )
+benchmark_propagator_settings.processing_settings.set_integrated_result = True
 
 benchmark_dynamics_simulator = create_dynamics_simulator(
     benchmark_bodies,
     benchmark_propagator_settings,
 )
-benchmark_state_history_per_body = benchmark_dynamics_simulator.state_history_per_body
+benchmark_state_history_per_body = merge_all_arcs_state_history(
+    benchmark_dynamics_simulator.propagation_results,
+    multi_arc_bodies_per_arc=[[probe] for probe in probes]
+)
 
 # ============================================================================
 # TEST DIFFERENT INTERPOLATION METHODS
 # ============================================================================
 
-system_of_bodies_per_interpolation: dict[str, dict[int, SystemOfBodies]] = {}
-state_interpolation_errors_per_method = {}
+system_of_bodies_per_time_step: dict[int, SystemOfBodies] = {}
+state_interpolation_errors_per_method: dict[int, dict[str, np.ndarray]] = {}
 
-for interp_method_key, interp_config in interpolation_methods.items():
-    print(f"\nTesting interpolation method: {interp_config['name']}")
+for time_step in time_steps_to_test:
+    print(f"  Time step: {time_step} s")
 
-    system_of_bodies_per_interpolation[interp_method_key] = {}
-    state_interpolation_errors_per_method[interp_method_key] = {}
+    bodies_settings = environment_setup.get_default_body_settings(
+        bodies_to_create,
+        base_frame_origin,
+        base_frame_orientation,
+    )
 
-    for time_step in time_steps_to_test:
-        print(f"  Time step: {time_step} s")
+    bodies_settings.add_empty_settings(small_body_name)
+    bennu_settings = bodies_settings.get(small_body_name)
 
-        bodies_settings = environment_setup.get_default_body_settings(
-            bodies_to_create,
-            base_frame_origin,
-            base_frame_orientation,
+    bennu_settings.ephemeris_settings = environment_setup.ephemeris.direct_spice(
+        frame_orientation="J2000"
+    )
+
+    bennu_settings.rotation_model_settings = environment_setup.rotation_model.simple_from_spice(
+        "J2000",
+        small_body_name,
+        "IAU_Bennu",
+        t_init
+    )
+
+    bennu_settings.gravity_field_settings = (
+        environment_setup.gravity_field.from_file_spherical_harmonic(
+            str(DATA_DIR / "bennu_SH.txt"), 10, 10, small_body_name
         )
+    )
 
-        bodies_settings.add_empty_settings(small_body_name)
-        bennu_settings = bodies_settings.get(small_body_name)
+    for probe in probes:
+        bodies_settings.add_empty_settings(probe)
 
-        bennu_settings.ephemeris_settings = environment_setup.ephemeris.direct_spice(
-            frame_orientation="J2000"
-        )
+    bodies = environment_setup.create_system_of_bodies(bodies_settings)
 
-        bennu_settings.rotation_model_settings = environment_setup.rotation_model.simple_from_spice(
-            "J2000",
-            small_body_name,
-            "IAU_Bennu",
-            t_init
-        )
+    acceleration_models = {probe: propagation_setup.create_acceleration_models(
+        bodies,
+        {probe: acceleration_settings},
+        bodies_to_propagate=[probe],
+        central_bodies=[small_body_name]
+    ) for probe in probes}
 
-        bennu_settings.gravity_field_settings = (
-            environment_setup.gravity_field.from_file_spherical_harmonic(
-                str(DATA_DIR / "bennu_SH.txt"), 10, 10, small_body_name
+    integrator_settings = propagation_setup.integrator.runge_kutta_fixed_step(
+        time_step, integrator_to_use
+    )
+
+    propagator_settings = propagation_setup.propagator.multi_arc(
+        [
+            propagation_setup.propagator.translational(
+                [small_body_name],
+                acceleration_models[probe],
+                [probe],
+                probe_initial_states[probe],
+                probe_initial_times[probe],
+                integrator_settings,
+                termination_settings,
+                propagation_setup.propagator.cowell,
             )
+            for probe in probes
+        ],
+    )
+    propagator_settings.processing_settings.set_integrated_result = True
+
+    dynamics_simulator = create_dynamics_simulator(
+        bodies,
+        propagator_settings,
+    )
+
+    system_of_bodies_per_time_step[time_step] = bodies
+
+    # Compute interpolation errors
+    state_interpolation_errors_per_method[time_step] = {}
+
+    for probe in probes:
+        benchmark_times = np.array(
+            list(benchmark_state_history_per_body[probe].keys())
         )
+        errors = np.empty((benchmark_times.shape[0], 6))
+        for i, epoch in enumerate(benchmark_times):
+            benchmark_state = benchmark_state_history_per_body[probe][epoch]
+            interpolated_state = bodies.get(probe).ephemeris.cartesian_state(epoch)
+            errors[i] = benchmark_state - interpolated_state
 
-        for probe in probes:
-            bodies_settings.add_empty_settings(probe)
-
-        bodies = environment_setup.create_system_of_bodies(bodies_settings)
-
-        acceleration_models = propagation_setup.create_acceleration_models(
-            bodies,
-            {probe: acceleration_settings for probe in probes},
-            bodies_to_propagate=probes,
-            central_bodies=[small_body_name]
-        )
-
-        integrator_settings = propagation_setup.integrator.runge_kutta_fixed_step(
-            time_step, integrator_to_use
-        )
-
-        propagator_settings = propagation_setup.propagator.multi_arc(
-            [
-                propagation_setup.propagator.translational(
-                    [small_body_name],
-                    acceleration_models,
-                    [probe],
-                    probe_initial_states[probe],
-                    probe_initial_times[probe],
-                    integrator_settings,
-                    termination_settings,
-                    propagation_setup.propagator.cowell,
-                )
-                for probe in probes
-            ],
-            transfer_propagator_settings=[]
-        )
-        propagator_settings.processing_settings.set_integrated_result = True
-
-        dynamics_simulator = create_dynamics_simulator(
-            bodies,
-            propagator_settings,
-        )
-
-        system_of_bodies_per_interpolation[interp_method_key][time_step] = bodies
-
-        # Compute interpolation errors
-        state_interpolation_errors_per_method[interp_method_key][time_step] = {}
-
-        for probe in probes:
-            benchmark_times = np.array(
-                list(benchmark_state_history_per_body[probe].keys())
-            )
-            errors = np.empty((benchmark_times.shape[0], 6))
-
-            for i, epoch in enumerate(benchmark_times):
-                benchmark_state = benchmark_state_history_per_body[probe][epoch]
-                interpolated_state = bodies.get(probe).ephemeris.cartesian_state(epoch)
-                errors[i] = benchmark_state - interpolated_state
-
-            state_interpolation_errors_per_method[interp_method_key][time_step][
-                probe
-            ] = errors
+        state_interpolation_errors_per_method[time_step][probe] = errors
 
 # ============================================================================
 # PLOTTING
 # ============================================================================
 
-fig, axs = plt.subplots(len(interpolation_methods), 2, figsize=(14, 5 * len(interpolation_methods)))
+fig, axs = plt.subplots(1, 2, figsize=(14, 5))
 
-if len(interpolation_methods) == 1:
-    axs = axs.reshape(1, -1)
+for time_step in time_steps_to_test:
+    # Find the probe with worst (largest) errors for this timestep
+    max_error = 0
+    worst_probe = None
+    for probe in probes:
+        errors = state_interpolation_errors_per_method[time_step][probe]
+        max_pos_error = np.max(np.linalg.norm(errors[:, :3], axis=1))
+        if max_pos_error > max_error:
+            max_error = max_pos_error
+            worst_probe = probe
 
-for row, (interp_key, interp_config) in enumerate(interpolation_methods.items()):
-    print(f"\nPlotting: {interp_config['name']}")
+    benchmark_times = np.array(
+        list(benchmark_state_history_per_body[worst_probe].keys())
+    )
+    errors = state_interpolation_errors_per_method[time_step][worst_probe]
 
-    for probe_idx, probe in enumerate(probes[:3]):  # Plot first 3 probes for clarity
-        benchmark_times = np.array(
-            list(benchmark_state_history_per_body[probe].keys())
-        )
+    axs[0].plot(
+        benchmark_times - benchmark_times[0],
+        np.linalg.norm(errors[:, :3], axis=1),
+        label=f"Worst: {worst_probe}, dt={time_step}s",
+        marker="o",
+        markersize=3
+    )
+    axs[1].plot(
+        benchmark_times - benchmark_times[0],
+        np.linalg.norm(errors[:, 3:], axis=1),
+        label=f"Worst: {worst_probe}, dt={time_step}s",
+        marker="o",
+        markersize=3
+    )
 
-        for time_step in time_steps_to_test:
-            errors = state_interpolation_errors_per_method[interp_key][time_step][probe]
+axs[0].set_title("Position error due to interpolation")
+axs[0].set_xlabel("Time (s)")
+axs[0].set_ylabel("Position error (m)")
+axs[0].set_yscale("log")
+axs[0].grid()
+axs[0].legend(fontsize=8, loc="best")
 
-            axs[row, 0].plot(
-                benchmark_times - benchmark_times[0],
-                np.linalg.norm(errors[:, :3], axis=1),
-                label=f"{probe}, dt={time_step}s",
-                marker="o",
-                markersize=3
-            )
-            axs[row, 1].plot(
-                benchmark_times - benchmark_times[0],
-                np.linalg.norm(errors[:, 3:], axis=1),
-                label=f"{probe}, dt={time_step}s",
-                marker="o",
-                markersize=3
-            )
-
-    axs[row, 0].set_title(f"{interp_config['name']} - Position error due to interpolation")
-    axs[row, 0].set_xlabel("Time (s)")
-    axs[row, 0].set_ylabel("Position error (m)")
-    axs[row, 0].set_yscale("log")
-    axs[row, 0].grid()
-    axs[row, 0].legend(fontsize=8, loc="best")
-
-    axs[row, 1].set_title(f"{interp_config['name']} - Velocity error due to interpolation")
-    axs[row, 1].set_xlabel("Time (s)")
-    axs[row, 1].set_ylabel("Velocity error (m/s)")
-    axs[row, 1].set_yscale("log")
-    axs[row, 1].grid()
-    axs[row, 1].legend(fontsize=8, loc="best")
+axs[1].set_title("Velocity error due to interpolation")
+axs[1].set_xlabel("Time (s)")
+axs[1].set_ylabel("Velocity error (m/s)")
+axs[1].set_yscale("log")
+axs[1].grid()
+axs[1].legend(fontsize=8, loc="best")
 
 fig.tight_layout()
 fig.show()
