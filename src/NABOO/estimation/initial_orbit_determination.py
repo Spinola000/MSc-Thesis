@@ -5,10 +5,15 @@ This module contains functions for performing initial orbit determination (IOD)
 import numpy as np
 
 from tudatpy.dynamics import environment_setup, propagation_setup, parameters_setup
+from tudatpy.dynamics.environment import SystemOfBodies
 from tudatpy.estimation import observable_models_setup
 from tudatpy.estimation.observations import observations_processing
+from tudatpy.estimation import observations
 from tudatpy.estimation import estimation_analysis
-from tudatpy.estimation.observations import ObservationCollection
+from tudatpy.estimation.observations import ObservationCollection, create_new_observation_collection
+
+from tudatpy.astro.two_body_dynamics import LambertTargeterIzzo, propagate_kepler_orbit
+from tudatpy.astro.element_conversion import cartesian_to_keplerian, keplerian_to_cartesian
 
 
 def estimate_gravitational_parameter_and_observer_states(
@@ -123,7 +128,6 @@ def estimate_gravitational_parameter_and_observer_states(
         simulated_observations.set_constant_weight(1 / noise_level_cartesian**2)
 
     # Filter observations to only cartesian position type
-    from tudatpy.estimation import observations
     simulated_observations = observations.create_new_observation_collection(
         simulated_observations,
         observation_parser=cartesian_parser,
@@ -178,3 +182,406 @@ def estimate_gravitational_parameter_and_observer_states(
     initial_state_formal_errors = estimation_output.formal_errors[:-1]
 
     return estimated_grav_param, formal_error_grav, initial_state_estimate, initial_state_formal_errors
+
+def IOD_laplace(
+        simulated_observations: ObservationCollection,
+        bodies: SystemOfBodies,
+        gravitational_parameter: float,
+        surface_radius: float,
+) -> dict[str, np.ndarray]:
+    """Perform Initial Orbit Determination (IOD) using Laplace's method.
+
+    Args:
+        simulated_observations: Collection of simulated observations for IOD
+
+    Returns:
+        Dictionary containing estimated cartesian states and their formal errors
+    """
+    pixel_parser = observations_processing.observation_parser(
+        observable_models_setup.model_settings.pixel_coordinates_type
+    )
+    initial_states_per_probe = {}
+    for observations in simulated_observations.get_single_observation_sets(pixel_parser):
+        observer_name = observations.link_definition.link_end_id(
+            observable_models_setup.links.LinkEndType.receiver
+        ).body_name
+        camera_name = observations.link_definition.link_end_id(
+            observable_models_setup.links.LinkEndType.receiver
+        ).station_name
+        camera = bodies.get(observer_name).system_models.get_camera(camera_name)
+        rotation_model = bodies.get(observer_name).rotation_model
+        ephemeris = bodies.get(observer_name).ephemeris
+        probe_name = observations.link_definition.link_end_id(
+            observable_models_setup.links.LinkEndType.transmitter
+        ).body_name
+        observations_values = np.array(observations.list_of_observations)
+
+        t1 = observations.observation_times[0].to_float() - observations.observation_times[5].to_float()
+        t3 = observations.observation_times[10].to_float() - observations.observation_times[5].to_float()
+
+        pixel_lines = np.concatenate([
+                (observations_values - camera.optical_center) @ np.linalg.inv(camera.focal_lengths),
+                np.ones((observations_values.shape[0], 1))
+        ], axis=1)
+        pixel_lines = pixel_lines/np.linalg.norm(pixel_lines, axis=1).reshape(-1, 1)
+        for i, pixel_line in enumerate(pixel_lines):
+            body_fixed_to_inertial = rotation_model.body_fixed_to_inertial_rotation(
+                observations.observation_times[i]
+            )
+            camera_to_body_fixed = camera.rotation_from_body_fixed_to_camera_frame.T
+            
+            pixel_lines[i] = body_fixed_to_inertial @ camera_to_body_fixed @ pixel_line
+            if i == 2: # Only want 3 observations
+                break
+        line_of_sight = pixel_lines[5]
+        line_of_sight_dot = -t3/(t1*(t1 - t3))*pixel_lines[0] + (- t3 - t1)/(t1*t3)*pixel_lines[5] - t1/(t3*(t3 - t1))*pixel_lines[10]
+        line_of_sight_ddot = 2/(t1*(t1 - t3))*pixel_lines[0] + 2/(t1*t3)*pixel_lines[5] + 2/(t3*(t3 - t1))*pixel_lines[10]
+
+        r_o = ephemeris.cartesian_position(observations.observation_times[5])
+        r_o_dot = ephemeris.cartesian_velocity(observations.observation_times[5])
+        
+        r_o_ddot = -gravitational_parameter * r_o / np.linalg.norm(r_o)**3
+        
+        r = surface_radius
+        for _ in range(10):
+            A = np.concatenate([
+                (line_of_sight_ddot + (gravitational_parameter / r**3) * line_of_sight).reshape(-1, 1),
+                2 * line_of_sight_dot.reshape(-1, 1),
+                line_of_sight.reshape(-1, 1)
+            ], axis=1)
+            
+            # Vector b remains the same
+            b = -(r_o_ddot + (gravitational_parameter * r_o / r**3)).reshape(-1, 1)
+            
+            # Solve the linear system
+            ros = np.linalg.solve(A, b).flatten() # Flatten to make 1D indexing clean
+            rho = ros[0]
+            rho_dot = ros[1]
+            r_vec = r_o + rho * line_of_sight
+            r = np.linalg.norm(r_vec)
+            v = r_o_dot + rho_dot * line_of_sight + rho * line_of_sight_dot
+        initial_states_per_probe[probe_name] = np.concatenate([r_vec, v])
+    return initial_states_per_probe
+
+def IOD_N_Gooding(
+        simulated_observations: ObservationCollection,
+        bodies: SystemOfBodies,
+        gravitational_parameter: float,
+        surface_radius: float,
+        number_of_observations_to_use: int = 5,
+) -> dict[str, np.ndarray]:
+    """Perform Initial Orbit Determination (IOD) using N-Gooding's method.
+
+    Args:
+        simulated_observations: Collection of simulated observations for IOD
+
+    Returns:
+        Dictionary containing estimated cartesian states and their formal errors
+    """
+    pixel_parser = observations_processing.observation_parser(
+        observable_models_setup.model_settings.pixel_coordinates_type
+    )
+    initial_states_per_probe = {}
+    state_std_per_probe = {}
+    initial_times_per_probe = {}
+    residuals_std_per_probe = {}
+    for observations in simulated_observations.get_single_observation_sets(pixel_parser):
+        observer_name = observations.link_definition.link_end_id(
+            observable_models_setup.links.LinkEndType.receiver
+        ).body_name
+        camera_name = observations.link_definition.link_end_id(
+            observable_models_setup.links.LinkEndType.receiver
+        ).station_name
+        camera = bodies.get(observer_name).system_models.get_camera(camera_name)
+        rotation_model = bodies.get(observer_name).rotation_model
+        ephemeris = bodies.get(observer_name).ephemeris
+        probe_name = observations.link_definition.link_end_id(
+            observable_models_setup.links.LinkEndType.transmitter
+        ).body_name
+        print(f"Performing IOD for probe: {probe_name} using N-Gooding's method")
+
+        observations_values = np.array(
+            observations.list_of_observations
+        )[:number_of_observations_to_use]
+        times = np.array([
+            obs_time.to_float()
+            for obs_time in observations.observation_times[:number_of_observations_to_use]
+        ])
+        optical_center = camera.optical_center
+        focal_lengths = camera.focal_lengths
+        pixel_lines = np.concatenate([
+                (observations_values - optical_center) @ np.linalg.inv(focal_lengths),
+                np.ones((observations_values.shape[0], 1))
+        ], axis=1)
+        pixel_lines = pixel_lines/np.linalg.norm(pixel_lines, axis=1).reshape(-1, 1)
+        body_fixed_to_inertial = []
+        for i, pixel_line in enumerate(pixel_lines):
+            body_fixed_to_inertial += [rotation_model.body_fixed_to_inertial_rotation(
+                times[i]
+            )]
+            camera_to_body_fixed = camera.rotation_from_body_fixed_to_camera_frame.T
+            pixel_lines[i] = body_fixed_to_inertial[i] @ camera_to_body_fixed @ pixel_line
+
+        observer_positions = np.array([ephemeris.cartesian_position(time) for time in times])
+        obs_pos_norm = np.linalg.norm(observer_positions, axis=1)
+        rhos = np.empty(2)
+        for i in range(2):
+            j = i * (len(times) - 1) # Use first and last observation
+            alpha = np.arccos(np.dot(pixel_lines[j], -observer_positions[j]) / obs_pos_norm[j])
+            rhos[i] = obs_pos_norm[j] * np.cos(alpha) - np.sqrt(max(
+                0, surface_radius**2 - obs_pos_norm[j]**2 * np.sin(alpha)**2
+            ))
+
+        final_initial_pos = observer_positions[[0, -1]] + pixel_lines[[0, -1]] * rhos.reshape(-1, 1)
+        is_retrograde = np.cross(final_initial_pos[0], final_initial_pos[-1])[2] < 0
+
+        def get_lambert_states_and_residuals(
+            initial_and_final_positions: np.ndarray,
+        ) -> tuple[np.ndarray, np.ndarray]:
+            lambert = LambertTargeterIzzo(
+                departure_position = initial_and_final_positions[0],
+                arrival_position = initial_and_final_positions[-1],
+                time_of_flight = times[-1] - times[0],
+                gravitational_parameter = gravitational_parameter,
+                is_retrograde=is_retrograde,
+                tolerance=1e-12
+            )
+            states = np.empty((times.size, 6))
+            residuals = np.empty(times.size*2)
+            for i in range(times.size):
+                tof = times[i] - times[0]
+                states[i] = keplerian_to_cartesian(
+                    propagate_kepler_orbit(
+                        cartesian_to_keplerian(
+                            np.concatenate([
+                                initial_and_final_positions[0],
+                                lambert.get_departure_velocity()
+                            ]),
+                            gravitational_parameter
+                        ),
+                        tof,
+                        gravitational_parameter
+                    ),
+                    gravitational_parameter,
+                )
+                relative_position = camera_to_body_fixed.T @ body_fixed_to_inertial[i].T @ (states[i, :3] - observer_positions[i])
+                if relative_position[2] <= 0:
+                    raise ValueError(f"Relative position z-component is non-positive for observation {i}.")
+                observation = focal_lengths @ (relative_position[:2]/relative_position[2]) + optical_center
+                residuals[i*2:(i+1)*2] = observation - observations_values[i]
+            return states, residuals
+
+        final_states = np.empty((times.size, 6))
+        best_residuals = np.inf
+        damping_factor = 1.0
+        
+        new_rhos = rhos.copy()
+        for i in range(100):
+            final_initial_pos = observer_positions[[0, -1]] + pixel_lines[[0, -1]] * new_rhos.reshape(-1, 1)
+            states, new_residuals = get_lambert_states_and_residuals(final_initial_pos)
+            new_residuals = new_residuals[2:-2]
+            if i == 0:
+                residuals = new_residuals.copy()
+
+            if i > 0 and np.linalg.norm(new_residuals) > np.linalg.norm(residuals):
+                damping_factor *= 0.5
+            elif np.linalg.norm(new_residuals) <= np.linalg.norm(residuals):
+                damping_factor = min(damping_factor * 1.5, 1.0)
+                residuals = new_residuals.copy()
+                rhos = new_rhos.copy()
+
+
+                final_initial_pos = observer_positions[[0, -1]] + pixel_lines[[0, -1]] * rhos.reshape(-1, 1)
+                if np.linalg.norm(residuals) < best_residuals:
+                    best_residuals = np.linalg.norm(residuals)
+                    final_states = states
+
+                delta = 0.1
+
+                rhos_d1 = rhos + np.array([delta, 0])
+                rhos_d2 = rhos + np.array([-delta, 0])
+                final_initial_pos = observer_positions[[0, -1]] + pixel_lines[[0, -1]] * rhos_d1.reshape(-1, 1)
+                _, residuals_d1 = get_lambert_states_and_residuals(final_initial_pos)
+                residuals_d1 = residuals_d1[2:-2]
+                final_initial_pos = observer_positions[[0, -1]] + pixel_lines[[0, -1]] * rhos_d2.reshape(-1, 1)
+                _, residuals_d2 = get_lambert_states_and_residuals(final_initial_pos)
+                residuals_d2 = residuals_d2[2:-2]
+
+                d_residuals_d_rho0 = (residuals_d1 - residuals_d2) / (2 * delta)
+
+                rhos_d1 = rhos + np.array([0, delta])
+                rhos_d2 = rhos + np.array([0, -delta])
+                final_initial_pos = observer_positions[[0, -1]] + pixel_lines[[0, -1]] * rhos_d1.reshape(-1, 1)
+                _, residuals_d1 = get_lambert_states_and_residuals(final_initial_pos)
+                residuals_d1 = residuals_d1[2:-2]
+                final_initial_pos = observer_positions[[0, -1]] + pixel_lines[[0, -1]] * rhos_d2.reshape(-1, 1)
+                _, residuals_d2 = get_lambert_states_and_residuals(final_initial_pos)
+                residuals_d2 = residuals_d2[2:-2]
+
+                d_residuals_d_rhon = (residuals_d1 - residuals_d2) / (2 * delta)
+            
+                drhos = np.linalg.lstsq(
+                    np.stack([d_residuals_d_rho0, d_residuals_d_rhon], axis=1),
+                    -residuals,
+                    rcond=None
+                )[0]
+            new_rhos = rhos + np.clip(drhos * damping_factor, -5, 5)
+            #print("drhos:", drhos)
+            #print("Residuals:", np.std(residuals))
+
+
+        # Phase - 2: Final refinement considering J2 term
+        link_parser = observations_processing.observation_parser(
+            link_ends_vector=[observations.link_definition.link_ends]
+        )
+        probe_observations = create_new_observation_collection(
+            simulated_observations,
+            observation_parser=link_parser,
+        )
+
+        eps = 1.0e-9
+        time_filter = observations_processing.observation_filter(
+            observations_processing.ObservationFilterType.time_bounds_filtering,
+            float(times[0] - eps),
+            float(times[-1] + eps),
+            filter_out = True,
+            use_opposite_condition = True,
+        )
+        probe_observations.filter_observations(
+            time_filter
+        )
+
+        central_body_name = bodies.get(observer_name).ephemeris.frame_origin
+        body_settings = environment_setup.get_default_body_settings(
+            ["Sun", "Earth"],
+            central_body_name,
+            "J2000",
+        )
+        body_settings.add_empty_settings(central_body_name)
+        central_body_settings = body_settings.get(central_body_name)
+        central_body_settings.gravity_field_settings = environment_setup.gravity_field.spherical_harmonic(
+            gravitational_parameter,
+            reference_radius=surface_radius - 10,
+            normalized_cosine_coefficients=np.array([
+                [1, 0, 0],
+                [0, 0, 0],
+                [0, 0, 0]
+            ]),
+            normalized_sine_coefficients=np.zeros((3, 3)),
+            associated_reference_frame=central_body_name
+        )
+        central_body_settings.ephemeris_settings = environment_setup.ephemeris.direct_spice(
+            frame_orientation="J2000",
+        )
+
+        body_settings.add_empty_settings(probe_name)
+        bodies_estimation = environment_setup.create_system_of_bodies(body_settings)
+        bodies_estimation.add_body(
+            body_to_add = bodies.get(observer_name),
+            body_name = observer_name,
+            process_body = True,
+        )
+        bodies_estimation.get(central_body_name).rotation_model = bodies.get(central_body_name).rotation_model
+
+        acceleration_settings = {
+            central_body_name: [
+                propagation_setup.acceleration.spherical_harmonic_gravity(
+                    maximum_degree=2,
+                    maximum_order=0
+                )
+            ],
+            "Sun": [propagation_setup.acceleration.point_mass_gravity()],
+            "Earth": [propagation_setup.acceleration.point_mass_gravity()],
+        }
+
+        acceleration_models = propagation_setup.create_acceleration_models(
+            bodies_estimation,
+            {probe_name: acceleration_settings},
+            bodies_to_propagate=[probe_name],
+            central_bodies=[central_body_name],
+        )
+
+        integrator_settings = propagation_setup.integrator.runge_kutta_fixed_step(
+            np.min(np.diff(times)), propagation_setup.integrator.rkf_56
+        )
+
+        propagator_settings = propagation_setup.propagator.translational(
+            central_bodies=[central_body_name],
+            acceleration_models=acceleration_models,
+            bodies_to_integrate=[probe_name],
+            initial_states=final_states[0],
+            initial_time=times[0] - 1,
+            integrator_settings=integrator_settings,
+            termination_settings=propagation_setup.propagator.time_termination(times[-1]),
+            propagator=propagation_setup.propagator.cowell,
+        )
+        propagator_settings.processing_settings.set_integrated_result = True
+
+        parameter_settings = parameters_setup.initial_states(propagator_settings, bodies_estimation)
+        parameter_settings += [parameters_setup.spherical_harmonics_c_coefficients(
+            central_body_name,
+            minimum_degree=2,
+            minimum_order=0,
+            maximum_degree=2,
+            maximum_order=0,
+        )]
+        parameters_to_estimate = parameters_setup.create_parameter_set(
+            parameter_settings, bodies_estimation
+        )
+
+        observation_settings = [
+            observable_models_setup.model_settings.pixel_coordinates(
+                link_ends=observations.link_definition
+            )
+        ]
+
+        parameter_vector = parameters_to_estimate.parameter_vector
+        parameter_vector[-1] = 0
+        parameters_to_estimate.parameter_vector = parameter_vector
+
+        estimator = estimation_analysis.Estimator(
+            bodies_estimation,
+            parameters_to_estimate,
+            observation_settings,
+            propagator_settings,
+        )
+
+        convergence_checker = estimation_analysis.estimation_convergence_checker(
+            maximum_iterations=20,
+            number_of_iterations_without_improvement=3,
+        )
+
+        estimation_input = estimation_analysis.EstimationInput(
+            probe_observations,
+            convergence_checker=convergence_checker,
+            inverse_apriori_covariance=np.diag([
+                1/(250**2), 1/(250**2), 1/(250**2),  # Position 
+                1/(0.2**2), 1/(0.2**2), 1/(0.2**2),  # Velocity
+                1 / (0.01**2)               # J2
+            ])
+        )
+        estimation_input.define_estimation_settings(
+            reintegrate_variational_equations=True,
+            save_state_history_per_iteration=False,
+        )
+
+        estimation_output = estimator.perform_estimation(estimation_input)
+        
+        print(estimation_output.residual_history)
+        print(parameters_to_estimate.parameter_vector)
+
+        print(f"Final residuals std for probe {probe_name}: {np.std(estimation_output.final_residuals)}")
+        print(f"Formal error for probe {probe_name}: {estimation_output.formal_errors[:6]}")
+        print(f"J2 estimate for probe {probe_name}: {parameters_to_estimate.parameter_vector[-1]}")
+        if probe_name in initial_states_per_probe:
+            initial_states_per_probe[probe_name] = np.append(initial_states_per_probe[probe_name], parameters_to_estimate.parameter_vector[:6])
+            initial_times_per_probe[probe_name] += [times[0]]
+            residuals_std_per_probe[probe_name] += [np.std(residuals)]
+            state_std_per_probe[probe_name] = np.append(state_std_per_probe[probe_name], estimation_output.formal_errors[:6])
+        else:
+            initial_states_per_probe[probe_name] = parameters_to_estimate.parameter_vector[:6]
+            initial_times_per_probe[probe_name] = [times[0]]
+            residuals_std_per_probe[probe_name] = [np.std(residuals)]
+            state_std_per_probe[probe_name] = estimation_output.formal_errors[:6]
+        
+    return initial_times_per_probe, initial_states_per_probe, residuals_std_per_probe
