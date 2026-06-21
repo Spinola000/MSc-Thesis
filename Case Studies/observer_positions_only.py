@@ -9,8 +9,9 @@ position observations.
 import numpy as np
 
 from tudatpy.astro.time_representation import DateTime
+from tudatpy.astro.element_conversion import keplerian_to_cartesian_elementwise
 from tudatpy.interface import spice
-from tudatpy.dynamics.simulator import create_dynamics_simulator
+from tudatpy.dynamics.simulator import create_variational_equations_solver
 from tudatpy.dynamics import environment_setup
 from tudatpy.dynamics import propagation_setup
 from tudatpy.dynamics import parameters_setup
@@ -41,22 +42,24 @@ rng = np.random.default_rng(seed=2003)
 small_body_name = "Bennu"
 
 t_init = DateTime(2026, 4, 14 , 12, 0, 0).to_epoch()
-t_final = t_init + 3600*17
+t_final = t_init + 3600*24
 
-time_between_observations = 1
+time_between_observations = 5*60
 noise_level = 5.0 #m
 maximum_degree_to_estimate = 4
 maximum_order_to_estimate = 4
 
-t_orbital_c = DateTime(2019, 9, 1 , 12, 0, 0).to_epoch()
-observer_initial_state = spice.get_body_cartesian_state_at_epoch(
-    "ORX",
-    "Bennu",
-    "J2000",
-    "NONE",
-    t_orbital_c
-)
+gravitational_parameter = 4.89044967462
 
+observer_initial_state = keplerian_to_cartesian_elementwise(
+    semi_major_axis=4000, # m
+    eccentricity=0.1,
+    inclination=np.deg2rad(62), # rad
+    argument_of_periapsis=np.deg2rad(97.15), # rad
+    longitude_of_ascending_node=np.deg2rad(164), # rad
+    true_anomaly=np.deg2rad(111), # rad
+    gravitational_parameter=gravitational_parameter
+)
 bodies_to_create = ["Sun", "Earth", "Jupiter"]
 
 global_frame_origin = small_body_name
@@ -132,16 +135,28 @@ propagator_settings = propagation_setup.propagator.translational(
 
 propagator_settings.processing_settings.set_integrated_result = True
 
-dynamics_simulator = create_dynamics_simulator(
+parameter_settings = parameters_setup.initial_states(propagator_settings, bodies)
+parameter_settings += [parameters_setup.gravitational_parameter("Bennu")]
+parameters_for_covariance_propagation = parameters_setup.create_parameter_set(
+    parameter_settings,
+    bodies,
+)
+
+variational_equations_solver = create_variational_equations_solver(
     bodies,
     propagator_settings,
+    parameters_for_covariance_propagation
 )
 
 fig, axs = trajectory_3d(
-    dynamics_simulator.state_history,
+    variational_equations_solver.state_history,
     ["Observer"],
     small_body_name,
 )
+
+
+
+# %% Estimation
 
 link_ends = {
     observable_models_setup.links.LinkEndType.observed_body:
@@ -397,4 +412,16 @@ fig, ax = plot_spherical_harmonics_SNR(
 
 
 
+# %%
+# Covariance propagation
+
+state_transition_matrix_history = variational_equations_solver.state_transition_matrix_history
+times = np.array(list(state_transition_matrix_history.keys())) - t_init
+state_transition_matrices = np.array(list(state_transition_matrix_history.values()))
+sensivity_matrix_history = variational_equations_solver.sensitivity_matrix_history
+sensivity_matrices = np.array(list(sensivity_matrix_history.values()))
+
+uncertainty_in_states = np.einsum("ijk,k->ij", state_transition_matrices, formal_errors[:6])
+maximum_uncertainty_in_states = np.max(np.linalg.norm(uncertainty_in_states[:, :3], axis = 1))
+uncertainty_in_states_gravity_parameter = sensivity_matrices* formal_errors[index_gravitational_parameter]
 # %%

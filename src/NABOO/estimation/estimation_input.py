@@ -40,6 +40,8 @@ def perturb_parameter_set(
                 )
             if relative_perturbations:
                 perturbation *= parameter_value
+            if perturbation.size != parameter_size and parameter_size % perturbation.size == 0:
+                perturbation = np.tile(perturbation, parameter_size // perturbation.size)
             parameter.set_parameter_value(parameter_value + perturbation)
 
 def get_inverse_apriori_covariance_matrix(
@@ -74,6 +76,8 @@ def get_inverse_apriori_covariance_matrix(
                 generated = np.atleast_1d(np.array(generator()))
                 if generated.size == 1 and block_size > 1:
                     block_inverse_covariance = np.full(block_size, generated.item())
+                elif block_size % generated.size == 0:
+                    block_inverse_covariance = np.tile(generated, block_size // generated.size)
                 elif generated.size != block_size:
                     raise ValueError(
                         "Inverse a priori covariance block size mismatch for "

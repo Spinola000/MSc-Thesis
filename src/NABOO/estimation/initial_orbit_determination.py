@@ -4,7 +4,7 @@ This module contains functions for performing initial orbit determination (IOD)
 """
 import numpy as np
 
-from tudatpy.dynamics import environment_setup, propagation_setup, parameters_setup
+from tudatpy.dynamics import environment_setup, propagation_setup, parameters_setup, environment
 from tudatpy.dynamics.environment import SystemOfBodies
 from tudatpy.estimation import observable_models_setup
 from tudatpy.estimation.observations import observations_processing
@@ -25,6 +25,7 @@ def estimate_gravitational_parameter_and_observer_states(
     frame_orientation: str = "J2000",
     integrator_type: propagation_setup.integrator.CoefficientSets = propagation_setup.integrator.rk_4,
     time_step: float = 100,
+    central_body_ephemeris: environment.Ephemeris = None,
 ) -> tuple[float, float, np.ndarray, np.ndarray]:
     """Estimate the gravitational parameter of a central body from observations.
 
@@ -37,6 +38,7 @@ def estimate_gravitational_parameter_and_observer_states(
         frame_orientation: Reference frame orientation (default "J2000")
         integrator_type: Integrator type to use (default rk_4)
         time_step: Integration time step in seconds (default 100)
+        central_body_ephemeris: Ephemeris of the central body. If None, a default ephemeris is used.
 
     Returns:
         Tuple of (estimated_gravitational_parameter, formal_error)
@@ -72,7 +74,7 @@ def estimate_gravitational_parameter_and_observer_states(
     central_body_name = "CentralBody"
 
     body_settings = environment_setup.get_default_body_settings(
-        [],
+        ["Sun"],
         central_body_name,
         frame_orientation,
     )
@@ -93,6 +95,10 @@ def estimate_gravitational_parameter_and_observer_states(
     acceleration_settings = {
         central_body_name: [propagation_setup.acceleration.point_mass_gravity()],
     }
+
+    if central_body_ephemeris is not None:
+        bodies.get(central_body_name).ephemeris = central_body_ephemeris
+        acceleration_settings["Sun"] = [propagation_setup.acceleration.point_mass_gravity()]
 
     acceleration_models = propagation_setup.create_acceleration_models(
         bodies,
