@@ -267,6 +267,152 @@ def plot_pixel_coordinates(
 
     return fig, axs
 
+def plot_pixel_coordinates_accepted_rejected(
+    simulated_observations: ObservationCollection,
+    accepted_probes: list[str],
+    rejected_probes: list[str],
+    *,
+    observers_to_plot: list[str] | None = None,
+) -> tuple[plt.Figure, plt.Axes | np.ndarray]:
+    pixels_parser = observations_processing.observation_parser(
+        observable_models_setup.model_settings.pixel_coordinates_type
+    )
+    simulated_pixels_observations = simulated_observations.get_single_observation_sets(
+        pixels_parser
+    )
+    bodies_to_plot = accepted_probes + rejected_probes
+
+    # Phase 1: Organize observations by observer and observed body
+    observations_by_observer: dict[str, dict[str, np.ndarray]] = {}
+
+    for observation_set in simulated_pixels_observations:
+        observations = np.array(observation_set.list_of_observations)
+        observed_body = observation_set.link_definition.link_end_id(
+            observable_models_setup.links.LinkEndType.transmitter
+        ).body_name
+        observer = observation_set.link_definition.link_end_id(
+            observable_models_setup.links.LinkEndType.receiver
+        ).body_name
+
+        if bodies_to_plot is not None and observed_body not in bodies_to_plot:
+            continue
+
+        if observer not in observations_by_observer:
+            observations_by_observer[observer] = {}
+
+        if observed_body not in observations_by_observer[observer]:
+            observations_by_observer[observer][observed_body] = observations
+        else:
+            observations_by_observer[observer][observed_body] = np.vstack(
+                (observations_by_observer[observer][observed_body], observations)
+            )
+
+    # Phase 2: Filter observers and determine grid layout
+    unique_observers = list(observations_by_observer.keys())
+    if observers_to_plot is not None:
+        unique_observers = [o for o in unique_observers if o in observers_to_plot]
+
+    unique_observers.sort()  # For consistent ordering
+    num_observers = len(unique_observers)
+
+    if num_observers == 0:
+        fig, ax = plt.subplots(1, 1, figsize=(8, 6), dpi=100)
+        ax.text(0.5, 0.5, 'No observations to plot', ha='center', va='center',
+                transform=ax.transAxes)
+        return fig, ax
+
+    # Determine grid: single plot for 1, n by 2 for multiple
+    if num_observers == 1:
+        nrows, ncols = 1, 1
+    else:
+        ncols = 2
+        nrows = (num_observers + 1) // 2
+
+    fig_width = 10 * ncols + 4  # Extra space for legend on the right
+    fig_height = 8 * nrows
+
+
+    fig, axs = plt.subplots(
+        nrows, ncols,
+        figsize=(fig_width, fig_height),
+        constrained_layout=False,
+        dpi=100
+    )
+
+    # Normalize axs to 2D array for uniform indexing
+    if num_observers == 1:
+        axs = np.array([[axs]])
+    elif nrows == 1:
+        axs = axs.reshape(1, -1)
+    else:
+        axs = axs.reshape(nrows, ncols)
+
+    # Hide unused subplots
+    for i in range(num_observers, nrows * ncols):
+        row = i // ncols
+        col = i % ncols
+        axs[row, col].set_visible(False)
+
+    # Phase 3: Plot data for each observer
+
+    for plot_idx, observer in enumerate(unique_observers):
+        row = plot_idx // ncols
+        col = plot_idx % ncols
+        ax = axs[row, col]
+
+        # Plot pixel tracks for each observed body
+        for observed_body in sorted(observations_by_observer[observer].keys()):
+            observations = observations_by_observer[observer][observed_body]
+            if observations.size != 0:
+                u = observations[:, 0]
+                v = observations[:, 1]
+                ax.scatter(
+                    u, v, s=10,
+                    color='tab:green' if observed_body in accepted_probes else 'tab:red'
+                )
+
+        # Mark first and last observations for all bodies, label only once
+        first_label_added = False
+        last_label_added = False
+        for observed_body in sorted(observations_by_observer[observer].keys()):
+            observations = observations_by_observer[observer][observed_body]
+            if observations.size > 0:
+                u = observations[:, 0]
+                v = observations[:, 1]
+
+                first_label = "First obs" if not first_label_added else None
+                last_label = "Last obs" if not last_label_added else None
+
+                ax.scatter(u[0], v[0], color="g", marker="o", s=50,
+                          label=first_label, zorder=5)
+                ax.scatter(u[-1], v[-1], color="r", marker="x", s=50,
+                          label=last_label, zorder=5)
+
+                if first_label:
+                    first_label_added = True
+                if last_label:
+                    last_label_added = True
+
+        ax.set_xlabel("u [px]")
+        ax.set_ylabel("v [px]")
+        ax.set_title(f"Observer: {observer}")
+        ax.grid(True)
+
+        # Configure legend with appropriate column count, positioned to the right
+        handles, labels = ax.get_legend_handles_labels()
+        num_items = len(labels)
+        ncol_legend = max(1, (num_items + 4) // 30)  # Fewer columns for vertical layout
+        ax.legend(fontsize="small", loc="center left",
+                 bbox_to_anchor=(1.02, 0.5), ncol=ncol_legend,
+                 framealpha=0.95, frameon=True)
+
+    fig.suptitle("Pixel tracks in image plane", fontsize=14, fontweight='bold')
+
+    # Adjust layout with space for legends to the right
+    fig.subplots_adjust(left=0.06, right=0.88, top=0.91, bottom=0.06, hspace=0.3, wspace=0.35)
+
+    return fig, axs
+
 
 def plot_covariance_matrix(
     covariance_output: CovarianceAnalysisOutput,
@@ -331,6 +477,10 @@ def plot_pixels_residuals_history(
                 observable_models_setup.links.LinkEndType.receiver
                 ).body_name
             label = f"{observer} -> {observed_body}"
+            i = 0
+            while label in label_segments:
+                i += 1
+                label = f"{observer} -> {observed_body} ({i})"
             length = 2 * len(observation_set.computed_observations)
             times = [t.to_float() - first_observation_time
                      for t in observation_set.observation_times]

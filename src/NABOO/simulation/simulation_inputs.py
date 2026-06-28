@@ -49,14 +49,18 @@ def gen_rnd_surface_initial_states(
     for i in range(number_of_initial_states):
         initial_state_accepted = False
         while not initial_state_accepted:
+            latitude = np.arcsin(rand_gen.uniform(
+                np.sin(np.deg2rad(latitude_range[0])),
+                np.sin(np.deg2rad(latitude_range[1]))
+            )) * np.sign(rand_gen.uniform(-1, 1))
             initial_state = element_conversion.spherical_to_cartesian_elementwise(
                 radial_distance=surface_radius,
-                latitude=np.deg2rad(rand_gen.uniform(*latitude_range)),
+                latitude=latitude,
                 longitude=np.deg2rad(rand_gen.uniform(*longitude_range)),
                 speed=np.clip(rand_gen.normal(speed_mean, speed_std), speed_min, None),
-                flight_path_angle=np.arccos(rand_gen.uniform(
-                    np.cos(np.deg2rad(flight_path_angle_range[1])),
-                    np.cos(np.deg2rad(flight_path_angle_range[0]))
+                flight_path_angle=np.arcsin(rand_gen.uniform(
+                    np.sin(np.deg2rad(flight_path_angle_range[0])),
+                    np.sin(np.deg2rad(flight_path_angle_range[1]))
                     )),
                 heading_angle=np.deg2rad(rand_gen.uniform(*heading_angle_range))
             )
@@ -140,29 +144,6 @@ def create_single_acceleration_propagator_settings(
         bodies_to_propagate=[body],
         central_bodies=[central_body]
     ) for body in multi_arc_bodies]
-
-    multi_arc_termination_settings = [propagation_setup.propagator.hybrid_termination([
-        propagation_setup.propagator.time_termination(
-            initial_final_times_per_body_multi_arc[body][-1]
-            if isinstance(initial_final_times_per_body_multi_arc[body], (tuple, list))
-            else global_final_time
-        ),
-        propagation_setup.propagator.dependent_variable_termination(
-            dependent_variable_settings=propagation_setup.dependent_variable.relative_distance(
-                central_body,
-                body,
-            ),
-            limit_value = bodies.get(central_body).shape_model.average_radius,
-            use_as_lower_limit = True,
-        )],
-        fulfill_single_condition=True
-        ) for body in multi_arc_bodies] if multi_arc_terminate_on_collision else [
-        propagation_setup.propagator.time_termination(
-            initial_final_times_per_body_multi_arc[body][-1]
-            if isinstance(initial_final_times_per_body_multi_arc[body], (tuple, list))
-            else global_final_time
-        )
-        for body in multi_arc_bodies]
     
     multi_arc_propagator_settings_list = []
     arc_start_times = []
@@ -174,7 +155,7 @@ def create_single_acceleration_propagator_settings(
         ):
             multi_arc_termination_settings = (propagation_setup.propagator.hybrid_termination([
                 propagation_setup.propagator.time_termination(
-                    initial_final_times_per_body_multi_arc[multi_arc_bodies[i]][2*j + 1]
+                    initial_final_times_per_body_multi_arc[multi_arc_bodies[i]][j][1]
                     if isinstance(initial_final_times_per_body_multi_arc[multi_arc_bodies[i]], (tuple, list))
                     else global_final_time
                 ),
@@ -189,7 +170,7 @@ def create_single_acceleration_propagator_settings(
                 fulfill_single_condition=True
                 ) if multi_arc_terminate_on_collision else 
                 propagation_setup.propagator.time_termination(
-                    initial_final_times_per_body_multi_arc[multi_arc_bodies[i]][2*j + 1]
+                    initial_final_times_per_body_multi_arc[multi_arc_bodies[i]][j][1]
                     if isinstance(initial_final_times_per_body_multi_arc[multi_arc_bodies[i]], (tuple, list))
                     else global_final_time
                 ))
@@ -199,13 +180,13 @@ def create_single_acceleration_propagator_settings(
                     acceleration_models = multi_arc_acceleration_models[i],
                     bodies_to_integrate = [multi_arc_bodies[i]],
                     initial_states = multi_arc_bodies_initial_states[multi_arc_bodies[i]][6*j:6*(j+1)],
-                    initial_time = initial_final_times_per_body_multi_arc[multi_arc_bodies[i]][2*j]
+                    initial_time = initial_final_times_per_body_multi_arc[multi_arc_bodies[i]][j][0]
                     if isinstance(initial_final_times_per_body_multi_arc[multi_arc_bodies[i]], (tuple, list))
                     else initial_final_times_per_body_multi_arc[multi_arc_bodies[i]],
                     integrator_settings = integrator_settings_multi_arcs,
                     termination_settings = multi_arc_termination_settings
             ))
-            arc_start_times += [initial_final_times_per_body_multi_arc[multi_arc_bodies[i]][2*j]
+            arc_start_times += [initial_final_times_per_body_multi_arc[multi_arc_bodies[i]][j][0]
             if isinstance(initial_final_times_per_body_multi_arc[multi_arc_bodies[i]], (tuple, list))
             else initial_final_times_per_body_multi_arc[multi_arc_bodies[i]]]
     time_setting_pairs = list(zip(arc_start_times, multi_arc_propagator_settings_list))

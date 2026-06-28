@@ -187,7 +187,12 @@ def estimate_gravitational_parameter_and_observer_states(
     initial_state_estimate = parameters_to_estimate.parameter_vector[:-1]
     initial_state_formal_errors = estimation_output.formal_errors[:-1]
 
-    return estimated_grav_param, formal_error_grav, initial_state_estimate, initial_state_formal_errors
+    observers_ephemeris = {
+        observer_name: bodies.get(observer_name).ephemeris
+        for observer_name in observer_names
+    }
+
+    return estimated_grav_param, formal_error_grav, initial_state_estimate, initial_state_formal_errors, observers_ephemeris
 
 def IOD_laplace(
         simulated_observations: ObservationCollection,
@@ -275,6 +280,7 @@ def IOD_N_Gooding(
         gravitational_parameter: float,
         surface_radius: float,
         number_of_observations_to_use: int = 5,
+        initial_guess_J2: float = -0.02
 ) -> dict[str, np.ndarray]:
     """Perform Initial Orbit Determination (IOD) using N-Gooding's method.
 
@@ -432,8 +438,6 @@ def IOD_N_Gooding(
                     rcond=None
                 )[0]
             new_rhos = rhos + np.clip(drhos * damping_factor, -5, 5)
-            #print("drhos:", drhos)
-            #print("Residuals:", np.std(residuals))
 
 
         # Phase - 2: Final refinement considering J2 term
@@ -542,7 +546,7 @@ def IOD_N_Gooding(
         ]
 
         parameter_vector = parameters_to_estimate.parameter_vector
-        parameter_vector[-1] = 0
+        parameter_vector[-1] = initial_guess_J2
         parameters_to_estimate.parameter_vector = parameter_vector
 
         estimator = estimation_analysis.Estimator(
@@ -563,7 +567,7 @@ def IOD_N_Gooding(
             inverse_apriori_covariance=np.diag([
                 1/(250**2), 1/(250**2), 1/(250**2),  # Position 
                 1/(0.2**2), 1/(0.2**2), 1/(0.2**2),  # Velocity
-                1 / (0.01**2)               # J2
+                1 / (0.005**2)               # J2
             ])
         )
         estimation_input.define_estimation_settings(
@@ -572,20 +576,18 @@ def IOD_N_Gooding(
         )
 
         estimation_output = estimator.perform_estimation(estimation_input)
-        
-        print(estimation_output.residual_history)
-        print(parameters_to_estimate.parameter_vector)
 
+        print(f"\nFinal residuals initial gooding for probe {probe_name}: {best_residuals}")
         print(f"Final residuals std for probe {probe_name}: {np.std(estimation_output.final_residuals)}")
         print(f"Formal error for probe {probe_name}: {estimation_output.formal_errors[:6]}")
-        print(f"J2 estimate for probe {probe_name}: {parameters_to_estimate.parameter_vector[-1]}")
+        print(f"J2 estimate for probe {probe_name}: {estimation_output.final_parameters[-1]}")
         if probe_name in initial_states_per_probe:
-            initial_states_per_probe[probe_name] = np.append(initial_states_per_probe[probe_name], parameters_to_estimate.parameter_vector[:6])
+            initial_states_per_probe[probe_name] = np.append(initial_states_per_probe[probe_name], estimation_output.final_parameters[:6])
             initial_times_per_probe[probe_name] += [times[0]]
             residuals_std_per_probe[probe_name] += [np.std(residuals)]
             state_std_per_probe[probe_name] = np.append(state_std_per_probe[probe_name], estimation_output.formal_errors[:6])
         else:
-            initial_states_per_probe[probe_name] = parameters_to_estimate.parameter_vector[:6]
+            initial_states_per_probe[probe_name] = estimation_output.final_parameters[:6]
             initial_times_per_probe[probe_name] = [times[0]]
             residuals_std_per_probe[probe_name] = [np.std(residuals)]
             state_std_per_probe[probe_name] = estimation_output.formal_errors[:6]

@@ -90,16 +90,6 @@ t_final = t_init + duration
 # phase C, from SPICE kernels.
 t_orbital_c = DateTime(2019, 9, 1 , 12, 0, 0).to_epoch()
 
-observer_initial_state = keplerian_to_cartesian_elementwise(
-    semi_major_axis=4000, # m
-    eccentricity=0.1,
-    inclination=np.deg2rad(62), # rad
-    argument_of_periapsis=np.deg2rad(97.15), # rad
-    longitude_of_ascending_node=np.deg2rad(164), # rad
-    true_anomaly=np.deg2rad(111), # rad
-    gravitational_parameter=gravitational_parameter
-)
-
 #observer_initial_state = spice.get_body_cartesian_state_at_epoch(
 #    "ORX",
 #    "Bennu",
@@ -108,7 +98,26 @@ observer_initial_state = keplerian_to_cartesian_elementwise(
 #    t_orbital_c
 #)
 
-observer_initial_states = {"Observer": observer_initial_state}
+observer_initial_states = {
+    "Observer": keplerian_to_cartesian_elementwise(
+        semi_major_axis=4000, # m
+        eccentricity=0.1,
+        inclination=np.deg2rad(62), # rad
+        argument_of_periapsis=np.deg2rad(97.15), # rad
+        longitude_of_ascending_node=np.deg2rad(164), # rad
+        true_anomaly=np.deg2rad(111), # rad
+        gravitational_parameter=gravitational_parameter
+    ),
+    "Observer-2": keplerian_to_cartesian_elementwise(
+        semi_major_axis=4000, # m
+        eccentricity=0.1,
+        inclination=np.deg2rad(62), # rad
+        argument_of_periapsis=np.deg2rad(97.15), # rad
+        longitude_of_ascending_node=np.deg2rad(164), # rad
+        true_anomaly=np.deg2rad(131), # rad
+        gravitational_parameter=gravitational_parameter
+    )
+}
 
 # Radius of Bennu, necessary for now for termination condition,
 # I will later define whose responsability is it to define the termination condition.
@@ -239,7 +248,7 @@ simulation_body_acceleration_settings = {
 
 # %% integrator settings - these are shared between all arcs
 integrator_settings_multi_arcs = propagation_setup.integrator.runge_kutta_fixed_step_size(
-    initial_time_step=20,
+    initial_time_step=20.0,
     coefficient_set=propagation_setup.integrator.rkf_45,
     order_to_use = propagation_setup.integrator.OrderToIntegrate.higher
 )
@@ -295,14 +304,14 @@ fig, ax = trajectory_3d_no_identification(
 
 # %% Observation Simulation Times
 time_between_observations = 10.0 # seconds
-time_between_position_observations = 5*60 # seconds
+time_between_position_observations = 10*60 # seconds
 
 # %% Select gaussian noise levels
 noise_level_pixels = 0.1 # px
 noise_level_cartesian = 5 # m
 
 # %% Simulate observations with the camera pixels simulator
-simulated_observations = camera_pixels_simulator.simulate_observations(
+original_simulated_observations = camera_pixels_simulator.simulate_observations(
     noise_level=noise_level_pixels,
     time_between_observations=time_between_observations,
     camera_sensor_size= camera_sensor_size,
@@ -324,15 +333,15 @@ weights_per_observable = {
     pixels_parser: noise_level_pixels ** -2,
     cartesian_parser: noise_level_cartesian ** -2
     }
-simulated_observations.set_constant_weight_per_observation_parser(weights_per_observable)
+original_simulated_observations.set_constant_weight_per_observation_parser(weights_per_observable)
 
 pixel_observations = observations.create_new_observation_collection(
-    simulated_observations,
+    original_simulated_observations,
     observation_parser=pixels_parser,
 )
 
 cartesian_observations = observations.create_new_observation_collection(
-    simulated_observations,
+    original_simulated_observations,
     observation_parser=cartesian_parser,
 )
 
@@ -378,8 +387,20 @@ observed_probes = [
     for single_obs_set in pixel_observations.get_single_observation_sets()
 ]
 
-n_observed_probes = len(observed_probes)
-probes_to_remove = []
+probes_to_remove = [
+    "Probe-095",
+    "Probe-087",
+    "Probe-090",
+    "Probe-001",
+    "Probe-090",
+    "Probe-038",
+    "Probe-006",
+    "Probe-011",
+    "Probe-015",
+    "Probe-088",
+    "Probe-056",
+    "Probe-020",
+]
 pre_observed_probes = [probe for probe in observed_probes if probe not in probes_to_remove]
 list_of_link_ends_to_consider = []
 for single_obs_set in pixel_observations.get_single_observation_sets():
@@ -389,6 +410,8 @@ for single_obs_set in pixel_observations.get_single_observation_sets():
     number_of_observations = single_obs_set.number_of_observables
     if observed_body in pre_observed_probes:
         list_of_link_ends_to_consider.append(single_obs_set.link_definition.link_ends)
+
+n_observed_probes = len(observed_probes)
 
 link_ends_parser = observations_processing.observation_parser(
     link_ends_vector=list_of_link_ends_to_consider,
@@ -429,10 +452,10 @@ for single_obs_set in pixel_observations.get_single_observation_sets():
         observed_body not in probe_initial_final_times
     ):
         observed_probes.append(observed_body)
-        probe_initial_final_times[observed_body] = [
+        probe_initial_final_times[observed_body] = [(
             single_obs_set.observation_times[0].to_float() - buffer_time,
             single_obs_set.observation_times[-1].to_float() + buffer_time
-        ]
+        )]
         percentage_of_arc_observed_per_probe[observed_body] = (
             (single_obs_set.observation_times[-1].to_float()
             - single_obs_set.observation_times[0].to_float())
@@ -440,10 +463,10 @@ for single_obs_set in pixel_observations.get_single_observation_sets():
             - list(state_history_per_body[observed_body].keys())[0])
         )
     else:
-        probe_initial_final_times[observed_body] += [
+        probe_initial_final_times[observed_body] += [(
             single_obs_set.observation_times[0].to_float() - buffer_time,
             single_obs_set.observation_times[-1].to_float() + buffer_time,
-        ]
+        )]
         percentage_of_arc_observed_per_probe[observed_body] += (
             (single_obs_set.observation_times[-1].to_float()
             - single_obs_set.observation_times[0].to_float())
@@ -451,9 +474,28 @@ for single_obs_set in pixel_observations.get_single_observation_sets():
             - list(state_history_per_body[observed_body].keys())[0])
         )
 
+for probe, arc_times in probe_initial_final_times.items():
+    probe_initial_final_times[probe] = sorted(arc_times, key=lambda x: x[0])
+    new_times = []
+    for i in range(len(probe_initial_final_times[probe])):
+        if i == 0:
+            new_times.append(probe_initial_final_times[probe][i])
+        else:
+            if probe_initial_final_times[probe][i][0] <= new_times[-1][1]:
+                new_times[-1] = (
+                    new_times[-1][0],
+                    max(new_times[-1][1], probe_initial_final_times[probe][i][1])
+                )
+            else:
+                new_times.append(probe_initial_final_times[probe][i])
+    probe_initial_final_times[probe] = new_times
+
 true_probe_initial_states = {}
-for probe, initial_time in probe_initial_final_times.items():
-    true_probe_initial_states[probe] = bodies.get(probe).ephemeris.cartesian_state(initial_time[0])
+for probe, arc_times in probe_initial_final_times.items():
+    true_probe_initial_states[probe] = np.concatenate([
+        bodies.get(probe).ephemeris.cartesian_state(i_f_times[0])
+        for i_f_times in arc_times
+    ])
 probe_initial_states_IOD = IOD_N_Gooding(
     pixel_observations,
     bodies,
@@ -467,7 +509,22 @@ for probe, state in true_probe_initial_states.items():
         [bodies.get(probe).ephemeris.cartesian_state(time) for time in probe_initial_states_IOD[0][probe]]
     )
 
-probe_initial_states = probe_initial_states_IOD[1]
+IOD_errors_per_probe_mags = {}
+for probe, error in IOD_errors_per_probe.items():
+    IOD_errors_per_probe_mags[probe] = (
+        np.linalg.norm(error[:3]),
+        np.linalg.norm(error[3:])
+    )
+
+probe_initial_states = {}
+for probe, i_f_times in probe_initial_final_times.items():
+    probe_initial_states[probe] = np.empty(len(i_f_times)*6)
+    for i, (initial_time, _) in enumerate(i_f_times):
+        IOD_initial_times = np.array(probe_initial_states_IOD[0][probe])
+        closest_time_index = np.argmin(np.abs(IOD_initial_times - initial_time))
+        probe_initial_states[probe][i*6:(i+1)*6] = probe_initial_states_IOD[1][probe][
+            closest_time_index*6:(closest_time_index+1)*6
+        ]
 
 single_observation_sets = pixel_observations.get_single_observation_sets()
 last_pixel_observation_time_per_probe = {
@@ -491,9 +548,24 @@ estimator_propagator_settings = create_single_acceleration_propagator_settings(
     integrator_settings_single_arc=integrator_settings_single_arc,
     multi_arc_terminate_on_collision=False
 )
+covariance_propagator_settings = create_single_acceleration_propagator_settings(
+    bodies=bodies,
+    central_body=small_body_name,
+    multi_arc_bodies_initial_states={
+        probe: true_probe_initial_states[probe] for probe in observed_probes
+    },
+    single_arc_bodies_initial_states=observer_initial_states,
+    body_acceleration_settings=estimator_body_acceleration_settings,
+    global_initial_time=t_init,
+    global_final_time=t_final,
+    initial_final_times_per_body_multi_arc=probe_initial_final_times,
+    integrator_settings_multi_arcs=integrator_settings_multi_arcs,
+    integrator_settings_single_arc=integrator_settings_single_arc,
+    multi_arc_terminate_on_collision=False
+)
 # %% Choose parameters to estimate
 parameter_settings = parameters_setup.initial_states(estimator_propagator_settings, bodies)
-parameter_settings += [parameters_setup.gravitational_parameter("Bennu")]
+parameter_settings += [parameters_setup.gravitational_parameter(small_body_name)]
 if maximum_degree_to_estimate >= 2 and maximum_order_to_estimate >= 0:
     parameter_settings += [parameters_setup.spherical_harmonics_c_coefficients(
         small_body_name,
@@ -509,12 +581,60 @@ if maximum_degree_to_estimate >= 2 and maximum_order_to_estimate >= 1:
         maximum_degree=maximum_degree_to_estimate,
         minimum_order=1,
         maximum_order=maximum_order_to_estimate,
-    )] # Maybe create a parameters manager
+    )]
 
 parameters_to_estimate = parameters_setup.create_parameter_set(
     parameter_settings,
     bodies,
-    )
+)
+
+covariance_parameter_settings = parameters_setup.initial_states(covariance_propagator_settings, bodies)
+covariance_parameter_settings += [parameters_setup.gravitational_parameter(small_body_name)]
+if maximum_degree_to_estimate >= 2 and maximum_order_to_estimate >= 0:
+    covariance_parameter_settings += [parameters_setup.spherical_harmonics_c_coefficients(
+        small_body_name,
+        minimum_degree=2,
+        maximum_degree=maximum_degree_to_estimate,
+        minimum_order=0,
+        maximum_order=maximum_order_to_estimate,
+    )]
+if maximum_degree_to_estimate >= 2 and maximum_order_to_estimate >= 1:
+    covariance_parameter_settings += [parameters_setup.spherical_harmonics_s_coefficients(
+        small_body_name,
+        minimum_degree=2,
+        maximum_degree=maximum_degree_to_estimate,
+        minimum_order=1,
+        maximum_order=maximum_order_to_estimate,
+    )]
+
+covariance_parameters_to_estimate = parameters_setup.create_parameter_set(
+    covariance_parameter_settings,
+    bodies,
+)
+
+
+# %% Create estimator for covariance
+covariance_estimator = estimation_analysis.Estimator(
+    bodies,
+    covariance_parameters_to_estimate,
+    camera_pixels_simulator.observation_settings,
+    covariance_propagator_settings,
+)
+
+simulated_observations = observations.create_new_observation_collection(
+    pixel_observations,
+)
+simulated_observations.append(cartesian_observations)
+# %% Perform covariance analysis
+covariance_input = estimation_analysis.CovarianceAnalysisInput(
+    simulated_observations,
+)
+
+covariance_input.define_covariance_settings(
+    reintegrate_variational_equations=False,
+)
+
+covariance_output = covariance_estimator.compute_covariance(covariance_input)
 
 # %% Save truth parameters and add perturbations.
 truth_parameters = parameters_to_estimate.parameter_vector.copy()
@@ -584,65 +704,11 @@ if not separate_processing_for_observer_positions:
 
 parameters_to_estimate.parameter_vector = parameter_vector
 
+if separate_processing_for_observer_positions:
+    for observer in observer_initial_states.keys():
+        bodies.get(observer).ephemeris = gravitational_parameter_IOD[-1][observer]
 
-# %% Create estimator
-estimator = estimation_analysis.Estimator(
-    bodies,
-    parameters_to_estimate,
-    camera_pixels_simulator.observation_settings,
-    estimator_propagator_settings
-)
-
-# %% Get apriori covariance matrix for the estimation.
-inverse_apriori_covariance_per_type = {
-    parameters_setup.EstimatableParameterTypes.gravitational_parameter_type: lambda: [((10)**-2)],
-    parameters_setup.EstimatableParameterTypes.initial_body_state_type: lambda: ((gravitational_parameter_IOD[3]*1e-3)**-2),
-    parameters_setup.EstimatableParameterTypes.arc_wise_initial_body_state_type:
-        lambda: [250**-2]*3 + [0.3**-2]*3,
-    parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type:
-        lambda: get_kaula_rule_coefficients(
-            maximum_degree=maximum_degree_to_estimate,
-            maximum_order=maximum_order_to_estimate,
-            K_rms=0.026, # All values from Hockman et al., 2022 - Gravity Poppers
-            alpha_rms=2.01,
-            K_zonal=0.084,
-            alpha_zonal=2.08,
-            minimum_degree=2,
-            minimum_order=0,
-        )**-2,
-    parameters_setup.EstimatableParameterTypes.spherical_harmonics_sine_coefficient_block_type:
-        lambda: get_kaula_rule_coefficients(
-            maximum_degree=maximum_degree_to_estimate,
-            maximum_order=maximum_order_to_estimate,
-            K_rms=0.026,
-            alpha_rms=2.01,
-            K_zonal=0.084,
-            alpha_zonal=2.08,
-            minimum_degree=2,
-            minimum_order=1,
-        )**-2,
-}
-
-inverse_apriori_covariance = get_inverse_apriori_covariance_matrix(
-    parameters_to_estimate,
-    inverse_apriori_covariance_per_type,
-)
-
-simulated_observations = observations.create_new_observation_collection(
-    pixel_observations,
-)
-simulated_observations.append(cartesian_observations)
-# %% Perform covariance analysis
-covariance_input = estimation_analysis.CovarianceAnalysisInput(
-    simulated_observations,
-)
-
-covariance_input.define_covariance_settings(
-    reintegrate_variational_equations=False,
-)
-
-covariance_output = estimator.compute_covariance(covariance_input)
-
+# %% Formal errors and covariance matrix
 corr_per_probe = {}
 for i, probe in enumerate(observed_probes):
     corr_per_probe[probe] = (
@@ -654,7 +720,6 @@ for i, probe in enumerate(observed_probes):
         )
     )
 
-# %% Formal errors and covariance matrix
 formal_errors_covariance_analysis = covariance_output.formal_errors
 print(f'Formal Errors:\n{formal_errors_covariance_analysis}')
 
@@ -663,18 +728,15 @@ cov_formal_errors_per_probe = {}
 pre_estimation_true_errors = truth_parameters - parameters_to_estimate.parameter_vector
 print(f'True Errors:\n\n{pre_estimation_true_errors}\n')
 
-initial_true_errors_per_probe = {}
-
 for probe in observed_probes:
     # Get the index range for this probe's initial state
-    indices = parameters_to_estimate.indices_for_parameter_type((
+    indices = covariance_parameters_to_estimate.indices_for_parameter_type((
         parameters_setup.EstimatableParameterTypes.arc_wise_initial_body_state_type,
         (probe, "")
     ))
     if indices:  # If this probe has an arc-wise parameter
         idx_start, idx_length = indices[0]
         cov_formal_errors_per_probe[probe] = formal_errors_covariance_analysis[idx_start: idx_start + idx_length]
-        initial_true_errors_per_probe[probe] = pre_estimation_true_errors[idx_start: idx_start + idx_length]
 
 formal_norm = {}
 for probe, formal_error in cov_formal_errors_per_probe.items():
@@ -686,6 +748,48 @@ for probe, formal_error in cov_formal_errors_per_probe.items():
 
 fig, ax = plot_covariance_matrix(covariance_output)
 fig.show()
+
+# %% Get apriori covariance matrix for the estimation.
+inverse_apriori_covariance_per_type = {
+    parameters_setup.EstimatableParameterTypes.gravitational_parameter_type: lambda: [((gravitational_parameter_IOD[1]*1e2)**-2)],
+    parameters_setup.EstimatableParameterTypes.initial_body_state_type: lambda: ((gravitational_parameter_IOD[3][:6]*1e-4)**-2),
+    parameters_setup.EstimatableParameterTypes.arc_wise_initial_body_state_type:
+        lambda: [250**-2]*3 + [0.3**-2]*3,
+    parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type:
+        lambda: (1e-0*get_kaula_rule_coefficients(
+            maximum_degree=maximum_degree_to_estimate,
+            maximum_order=maximum_order_to_estimate,
+            K_rms=0.026, # All values from Hockman et al., 2022 - Gravity Poppers
+            alpha_rms=2.01,
+            K_zonal=0.084,
+            alpha_zonal=2.08,
+            minimum_degree=2,
+            minimum_order=0,
+        ))**-2,
+    parameters_setup.EstimatableParameterTypes.spherical_harmonics_sine_coefficient_block_type:
+        lambda: (1e-0*get_kaula_rule_coefficients(
+            maximum_degree=maximum_degree_to_estimate,
+            maximum_order=maximum_order_to_estimate,
+            K_rms=0.026,
+            alpha_rms=2.01,
+            K_zonal=0.084,
+            alpha_zonal=2.08,
+            minimum_degree=2,
+            minimum_order=1,
+        ))**-2,
+}
+
+inverse_apriori_covariance = get_inverse_apriori_covariance_matrix(
+    parameters_to_estimate,
+    inverse_apriori_covariance_per_type,
+)
+# %% Create the estimator for the estimation
+estimator = estimation_analysis.Estimator(
+    bodies,
+    parameters_to_estimate,
+    camera_pixels_simulator.observation_settings,
+    estimator_propagator_settings
+)
 # %% Create the estimation input
 initial_simulated_observations = observations.create_new_observation_collection(
     simulated_observations,
@@ -733,7 +837,42 @@ res_per_probe_ini = get_pixel_residuals_per_probe(
     est_out,
     initial_simulated_observations,
 )
+# %% Get apriori covariance matrix for the estimation.
+inverse_apriori_covariance_per_type[
+    parameters_setup.EstimatableParameterTypes.gravitational_parameter_type
+] = lambda: [((gravitational_parameter_IOD[1]*1e1)**-2)]
+inverse_apriori_covariance_per_type[
+    parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type
+] = lambda: (1e-1*get_kaula_rule_coefficients(
+            maximum_degree=maximum_degree_to_estimate,
+            maximum_order=maximum_order_to_estimate,
+            K_rms=0.026, # All values from Hockman et al., 2022 - Gravity Poppers
+            alpha_rms=2.01,
+            K_zonal=0.084,
+            alpha_zonal=2.08,
+            minimum_degree=2,
+            minimum_order=0,
+))**-2
 
+inverse_apriori_covariance_per_type[
+    parameters_setup.EstimatableParameterTypes.spherical_harmonics_sine_coefficient_block_type
+] = lambda: (1e-1*get_kaula_rule_coefficients(
+            maximum_degree=maximum_degree_to_estimate,
+            maximum_order=maximum_order_to_estimate,
+            K_rms=0.026,
+            alpha_rms=2.01,
+            K_zonal=0.084,
+            alpha_zonal=2.08,
+            minimum_degree=2,
+            minimum_order=1,
+))**-2
+
+inverse_apriori_covariance = get_inverse_apriori_covariance_matrix(
+    parameters_to_estimate,
+    inverse_apriori_covariance_per_type,
+)
+# %%
+# Now we can perform the final estimation with the full set of observations
 convergence_checker = estimation_analysis.estimation_convergence_checker(
     maximum_iterations=20,
     number_of_iterations_without_improvement=2,
@@ -756,11 +895,19 @@ res_per_probe = get_pixel_residuals_per_probe(
     estimation_output,
     simulated_observations,
 )
+
+max_res_per_probe_per_iter = {}
+for probe, res_history in res_per_probe.items():
+    max_res_per_probe_per_iter[probe] = np.max(res_history, axis=0)
+
 #%% Print estimation resultss
+parameter_vector = estimation_output.final_parameters
+parameters_to_estimate.parameter_vector = parameter_vector
+
 formal_errors = estimation_output.formal_errors
 print(f'Formal Errors:\n\n{formal_errors}\n')
 
-true_errors = truth_parameters - parameters_to_estimate.parameter_vector
+true_errors = truth_parameters - parameter_vector
 print(f'True Errors:\n\n{true_errors}\n')
 
 formal_errors_per_probe = {}
@@ -775,22 +922,37 @@ for probe in observed_probes:
     if indices:  # If this probe has an arc-wise parameter
         idx_start, idx_length = indices[0]
         formal_errors_per_probe[probe] = formal_errors[idx_start: idx_start + idx_length]
-        true_errors_per_probe[probe] = true_errors[idx_start: idx_start + idx_length]
+        true_errors_per_probe[probe] = parameter_vector[idx_start: idx_start + idx_length] - true_probe_initial_states[probe]
+true_errors_per_probe_mags = {}
+for probe, error in true_errors_per_probe.items():
+    number_initial_states = error.size//6
+    true_errors_per_probe_mags[probe] = []
+    for i in range(number_initial_states):
+        true_errors_per_probe_mags[probe] += [(
+            np.linalg.norm(error[i*6:i*6+3]),
+            np.linalg.norm(error[i*6 + 3:i*6 + 6])
+        )]
+true_to_formal_error_ratio_per_probe = {}
+for probe in observed_probes:
+    if probe in true_errors_per_probe and probe in cov_formal_errors_per_probe:
+        true_to_formal_error_ratio_per_probe[probe] = (
+            np.linalg.norm(true_errors_per_probe[probe][:3]/formal_errors_per_probe[probe][:3]),
+            np.linalg.norm(true_errors_per_probe[probe][3:]/formal_errors_per_probe[probe][3:])
+        )
 
-true_errors_per_probe = {
-    probe: true_errors[i*6: (i+1)*6]
-    for i, probe in enumerate(observed_probes)
-}
-
-true_to_formal_ratio = true_errors/formal_errors_covariance_analysis
+true_to_formal_ratio = true_errors/formal_errors
 print(f'True-To-Formal-Error Ratio:\n\n{true_to_formal_ratio}\n')
 
 index_gravitational_parameter = parameters_to_estimate.indices_for_parameter_type((
     parameters_setup.EstimatableParameterTypes.gravitational_parameter_type, (small_body_name,"")))[0][0]
+cov_index_gravitational_parameter = covariance_parameters_to_estimate.indices_for_parameter_type((
+    parameters_setup.EstimatableParameterTypes.gravitational_parameter_type, (small_body_name,"")))[0][0]
 print(f'True error for gravitational parameter: {true_errors[index_gravitational_parameter]}')
-print(f'Formal error for gravitational parameter: {formal_errors_covariance_analysis[index_gravitational_parameter]}')
+print(f'Formal error for gravitational parameter: {formal_errors_covariance_analysis[cov_index_gravitational_parameter]}')
 print(f'Value of gravitational parameter:'
     f'{truth_parameters[index_gravitational_parameter]}')
+print(f'True-to-formal error ratio for gravitational parameter:'
+    f'{np.abs(true_errors[index_gravitational_parameter]/formal_errors_covariance_analysis[cov_index_gravitational_parameter])} \n')
 
 true_errors_harmonic_parameters = get_data_per_harmonic_parameter(
     parameters_to_estimate,
@@ -807,7 +969,7 @@ true_values_of_harmonic_parameters = get_data_per_harmonic_parameter(
     maximum_order_to_estimate,
 )
 formal_errors_harmonic_parameters = get_data_per_harmonic_parameter(
-    parameters_to_estimate,
+    covariance_parameters_to_estimate,
     formal_errors_covariance_analysis,
     small_body_name,
     maximum_degree_to_estimate,
@@ -825,6 +987,10 @@ for parameter, true_error in true_errors_harmonic_parameters.items():
     print(
         f"Formal error for {'C' if parameter[0] == 'cosine' else 'S'}"
         f'_{parameter[1]}_{parameter[2]}: {formal_errors_harmonic_parameters[parameter]}'
+    )
+    print(
+        f'True-to-formal error ratio for {"C" if parameter[0] == "cosine" else "S"}'
+        f'_{parameter[1]}_{parameter[2]}: {np.abs(true_error/formal_errors_harmonic_parameters[parameter])} \n'
     )
 
 # %% Plot residuals history
@@ -844,6 +1010,26 @@ fig, ax = plot_spherical_harmonics_SNR(
     maximum_order=maximum_order_to_estimate
 )
 
+formal_errors_adapted_cov = formal_errors_covariance_analysis.copy()
+if separate_processing_for_observer_positions:
+    formal_errors_adapted_cov = formal_errors_covariance_analysis[len(observer_initial_states)*6:]
+fig, ax = plot_spherical_harmonics_SNR(
+    estimated_parameters_set_per_case={
+        f"{number_of_random_hopping_targets} probes": parameters_to_estimate
+    },
+    noise_per_case={
+        f"{number_of_random_hopping_targets} probes": formal_errors_adapted_cov
+    },
+    thruth_parameters=truth_parameters,
+    central_body_name=small_body_name,
+    maximum_degree=maximum_degree_to_estimate,
+    maximum_order=maximum_order_to_estimate
+)
+
+
+print("Probes with residuals greater than 1 at the end of the estimation:")
+for probe, res in max_res_per_probe_per_iter.items():
+    if res[-1] > 1: print(f"{probe}: {res[-1]}") 
 # %%
 run_time = time() - start_time
 print(f"Total run time: {run_time/60:.2f} minutes")

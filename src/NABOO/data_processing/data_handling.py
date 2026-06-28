@@ -174,6 +174,11 @@ def get_pixel_residuals_per_probe(
                 observable_models_setup.links.LinkEndType.receiver
             ).body_name
             label = f"{observer} -> {observed_body}"
+            i = 0
+            while label in residuals_per_probe:
+                i += 1
+                label = f"{observer} -> {observed_body} ({i})"
+            
             if observation_set.observation_times[0].to_float() < first_observation_time:
                 first_observation_time = observation_set.observation_times[0].to_float()
             

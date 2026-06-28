@@ -26,7 +26,7 @@ propagation_time = 3600*24 # seconds
 t_init = DateTime(2019, 9, 1 , 12, 0, 0).to_epoch()
 
 benchmark_time_step = 10
-integrator_to_use = propagation_setup.integrator.rk_4
+integrator_to_use = propagation_setup.integrator.rkf_45
 
 time_steps_to_test = [20, 30, 100, 200]
 
@@ -93,7 +93,7 @@ benchmark_acceleration_models = propagation_setup.create_acceleration_models(
 termination_settings = propagation_setup.propagator.time_termination(t_init + propagation_time)
 
 integrator_settings = propagation_setup.integrator.runge_kutta_fixed_step(
-    benchmark_time_step, integrator_to_use
+    benchmark_time_step, integrator_to_use, order_to_use = propagation_setup.integrator.OrderToIntegrate.higher
 )
 
 benchmark_propagator_settings = propagation_setup.propagator.translational(

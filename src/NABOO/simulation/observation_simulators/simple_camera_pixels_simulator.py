@@ -40,6 +40,7 @@ class SimpleCameraPixelsSimulator:
         "observer_positions_available",
         "observers",
         "optical_targets",
+        "propagator_settings",
         "_propagation_was_run",
         "_state_history_per_body",
     )
@@ -107,6 +108,7 @@ class SimpleCameraPixelsSimulator:
         )
         self._propagation_was_run = False
         self._state_history_per_body = None
+        self.propagator_settings = propagator_settings
 
         link_ends = []
         for target in self.optical_targets:
@@ -168,7 +170,7 @@ class SimpleCameraPixelsSimulator:
         )
         observation_times = [
             np.arange(if_times[0]+buffer, if_times[1]-buffer, time_between_observations)
-            for if_times in arc_initial_final_epochs[len(self.observers):]
+            for if_times in arc_initial_final_epochs[1:]
             # skip single arc, which contains only observers.
         ]
 
@@ -176,7 +178,7 @@ class SimpleCameraPixelsSimulator:
             observations_setup.observations_simulation_settings.tabulated_simulation_settings(
                 observable_models_setup.model_settings.pixel_coordinates_type,
                 self.link_defenitions[i],
-                observation_times[i],
+                observation_times[i//len(self.observers)],
                 reference_link_end_type=observable_models_setup.links.LinkEndType.receiver,
             ) for i in range(len(self.optical_targets)*len(self.observers))
         ]

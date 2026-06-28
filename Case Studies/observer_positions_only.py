@@ -7,6 +7,7 @@ position observations.
 """
 
 import numpy as np
+import matplotlib.pyplot as plt
 
 from tudatpy.astro.time_representation import DateTime
 from tudatpy.astro.element_conversion import keplerian_to_cartesian_elementwise
@@ -44,7 +45,7 @@ small_body_name = "Bennu"
 t_init = DateTime(2026, 4, 14 , 12, 0, 0).to_epoch()
 t_final = t_init + 3600*24
 
-time_between_observations = 5*60
+time_between_observations = 10*60
 noise_level = 5.0 #m
 maximum_degree_to_estimate = 4
 maximum_order_to_estimate = 4
@@ -109,7 +110,7 @@ simulation_body_acceleration_settings = {
 
 # %% integrator settings - these are shared between all arcs
 integrator_settings = propagation_setup.integrator.runge_kutta_fixed_step_size(
-    initial_time_step=100,
+    initial_time_step=10,
     coefficient_set=propagation_setup.integrator.rk_4
 )
 
@@ -153,6 +154,9 @@ fig, axs = trajectory_3d(
     ["Observer"],
     small_body_name,
 )
+
+true_states = np.array(list(variational_equations_solver.state_history.values()))
+true_state_times = np.array(list(variational_equations_solver.state_history.keys()))
 
 
 
@@ -351,11 +355,13 @@ estimation_input = estimation_analysis.EstimationInput(
 # Set methodological options
 estimation_input.define_estimation_settings(
     reintegrate_variational_equations=True,
-    save_state_history_per_iteration=False,  
+    save_state_history_per_iteration=True,  
 )
 
 # %% Perform estimation
 estimation_output = estimator.perform_estimation(estimation_input)
+state_history_per_iteration = estimation_output.simulation_results_per_iteration[-1].dynamics_results.state_history
+est_states = np.array(list(state_history_per_iteration.values()))
 #%% Print estimation resultss
 formal_errors = estimation_output.formal_errors
 print(f'Formal Errors:\n\n{formal_errors}\n')
@@ -416,7 +422,8 @@ fig, ax = plot_spherical_harmonics_SNR(
 # Covariance propagation
 
 state_transition_matrix_history = variational_equations_solver.state_transition_matrix_history
-times = np.array(list(state_transition_matrix_history.keys())) - t_init
+covariance_times = np.array(list(state_transition_matrix_history.keys()))
+times = covariance_times - t_init
 state_transition_matrices = np.array(list(state_transition_matrix_history.values()))
 sensivity_matrix_history = variational_equations_solver.sensitivity_matrix_history
 sensivity_matrices = np.array(list(sensivity_matrix_history.values()))
@@ -424,4 +431,72 @@ sensivity_matrices = np.array(list(sensivity_matrix_history.values()))
 uncertainty_in_states = np.einsum("ijk,k->ij", state_transition_matrices, formal_errors[:6])
 maximum_uncertainty_in_states = np.max(np.linalg.norm(uncertainty_in_states[:, :3], axis = 1))
 uncertainty_in_states_gravity_parameter = sensivity_matrices* formal_errors[index_gravitational_parameter]
-# %%
+# %% Plot position uncertainty over time
+position_uncertainty_norm = np.linalg.norm(uncertainty_in_states[:, :3], axis=1)
+
+# Ensure time and uncertainty arrays are consistently ordered for plotting.
+sort_indices = np.argsort(times)
+times_hours = times[sort_indices] / 3600.0
+position_uncertainty_norm = position_uncertainty_norm[sort_indices]
+
+fig, ax = plt.subplots(figsize=(8, 4.5))
+ax.plot(times_hours, position_uncertainty_norm, linewidth=1.8)
+average_position_uncertainty = np.mean(position_uncertainty_norm)
+ax.axhline(
+    average_position_uncertainty,
+    color="tab:red",
+    linestyle="--",
+    linewidth=1.5,
+)
+ax.text(
+    times_hours[0],
+    average_position_uncertainty,
+    f"Avg: {average_position_uncertainty:.3f} m",
+    color="tab:red",
+    va="bottom",
+    ha="left",
+    fontsize=9,
+    bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.7},
+)
+ax.set_xlabel("Time since initial epoch [h]")
+ax.set_ylabel("Position uncertainty norm [m]")
+ax.set_title("Observer Position Uncertainty Norm Over Time")
+ax.grid(True, linestyle="--", alpha=0.6)
+fig.tight_layout()
+fig.show()
+
+# %% Plot actual position error over time
+actual_position_error = true_states[:, :3] - est_states[:, :3]
+actual_position_error_norm = np.linalg.norm(actual_position_error, axis=1)
+actual_error_times_hours = (true_state_times - t_init) / 3600.0
+
+sort_indices_actual_error = np.argsort(actual_error_times_hours)
+actual_error_times_hours = actual_error_times_hours[sort_indices_actual_error]
+actual_position_error_norm = actual_position_error_norm[sort_indices_actual_error]
+
+fig, ax = plt.subplots(figsize=(8, 4.5))
+ax.plot(actual_error_times_hours, actual_position_error_norm, linewidth=1.8, color="tab:blue")
+average_actual_error = np.mean(actual_position_error_norm)
+ax.axhline(
+    average_actual_error,
+    color="tab:red",
+    linestyle="--",
+    linewidth=1.5,
+)
+ax.text(
+    actual_error_times_hours[0],
+    average_actual_error,
+    f"Avg: {average_actual_error:.3f} m",
+    color="tab:red",
+    va="bottom",
+    ha="left",
+    fontsize=9,
+    bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.7},
+)
+ax.set_xlabel("Time since initial epoch [h]")
+ax.set_ylabel("Actual position error norm [m]")
+ax.set_title("Observer Actual Position Error Norm Over Time")
+ax.grid(True, linestyle="--", alpha=0.6)
+fig.tight_layout()
+fig.show()
+

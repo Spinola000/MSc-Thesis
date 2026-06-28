@@ -79,6 +79,7 @@ def get_inverse_apriori_covariance_matrix(
                 elif block_size % generated.size == 0:
                     block_inverse_covariance = np.tile(generated, block_size // generated.size)
                 elif generated.size != block_size:
+                    print(block_size, generated.size)
                     raise ValueError(
                         "Inverse a priori covariance block size mismatch for "
                         f"{parameter_identifier}: expected {block_size}, got {generated.size}."

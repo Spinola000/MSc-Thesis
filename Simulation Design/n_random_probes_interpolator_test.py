@@ -29,12 +29,12 @@ base_frame_orientation = "J2000"
 propagation_time = 3600  # seconds
 
 # Probe parameters
-number_of_probes = 50
+number_of_probes = 100
 time_separation_between_probes = 50  # seconds
 
 # Benchmark and interpolation parameters
-benchmark_time_step = 10  # seconds
-integrator_to_use = propagation_setup.integrator.rk_4
+benchmark_time_step = 1  # seconds
+integrator_to_use = propagation_setup.integrator.rkf_45
 
 time_steps_to_test = [20, 30, 100, 200]
 
@@ -56,7 +56,7 @@ probe_initial_states = {
         gen_rnd_surface_initial_states(
             number_of_initial_states=number_of_probes,
             surface_radius=R_small_body,
-            latitude_range=(-90, 90),
+            latitude_range= (-90, 90),
             longitude_range=(-180, 180),
             speed_mean=0.6,
             speed_std=0.04,
@@ -81,7 +81,7 @@ acceleration_settings = {
 }
 
 termination_settings = propagation_setup.propagator.time_termination(
-    t_init + propagation_time
+    t_init + propagation_time,
 )
 
 # ============================================================================
