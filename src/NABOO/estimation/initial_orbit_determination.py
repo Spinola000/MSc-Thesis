@@ -297,10 +297,16 @@ def IOD_N_Gooding(
     state_std_per_probe = {}
     initial_times_per_probe = {}
     residuals_std_per_probe = {}
+    final_states_N_Good_per_probe = {}
+    i_f_times_N_Good_per_probe = {}
+
+    list_of_observers = []
     for observations in simulated_observations.get_single_observation_sets(pixel_parser):
         observer_name = observations.link_definition.link_end_id(
             observable_models_setup.links.LinkEndType.receiver
         ).body_name
+        if observer_name not in list_of_observers:
+            list_of_observers.append(observer_name)
         camera_name = observations.link_definition.link_end_id(
             observable_models_setup.links.LinkEndType.receiver
         ).station_name
@@ -438,158 +444,203 @@ def IOD_N_Gooding(
                     rcond=None
                 )[0]
             new_rhos = rhos + np.clip(drhos * damping_factor, -5, 5)
-
-
-        # Phase - 2: Final refinement considering J2 term
-        link_parser = observations_processing.observation_parser(
-            link_ends_vector=[observations.link_definition.link_ends]
-        )
-        probe_observations = create_new_observation_collection(
-            simulated_observations,
-            observation_parser=link_parser,
-        )
-
-        eps = 1.0e-9
-        time_filter = observations_processing.observation_filter(
-            observations_processing.ObservationFilterType.time_bounds_filtering,
-            float(times[0] - eps),
-            float(times[-1] + eps),
-            filter_out = True,
-            use_opposite_condition = True,
-        )
-        probe_observations.filter_observations(
-            time_filter
-        )
-
-        central_body_name = bodies.get(observer_name).ephemeris.frame_origin
-        body_settings = environment_setup.get_default_body_settings(
-            ["Sun", "Earth"],
-            central_body_name,
-            "J2000",
-        )
-        body_settings.add_empty_settings(central_body_name)
-        central_body_settings = body_settings.get(central_body_name)
-        central_body_settings.gravity_field_settings = environment_setup.gravity_field.spherical_harmonic(
-            gravitational_parameter,
-            reference_radius=surface_radius - 10,
-            normalized_cosine_coefficients=np.array([
-                [1, 0, 0],
-                [0, 0, 0],
-                [0, 0, 0]
-            ]),
-            normalized_sine_coefficients=np.zeros((3, 3)),
-            associated_reference_frame=central_body_name
-        )
-        central_body_settings.ephemeris_settings = environment_setup.ephemeris.direct_spice(
-            frame_orientation="J2000",
-        )
-
-        body_settings.add_empty_settings(probe_name)
-        bodies_estimation = environment_setup.create_system_of_bodies(body_settings)
-        bodies_estimation.add_body(
-            body_to_add = bodies.get(observer_name),
-            body_name = observer_name,
-            process_body = True,
-        )
-        bodies_estimation.get(central_body_name).rotation_model = bodies.get(central_body_name).rotation_model
-
-        acceleration_settings = {
-            central_body_name: [
-                propagation_setup.acceleration.spherical_harmonic_gravity(
-                    maximum_degree=2,
-                    maximum_order=0
-                )
-            ],
-            "Sun": [propagation_setup.acceleration.point_mass_gravity()],
-            "Earth": [propagation_setup.acceleration.point_mass_gravity()],
-        }
-
-        acceleration_models = propagation_setup.create_acceleration_models(
-            bodies_estimation,
-            {probe_name: acceleration_settings},
-            bodies_to_propagate=[probe_name],
-            central_bodies=[central_body_name],
-        )
-
-        integrator_settings = propagation_setup.integrator.runge_kutta_fixed_step(
-            np.min(np.diff(times)), propagation_setup.integrator.rkf_56
-        )
-
-        propagator_settings = propagation_setup.propagator.translational(
-            central_bodies=[central_body_name],
-            acceleration_models=acceleration_models,
-            bodies_to_integrate=[probe_name],
-            initial_states=final_states[0],
-            initial_time=times[0] - 1,
-            integrator_settings=integrator_settings,
-            termination_settings=propagation_setup.propagator.time_termination(times[-1]),
-            propagator=propagation_setup.propagator.cowell,
-        )
-        propagator_settings.processing_settings.set_integrated_result = True
-
-        parameter_settings = parameters_setup.initial_states(propagator_settings, bodies_estimation)
-        parameter_settings += [parameters_setup.spherical_harmonics_c_coefficients(
-            central_body_name,
-            minimum_degree=2,
-            minimum_order=0,
-            maximum_degree=2,
-            maximum_order=0,
-        )]
-        parameters_to_estimate = parameters_setup.create_parameter_set(
-            parameter_settings, bodies_estimation
-        )
-
-        observation_settings = [
-            observable_models_setup.model_settings.pixel_coordinates(
-                link_ends=observations.link_definition
-            )
-        ]
-
-        parameter_vector = parameters_to_estimate.parameter_vector
-        parameter_vector[-1] = initial_guess_J2
-        parameters_to_estimate.parameter_vector = parameter_vector
-
-        estimator = estimation_analysis.Estimator(
-            bodies_estimation,
-            parameters_to_estimate,
-            observation_settings,
-            propagator_settings,
-        )
-
-        convergence_checker = estimation_analysis.estimation_convergence_checker(
-            maximum_iterations=20,
-            number_of_iterations_without_improvement=3,
-        )
-
-        estimation_input = estimation_analysis.EstimationInput(
-            probe_observations,
-            convergence_checker=convergence_checker,
-            inverse_apriori_covariance=np.diag([
-                1/(250**2), 1/(250**2), 1/(250**2),  # Position 
-                1/(0.2**2), 1/(0.2**2), 1/(0.2**2),  # Velocity
-                1 / (0.005**2)               # J2
-            ])
-        )
-        estimation_input.define_estimation_settings(
-            reintegrate_variational_equations=True,
-            save_state_history_per_iteration=False,
-        )
-
-        estimation_output = estimator.perform_estimation(estimation_input)
-
-        print(f"\nFinal residuals initial gooding for probe {probe_name}: {best_residuals}")
-        print(f"Final residuals std for probe {probe_name}: {np.std(estimation_output.final_residuals)}")
-        print(f"Formal error for probe {probe_name}: {estimation_output.formal_errors[:6]}")
-        print(f"J2 estimate for probe {probe_name}: {estimation_output.final_parameters[-1]}")
-        if probe_name in initial_states_per_probe:
-            initial_states_per_probe[probe_name] = np.append(initial_states_per_probe[probe_name], estimation_output.final_parameters[:6])
-            initial_times_per_probe[probe_name] += [times[0]]
-            residuals_std_per_probe[probe_name] += [np.std(residuals)]
-            state_std_per_probe[probe_name] = np.append(state_std_per_probe[probe_name], estimation_output.formal_errors[:6])
+        if probe_name not in final_states_N_Good_per_probe:
+            final_states_N_Good_per_probe[probe_name] = final_states
+            i_f_times_N_Good_per_probe[probe_name] = [(times[0], times[-1])]
         else:
-            initial_states_per_probe[probe_name] = estimation_output.final_parameters[:6]
-            initial_times_per_probe[probe_name] = [times[0]]
-            residuals_std_per_probe[probe_name] = [np.std(residuals)]
-            state_std_per_probe[probe_name] = estimation_output.formal_errors[:6]
+            final_states_N_Good_per_probe[probe_name] = np.append(
+                final_states_N_Good_per_probe[probe_name], final_states
+            )
+            i_f_times_N_Good_per_probe[probe_name] += [(times[0], times[-1])]
+        print(f"\nFinal residuals initial gooding for probe {probe_name}: {best_residuals}")
+    
+    for probe, arc_times in i_f_times_N_Good_per_probe.items():
+        arc_start_times = [t[0] for t in arc_times]
+        i_f_times_N_Good_per_probe[probe] = sorted(arc_times, key=lambda x: x[0])
+        new_times = []
+        new_states = []
+        for i in range(len(i_f_times_N_Good_per_probe[probe])):
+            if i == 0:
+                new_times.append(i_f_times_N_Good_per_probe[probe][i])
+                states_index = arc_start_times.index(i_f_times_N_Good_per_probe[probe][i][0])
+                new_states.append(
+                    final_states_N_Good_per_probe[probe][states_index*6:(states_index + 1)*6]
+                )
+            else:
+                if i_f_times_N_Good_per_probe[probe][i][0] <= new_times[-1][1]:
+                    new_times[-1] = (
+                        new_times[-1][0],
+                        max(new_times[-1][1], i_f_times_N_Good_per_probe[probe][i][1])
+                    )
+                else:
+                    new_times.append(i_f_times_N_Good_per_probe[probe][i])
+                    new_states.append(
+                        final_states_N_Good_per_probe[probe][states_index*6:(states_index + 1)*6]
+                    )
+        i_f_times_N_Good_per_probe[probe] = new_times
+        final_states_N_Good_per_probe[probe] = np.array(new_states).flatten()
+    
+    for probe, initial_states in final_states_N_Good_per_probe.items():
+        print(f"\nPerforming final refinement for probe {probe} using N-Gooding's method")
+        probe_name = probe
+        for i, (i_time, f_time) in enumerate(i_f_times_N_Good_per_probe[probe]):
+            # Phase - 2: Final refinement considering J2 term
+            link_parser = observations_processing.observation_parser(
+                link_ends_str = probe_name
+            )
+
+            probe_observations = create_new_observation_collection(
+                simulated_observations,
+                observation_parser=link_parser,
+            )
+
+            eps = 1.0e-9
+            time_filter = observations_processing.observation_filter(
+                observations_processing.ObservationFilterType.time_bounds_filtering,
+                float(i_time - eps),
+                float(f_time + eps),
+                filter_out = True,
+                use_opposite_condition = True,
+            )
+            probe_observations.filter_observations(
+                time_filter
+            )
+
+            central_body_name = bodies.get(observer_name).ephemeris.frame_origin
+            body_settings = environment_setup.get_default_body_settings(
+                ["Sun", "Earth"],
+                central_body_name,
+                "J2000",
+            )
+            body_settings.add_empty_settings(central_body_name)
+            central_body_settings = body_settings.get(central_body_name)
+            central_body_settings.gravity_field_settings = environment_setup.gravity_field.spherical_harmonic(
+                gravitational_parameter,
+                reference_radius=surface_radius - 10,
+                normalized_cosine_coefficients=np.array([
+                    [1, 0, 0],
+                    [0, 0, 0],
+                    [0, 0, 0]
+                ]),
+                normalized_sine_coefficients=np.zeros((3, 3)),
+                associated_reference_frame=central_body_name
+            )
+            central_body_settings.ephemeris_settings = environment_setup.ephemeris.direct_spice(
+                frame_orientation="J2000",
+            )
+
+            body_settings.add_empty_settings(probe_name)
+            bodies_estimation = environment_setup.create_system_of_bodies(body_settings)
+            for observer_name in list_of_observers:
+                bodies_estimation.add_body(
+                    body_to_add = bodies.get(observer_name),
+                    body_name = observer_name,
+                    process_body = True,
+                )
+            bodies_estimation.get(central_body_name).rotation_model = bodies.get(
+                central_body_name
+            ).rotation_model
+
+            acceleration_settings = {
+                central_body_name: [
+                    propagation_setup.acceleration.spherical_harmonic_gravity(
+                        maximum_degree=2,
+                        maximum_order=0
+                    )
+                ],
+                "Sun": [propagation_setup.acceleration.point_mass_gravity()],
+                "Earth": [propagation_setup.acceleration.point_mass_gravity()],
+            }
+
+            acceleration_models = propagation_setup.create_acceleration_models(
+                bodies_estimation,
+                {probe_name: acceleration_settings},
+                bodies_to_propagate=[probe_name],
+                central_bodies=[central_body_name],
+            )
+
+            integrator_settings = propagation_setup.integrator.runge_kutta_fixed_step(
+                np.min(np.diff(times)), propagation_setup.integrator.rkf_56
+            )
+
+            propagator_settings = propagation_setup.propagator.translational(
+                central_bodies=[central_body_name],
+                acceleration_models=acceleration_models,
+                bodies_to_integrate=[probe_name],
+                initial_states= initial_states[i*6:(i + 1)*6],
+                initial_time=i_time - 1,
+                integrator_settings=integrator_settings,
+                termination_settings=propagation_setup.propagator.time_termination(f_time),
+                propagator=propagation_setup.propagator.cowell,
+            )
+            propagator_settings.processing_settings.set_integrated_result = True
+
+            parameter_settings = parameters_setup.initial_states(propagator_settings, bodies_estimation)
+            parameter_settings += [parameters_setup.spherical_harmonics_c_coefficients(
+                central_body_name,
+                minimum_degree=2,
+                minimum_order=0,
+                maximum_degree=2,
+                maximum_order=0,
+            )]
+            parameters_to_estimate = parameters_setup.create_parameter_set(
+                parameter_settings, bodies_estimation
+            )
+
+            observation_settings = [
+                observable_models_setup.model_settings.pixel_coordinates(
+                    link_ends=observable_models_setup.links.link_definition({
+                        observable_models_setup.links.LinkEndType.transmitter: 
+                        observable_models_setup.links.body_origin_link_end_id(probe_name),
+                        observable_models_setup.links.LinkEndType.receiver:
+                        observable_models_setup.links.body_reference_point_link_end_id(observer_name, "Camera"),
+                    })
+                ) for observer_name in list_of_observers
+            ]
+
+            parameter_vector = parameters_to_estimate.parameter_vector
+            parameter_vector[-1] = initial_guess_J2
+            parameters_to_estimate.parameter_vector = parameter_vector
+
+            estimator = estimation_analysis.Estimator(
+                bodies_estimation,
+                parameters_to_estimate,
+                observation_settings,
+                propagator_settings,
+            )
+
+            convergence_checker = estimation_analysis.estimation_convergence_checker(
+                maximum_iterations=20,
+                number_of_iterations_without_improvement=3,
+            )
+
+            estimation_input = estimation_analysis.EstimationInput(
+                probe_observations,
+                convergence_checker=convergence_checker,
+                inverse_apriori_covariance=np.diag([
+                    1/(250**2), 1/(250**2), 1/(250**2),  # Position 
+                    1/(0.2**2), 1/(0.2**2), 1/(0.2**2),  # Velocity
+                    1 / (0.005**2)               # J2
+                ])
+            )
+            estimation_input.define_estimation_settings(
+                reintegrate_variational_equations=True,
+                save_state_history_per_iteration=False,
+            )
+
+            estimation_output = estimator.perform_estimation(estimation_input)
+            print(f"Final residuals std for probe {probe_name}: {np.std(estimation_output.final_residuals)}")
+            print(f"Formal error for probe {probe_name}: {estimation_output.formal_errors[:6]}")
+            print(f"J2 estimate for probe {probe_name}: {estimation_output.final_parameters[-1]}")
+            if probe_name in initial_states_per_probe:
+                initial_states_per_probe[probe_name] = np.append(initial_states_per_probe[probe_name], estimation_output.final_parameters[:6])
+                initial_times_per_probe[probe_name] += [i_time]
+                residuals_std_per_probe[probe_name] += [np.std(residuals)]
+                state_std_per_probe[probe_name] = np.append(state_std_per_probe[probe_name], estimation_output.formal_errors[:6])
+            else:
+                initial_states_per_probe[probe_name] = estimation_output.final_parameters[:6]
+                initial_times_per_probe[probe_name] = [i_time]
+                residuals_std_per_probe[probe_name] = [np.std(residuals)]
+                state_std_per_probe[probe_name] = estimation_output.formal_errors[:6]
         
     return initial_times_per_probe, initial_states_per_probe, residuals_std_per_probe
