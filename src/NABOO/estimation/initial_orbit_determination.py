@@ -528,7 +528,7 @@ def IOD_N_Gooding(
                 time_filter
             )
 
-            central_body_name = bodies.get(observer_name).ephemeris.frame_origin
+            central_body_name = bodies.get(list_of_observers[0]).ephemeris.frame_origin
             body_settings = environment_setup.get_default_body_settings(
                 ["Sun", "Earth"],
                 central_body_name,
