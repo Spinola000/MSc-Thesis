@@ -647,6 +647,23 @@ def IOD_N_Gooding(
             )
 
             estimation_output = estimator.perform_estimation(estimation_input)
+            # Debug check: flag states where the line of sight from an observer to the
+            # probe passes through the central body (i.e. the probe would be occluded).
+            probe_position = estimation_output.final_parameters[:3]
+            for observer_name in list_of_observers:
+                observer_position = bodies.get(observer_name).ephemeris.cartesian_position(i_time)
+                line_of_sight = probe_position - observer_position
+                distance_to_probe = np.linalg.norm(line_of_sight)
+                line_of_sight_unit = line_of_sight / distance_to_probe
+                t_closest = -np.dot(observer_position, line_of_sight_unit)
+                closest_distance_sq = np.dot(observer_position, observer_position) - t_closest**2
+                if (0 < t_closest < distance_to_probe and closest_distance_sq < surface_radius**2 or
+                    np.linalg.norm(probe_position) < surface_radius): # Also case where it is inside the central body.
+                    print(
+                        f"UNVIABLE STATE: probe {probe_name} initial state at t={i_time} is "
+                        f"behind the central body as seen from observer {observer_name}!"
+                    )
+
             print(f"Final residuals std for probe {probe_name}: {np.std(estimation_output.final_residuals)}")
             print(f"Formal error for probe {probe_name}: {estimation_output.formal_errors[:6]}")
             print(f"J2 estimate for probe {probe_name}: {estimation_output.final_parameters[-1]}")
