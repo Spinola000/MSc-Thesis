@@ -396,6 +396,7 @@ def IOD_N_Gooding(
         new_rhos = rhos.copy()
         for i in range(100):
             final_initial_pos = observer_positions[[0, -1]] + pixel_lines[[0, -1]] * new_rhos.reshape(-1, 1)
+            is_retrograde = np.cross(final_initial_pos[0], final_initial_pos[-1])[2] < 0
             states, new_residuals = get_lambert_states_and_residuals(final_initial_pos)
             new_residuals = new_residuals[2:-2]
             if i == 0:
