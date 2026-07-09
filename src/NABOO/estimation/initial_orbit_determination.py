@@ -467,11 +467,11 @@ def IOD_N_Gooding(
             if limits_rho[1] is not None:
                 new_rhos[1] = min(new_rhos[1], limits_rho[1])
         if probe_name not in final_states_N_Good_per_probe:
-            final_states_N_Good_per_probe[probe_name] = final_states
+            final_states_N_Good_per_probe[probe_name] = final_states[0]
             i_f_times_N_Good_per_probe[probe_name] = [(times[0], times[-1])]
         else:
             final_states_N_Good_per_probe[probe_name] = np.append(
-                final_states_N_Good_per_probe[probe_name], final_states
+                final_states_N_Good_per_probe[probe_name], final_states[0]
             )
             i_f_times_N_Good_per_probe[probe_name] += [(times[0], times[-1])]
         print(f"\nFinal residuals initial gooding for probe {probe_name}: {best_residuals}")
