@@ -26,6 +26,7 @@ def estimate_gravitational_parameter_and_observer_states(
     integrator_type: propagation_setup.integrator.CoefficientSets = propagation_setup.integrator.rk_4,
     time_step: float = 100,
     central_body_ephemeris: environment.Ephemeris = None,
+    central_body_name: str = "CentralBody"
 ) -> tuple[float, float, np.ndarray, np.ndarray]:
     """Estimate the gravitational parameter of a central body from observations.
 
@@ -70,8 +71,6 @@ def estimate_gravitational_parameter_and_observer_states(
     all_observation_times = np.array(all_observation_times)
     t_init = np.min(all_observation_times)
     t_final = np.max(all_observation_times)
-
-    central_body_name = "CentralBody"
 
     body_settings = environment_setup.get_default_body_settings(
         ["Sun"],
