@@ -280,14 +280,28 @@ def IOD_N_Gooding(
         surface_radius: float,
         number_of_observations_to_use: int = 5,
         initial_guess_J2: float = -0.02
-) -> dict[str, np.ndarray]:
+) -> dict[str, dict[str, np.ndarray]]:
     """Perform Initial Orbit Determination (IOD) using N-Gooding's method.
 
     Args:
         simulated_observations: Collection of simulated observations for IOD
+        bodies: System of bodies containing the observers (with cameras and rotation
+            models) used to derive line-of-sight vectors
+        gravitational_parameter: Gravitational parameter of the central body
+        surface_radius: Radius of the central body's surface, used both to seed the
+            initial Gooding range guesses and as the reference radius for the J2
+            spherical harmonic gravity field in the refinement phase
+        number_of_observations_to_use: Number of observations (per arc) used in the
+            initial Gooding/Lambert fit (default 5)
+        initial_guess_J2: Initial guess for the central body's J2 coefficient used in
+            the final refinement estimation (default -0.02)
 
     Returns:
-        Dictionary containing estimated cartesian states and their formal errors
+        Dictionary with the following keys, each mapping probe name to per-arc data:
+            - "initial_times_per_probe": list of initial arc times
+            - "initial_states_per_probe": concatenated estimated cartesian states (6 elements per arc)
+            - "residuals_std_per_probe": standard deviation of the final estimation residuals per arc
+            - "state_std_per_probe": formal errors of the estimated cartesian states (6 elements per arc)
     """
     pixel_parser = observations_processing.observation_parser(
         observable_models_setup.model_settings.pixel_coordinates_type
