@@ -430,6 +430,10 @@ for arc in optical_observations_manager:
 
 optical_observations_manager.remove_tagged_arcs()
 
+# Update the pixel and cartesian observations after removing arcs.
+pixel_observations = optical_observations_manager.optical_collection
+cartesian_observations = optical_observations_manager.non_optical_collection
+
 # %% Plot the pixel coordinates of the simulated observations.
 fig, ax = plot_pixel_coordinates(
     optical_observations_manager.observation_collection, color_skip=n_observers
@@ -1072,7 +1076,7 @@ for probe, ratios in true_to_formal_error_ratio_per_probe.items():
         low_true_to_formal += [probe]
 
 plot_pixel_coordinates_accepted_rejected(
-    original_simulated_observations,
+    optical_observations_manager.original_observation_collection,
     accepted_probes=low_true_to_formal,
     rejected_probes=high_true_to_formal,
 )
