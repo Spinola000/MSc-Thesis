@@ -542,7 +542,7 @@ def IOD_N_Gooding(
                 normalized_cosine_coefficients=np.array([
                     [1, 0, 0],
                     [0, 0, 0],
-                    [0, 0, 0]
+                    [initial_guess_J2, 0, 0]
                 ]),
                 normalized_sine_coefficients=np.zeros((3, 3)),
                 associated_reference_frame=central_body_name
@@ -619,10 +619,6 @@ def IOD_N_Gooding(
                     })
                 ) for observer_name in list_of_observers
             ]
-
-            parameter_vector = parameters_to_estimate.parameter_vector
-            parameter_vector[-1] = initial_guess_J2
-            parameters_to_estimate.parameter_vector = parameter_vector
 
             estimator = estimation_analysis.Estimator(
                 bodies_estimation,
