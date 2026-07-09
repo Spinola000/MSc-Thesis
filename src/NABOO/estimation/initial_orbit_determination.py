@@ -356,12 +356,16 @@ def IOD_N_Gooding(
         observer_positions = np.array([ephemeris.cartesian_position(time) for time in times])
         obs_pos_norm = np.linalg.norm(observer_positions, axis=1)
         rhos = np.empty(2)
+        limits_rho = [None, None]
         for i in range(2):
             j = i * (len(times) - 1) # Use first and last observation
             alpha = np.arccos(np.dot(pixel_lines[j], -observer_positions[j]) / obs_pos_norm[j])
             rhos[i] = obs_pos_norm[j] * np.cos(alpha) - np.sqrt(max(
                 0, surface_radius**2 - obs_pos_norm[j]**2 * np.sin(alpha)**2
             ))
+
+            if surface_radius**2 - obs_pos_norm[j]**2 * np.sin(alpha)**2 >= 0:
+                limits_rho[i] = rhos[i]
 
         final_initial_pos = observer_positions[[0, -1]] + pixel_lines[[0, -1]] * rhos.reshape(-1, 1)
         is_retrograde = np.cross(final_initial_pos[0], final_initial_pos[-1])[2] < 0
@@ -458,6 +462,10 @@ def IOD_N_Gooding(
                     rcond=None
                 )[0]
             new_rhos = rhos + np.clip(drhos * damping_factor, -5, 5)
+            if limits_rho[0] is not None:
+                new_rhos[0] = min(new_rhos[0], limits_rho[0])
+            if limits_rho[1] is not None:
+                new_rhos[1] = min(new_rhos[1], limits_rho[1])
         if probe_name not in final_states_N_Good_per_probe:
             final_states_N_Good_per_probe[probe_name] = final_states
             i_f_times_N_Good_per_probe[probe_name] = [(times[0], times[-1])]
