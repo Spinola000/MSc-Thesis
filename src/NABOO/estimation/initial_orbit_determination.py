@@ -638,7 +638,7 @@ def IOD_N_Gooding(
                 inverse_apriori_covariance=np.diag([
                     1/(250**2), 1/(250**2), 1/(250**2),  # Position 
                     1/(0.2**2), 1/(0.2**2), 1/(0.2**2),  # Velocity
-                    1 / (0.005**2)               # J2
+                    1 / (5e-3**2) if i == 0 else 1/(estimation_output.formal_errors[-1]**2)          # J2  # noqa: F821
                 ])
             )
             estimation_input.define_estimation_settings(
@@ -653,12 +653,19 @@ def IOD_N_Gooding(
             if probe_name in initial_states_per_probe:
                 initial_states_per_probe[probe_name] = np.append(initial_states_per_probe[probe_name], estimation_output.final_parameters[:6])
                 initial_times_per_probe[probe_name] += [i_time]
-                residuals_std_per_probe[probe_name] += [np.std(residuals)]
+                residuals_std_per_probe[probe_name] += [np.std(estimation_output.final_residuals)]
                 state_std_per_probe[probe_name] = np.append(state_std_per_probe[probe_name], estimation_output.formal_errors[:6])
             else:
                 initial_states_per_probe[probe_name] = estimation_output.final_parameters[:6]
                 initial_times_per_probe[probe_name] = [i_time]
-                residuals_std_per_probe[probe_name] = [np.std(residuals)]
+                residuals_std_per_probe[probe_name] = [np.std(estimation_output.final_residuals)]
                 state_std_per_probe[probe_name] = estimation_output.formal_errors[:6]
+
+            
         
-    return initial_times_per_probe, initial_states_per_probe, residuals_std_per_probe
+    return {
+        "initial_times_per_probe": initial_times_per_probe,
+        "initial_states_per_probe": initial_states_per_probe,
+        "residuals_std_per_probe": residuals_std_per_probe,
+        "state_std_per_probe": state_std_per_probe,
+    }
