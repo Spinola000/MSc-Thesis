@@ -3,6 +3,7 @@
 This module contains tools for creation or handling data involved in the NABOO tool.
 """
 import numpy as np
+from dataclasses import dataclass, field
 
 from tudatpy.interface import spice
 from tudatpy.dynamics.propagation import MultiArcSimulationResults, HybridArcSimulationResults
@@ -12,6 +13,7 @@ from tudatpy.dynamics import parameters_setup
 from tudatpy.estimation import estimation_analysis
 from tudatpy.estimation.observations import observations_processing, ObservationCollection
 from tudatpy.estimation import observable_models_setup
+from tudatpy.estimation import observations
 
 from NABOO import DATA_DIR
 
@@ -31,7 +33,7 @@ def merge_all_arcs_state_history(
     simulation_results: MultiArcSimulationResults | HybridArcSimulationResults,
     single_arc_bodies: list[str] = [],
     multi_arc_bodies_per_arc: list[list[str]] = [],
-    ) -> dict[str, dict[str, np.ndarray]]:
+) -> dict[str, dict[str, np.ndarray]]:
     """ Merge the state history of all arcs in a single dictionary
     
     This function will merge the state history of all arcs in a single dictionary,
@@ -70,7 +72,7 @@ def merge_all_arcs_state_history(
 def get_state_history_per_body(
     state_history: dict[str, np.ndarray],
     body_names: list[str]
-    ) -> dict[str, dict[str, np.ndarray]]:
+)-> dict[str, dict[str, np.ndarray]]:
     """ Get the state history of each body in a multi-arc or hybrid-arc simulation
 
     This function will return a dictionary containing the state history of each body in a multi-arc
@@ -188,3 +190,220 @@ def get_pixel_residuals_per_probe(
             residuals_per_probe[label] = residuals
             first_index += 2*len(observation_set.computed_observations)
     return residuals_per_probe
+
+@dataclass(slots=True)
+class OpticalObservationArcInfo:
+    """Class to store information about an optical observation arc."""
+    arc_start_time: float | int
+    arc_end_time: float | int
+    observer: tuple[str, str]
+    observed_body: str
+    number_of_observations: int | None = field(
+        default=None,
+    )
+    observation_set: observations.SingleObservationSet | None = field(
+        default=None,
+        repr=False
+    )
+    to_remove: bool = field(
+        default=False,
+        repr=False
+    )
+
+    @property
+    def link_ends(self) -> tuple[tuple[str, str], tuple[str, str]]:
+        """Return the link ends of the observation arc."""
+        if self.observation_set is not None:
+            return self.observation_set.link_definition.link_ends
+        return {
+            observable_models_setup.links.LinkEndType.transmitter: 
+                observable_models_setup.links.body_origin_link_end_id(self.observed_body),
+            observable_models_setup.links.LinkEndType.receiver:
+                observable_models_setup.links.body_reference_point_link_end_id(
+                    self.observer[0], self.observer[1]
+                ),
+        }
+
+@dataclass(slots=True)
+class OpticalObservationCollectionManager:
+    """Class to manage a collection of optical observation arcs."""
+    observation_collection: ObservationCollection = field(
+        init=True,
+        repr=False
+    )
+    arcs_info: list[OpticalObservationArcInfo] = field(
+        init=False,
+    )
+    original_observation_collection: ObservationCollection = field(
+        init=False,
+        default=None,
+        repr=False
+    )
+    removed_arcs_info: list[OpticalObservationArcInfo] = field(
+        init=False,
+        default_factory=list,
+        repr=False
+    )
+
+    def __post_init__(self):
+        self.original_observation_collection = observations.create_new_observation_collection(
+            self.observation_collection
+        )
+        self._initialize_arcs_info()
+
+    def _initialize_arcs_info(self):
+        """Initialize the arcs_info attribute after the object is created."""
+        self.arcs_info = []
+        pixels_parser = observations_processing.observation_parser(
+            observable_models_setup.model_settings.pixel_coordinates_type
+        )
+        for observation_set in self.observation_collection.get_single_observation_sets(pixels_parser):
+            if len(observation_set.computed_observations) != 0:
+                arc_start_time = observation_set.observation_times[0].to_float()
+                arc_end_time = observation_set.observation_times[-1].to_float()
+                observer = (
+                    observation_set.link_definition.link_end_id(
+                        observable_models_setup.links.LinkEndType.receiver
+                    ).body_name,
+                    observation_set.link_definition.link_end_id(
+                        observable_models_setup.links.LinkEndType.receiver
+                    ).station_name,
+                )
+                observed_body = observation_set.link_definition.link_end_id(
+                    observable_models_setup.links.LinkEndType.transmitter
+                ).body_name
+                arc_info = OpticalObservationArcInfo(
+                    arc_start_time=arc_start_time,
+                    arc_end_time=arc_end_time,
+                    observer=observer,
+                    observed_body=observed_body,
+                    observation_set=observation_set,
+                    number_of_observations=observation_set.number_of_observables
+                )
+                self.arcs_info.append(arc_info)
+
+        self.arcs_info.sort(key=lambda arc: arc.arc_start_time)  # Sort arcs by start time
+
+    def split_arcs(
+            self,
+            time_threshold: float,
+            minimum_number_of_observations: int,
+            split_original: bool = False
+        ):
+        """Split the arcs into groups based on a time threshold.
+
+        This method splits the arcs into groups where the time difference between
+        consecutive arcs is less than or equal to the specified time threshold.
+
+        Args:
+            time_threshold (float): The maximum allowed time difference between consecutive arcs in the same group.
+            minimum_number_of_observations (int): The minimum number of observations required in each group.
+        """
+        time_threshold = float(time_threshold)
+        observation_splitter = observations_processing.observation_set_splitter(
+            splitter_type = observations_processing.ObservationSetSplitterType.time_interval_splitter,
+            splitter_value = time_threshold,
+            min_number_observations=minimum_number_of_observations
+        )
+        pixels_parser = observations_processing.observation_parser(
+            observable_models_setup.model_settings.pixel_coordinates_type
+        )
+
+        self.observation_collection.split_observation_sets(
+            observation_splitter,
+            observation_parser = pixels_parser
+        )
+        
+        if split_original:
+            self.original_observation_collection.split_observation_sets(
+                observation_splitter,
+                observation_parser = pixels_parser
+            )
+
+        self._initialize_arcs_info() # Reinitialize arcs_info after splitting the observation sets
+
+    def remove_tagged_arcs(self):
+        """Remove arcs that are tagged for removal."""
+        removed_arcs_parsers = []
+        for arc_info in self.arcs_info:
+            if arc_info.to_remove and arc_info.observation_set is not None:
+                self.removed_arcs_info.append(arc_info)
+                link_ends_to_remove = arc_info.link_ends
+                link_ends_parser = observations_processing.observation_parser(
+                    link_ends = link_ends_to_remove,
+                )
+                time_bounds_parser = observations_processing.observation_parser(
+                    time_bounds = (arc_info.arc_start_time, arc_info.arc_end_time),
+                )
+                removed_arcs_parsers.append(observations_processing.observation_parser(
+                    observation_parsers = [link_ends_parser, time_bounds_parser],
+                    combine_conditions = True # Use logical AND
+                ))
+        combined_parser = observations_processing.observation_parser(
+            observation_parsers = removed_arcs_parsers,
+            combine_conditions = False # Use logical OR
+        )
+        self.observation_collection.remove_single_observation_sets(
+            observation_parser = combined_parser
+        )
+        self._initialize_arcs_info() # Reinitialize arcs_info after removing the observation sets
+
+    def copy(self) -> "OpticalObservationCollectionManager":
+        """Create a copy of the OpticalObservationCollectionManager instance."""
+        new_manager = OpticalObservationCollectionManager(
+            observation_collection=observations.create_new_observation_collection(self.observation_collection)
+        )
+        new_manager.original_observation_collection = observations.create_new_observation_collection(
+            self.original_observation_collection
+        )
+        return new_manager
+    
+    def __iter__(self):
+        """Iterate over the arcs_info list."""
+        return iter(self.arcs_info)
+
+    @property
+    def number_of_arcs(self) -> int:
+        """Return the number of arcs in the collection."""
+        return len(self.arcs_info)
+    
+    @property
+    def non_optical_collection(self) -> ObservationCollection:
+        """Return a new ObservationCollection containing only non-optical observations."""
+        anti_pixels_parser = observations_processing.observation_parser(
+            observable_models_setup.model_settings.pixel_coordinates_type,
+            use_opposite_condition=True,
+        )
+        new_collection = observations.create_new_observation_collection(
+            self.observation_collection,
+            anti_pixels_parser,
+        )
+        return new_collection
+    
+    @property
+    def optical_collection(self) -> ObservationCollection:
+        """Return a new ObservationCollection containing only optical observations."""
+        pixels_parser = observations_processing.observation_parser(
+            observable_models_setup.model_settings.pixel_coordinates_type
+        )
+        new_collection = observations.create_new_observation_collection(
+            self.observation_collection,
+            pixels_parser,
+        )
+        return new_collection
+    
+    @property
+    def collection_copy(self) -> ObservationCollection:
+        """Return a new ObservationCollection that is a copy of the current collection."""
+        new_collection = observations.create_new_observation_collection(
+            self.observation_collection
+        )
+        return new_collection
+    
+    @property
+    def original_manager(self) -> "OpticalObservationCollectionManager":
+        """Return a new OpticalObservationCollectionManager instance containing the original observation collection."""
+        new_manager = OpticalObservationCollectionManager(
+            observation_collection=observations.create_new_observation_collection(self.original_observation_collection)
+        )
+        return new_manager

@@ -319,8 +319,6 @@ optical_observations_manager = OpticalObservationCollectionManager(
 )
 
 # %% Add weights to the observations, for the estimation.
-
-
 pixels_parser = observations_processing.observation_parser(
     observable_models_setup.model_settings.pixel_coordinates_type)
 
@@ -334,15 +332,8 @@ weights_per_observable = {
     }
 original_simulated_observations.set_constant_weight_per_observation_parser(weights_per_observable)
 
-pixel_observations = observations.create_new_observation_collection(
-    original_simulated_observations,
-    observation_parser=pixels_parser,
-)
-
-cartesian_observations = observations.create_new_observation_collection(
-    original_simulated_observations,
-    observation_parser=cartesian_parser,
-)
+pixel_observations = optical_observations_manager.optical_collection
+cartesian_observations = optical_observations_manager.non_optical_collection
 
 time_until_first_observation = {
     single_obs_set.link_definition.link_end_id(
@@ -379,12 +370,14 @@ estimator_body_acceleration_settings = {
     "Earth": [propagation_setup.acceleration.point_mass_gravity()]
 }
 
-observed_probes = [
-    single_obs_set.link_definition.link_end_id(
-        observable_models_setup.links.LinkEndType.transmitter
-    ).body_name
-    for single_obs_set in pixel_observations.get_single_observation_sets()
-]
+# %%
+# Organize the observations to be used.
+
+optical_observations_manager.split_arcs(
+    time_threshold=time_between_observations * 10,
+    minimum_number_of_observations=minimum_number_of_observations,
+    split_original=True,
+)
 
 probes_to_remove = [
     "Probe-001",
@@ -431,40 +424,16 @@ probes_to_remove = [
     "Probe-100",
 ]
 
-pre_observed_probes = [probe for probe in observed_probes if probe not in probes_to_remove]
-list_of_link_ends_to_consider = []
-for single_obs_set in pixel_observations.get_single_observation_sets():
-    observed_body = single_obs_set.link_definition.link_end_id(
-        observable_models_setup.links.LinkEndType.transmitter
-    ).body_name
-    number_of_observations = single_obs_set.number_of_observables
-    if observed_body in pre_observed_probes:
-        list_of_link_ends_to_consider.append(single_obs_set.link_definition.link_ends)
+for arc in optical_observations_manager:
+    if arc.observed_body in probes_to_remove:
+        arc.to_remove = True
 
-link_ends_parser = observations_processing.observation_parser(
-    link_ends_vector=list_of_link_ends_to_consider,
-)
-
-pixel_observations = observations.create_new_observation_collection(
-    pixel_observations,
-    observation_parser=link_ends_parser,
-)
-
-# %%
-# Split observed probes so branches with very little observations are detected.
-# As a side effect this also removes sets with less than the minimum number of observations.
-observation_splitter = observations_processing.observation_set_splitter(
-    splitter_type = observations_processing.ObservationSetSplitterType.time_interval_splitter,
-    splitter_value = time_between_observations * 10,
-    min_number_observations=minimum_number_of_observations
-)
-
-pixel_observations.split_observation_sets(
-    observation_splitter,
-)
+optical_observations_manager.remove_tagged_arcs()
 
 # %% Plot the pixel coordinates of the simulated observations.
-fig, ax = plot_pixel_coordinates(pixel_observations, color_skip=1)
+fig, ax = plot_pixel_coordinates(
+    optical_observations_manager.observation_collection, color_skip=n_observers
+)
 fig.show()
 
 # %% Propagation settings for the estimator
@@ -472,38 +441,34 @@ buffer_time = 1
 probe_initial_final_times = {}
 percentage_of_arc_observed_per_probe = {}
 observed_probes = []
-for single_obs_set in pixel_observations.get_single_observation_sets():
-    observed_body = single_obs_set.link_definition.link_end_id(
-        observable_models_setup.links.LinkEndType.transmitter
-    ).body_name
+for arc in optical_observations_manager:
+    observed_body = arc.observed_body
     if (
         observed_body not in probe_initial_final_times
     ):
         observed_probes.append(observed_body)
         probe_initial_final_times[observed_body] = [(
-            single_obs_set.observation_times[0].to_float() - buffer_time,
-            single_obs_set.observation_times[-1].to_float() + buffer_time
+            arc.arc_start_time - buffer_time,
+            arc.arc_end_time + buffer_time
         )]
         percentage_of_arc_observed_per_probe[observed_body] = (
-            (single_obs_set.observation_times[-1].to_float()
-            - single_obs_set.observation_times[0].to_float())
+            (arc.arc_end_time - arc.arc_start_time)
             / (list(state_history_per_body[observed_body].keys())[-1]
             - list(state_history_per_body[observed_body].keys())[0])
         )
     else:
         probe_initial_final_times[observed_body] += [(
-            single_obs_set.observation_times[0].to_float() - buffer_time,
-            single_obs_set.observation_times[-1].to_float() + buffer_time,
+            arc.arc_start_time - buffer_time,
+            arc.arc_end_time + buffer_time,
         )]
         percentage_of_arc_observed_per_probe[observed_body] += (
-            (single_obs_set.observation_times[-1].to_float()
-            - single_obs_set.observation_times[0].to_float())
+            (arc.arc_end_time - arc.arc_start_time)
             / (list(state_history_per_body[observed_body].keys())[-1]
             - list(state_history_per_body[observed_body].keys())[0])
         )
 
-n_observed_probes = len(observed_probes)
-
+# %%
+# Merge overlapping arcs from different observers:
 for probe, arc_times in probe_initial_final_times.items():
     probe_initial_final_times[probe] = sorted(arc_times, key=lambda x: x[0])
     new_times = []
@@ -520,12 +485,15 @@ for probe, arc_times in probe_initial_final_times.items():
                 new_times.append(probe_initial_final_times[probe][i])
     probe_initial_final_times[probe] = new_times
 
+# %%
+# Save true initial states and IOD N Gooding
 true_probe_initial_states = {}
 for probe, arc_times in probe_initial_final_times.items():
     true_probe_initial_states[probe] = np.concatenate([
         bodies.get(probe).ephemeris.cartesian_state(i_f_times[0])
         for i_f_times in arc_times
     ])
+
 probe_initial_states_IOD = IOD_N_Gooding(
     pixel_observations,
     bodies,
@@ -533,9 +501,20 @@ probe_initial_states_IOD = IOD_N_Gooding(
     R_small_body,
     100,
 )
+
+probe_initial_states = {}
+for probe, i_f_times in probe_initial_final_times.items():
+    probe_initial_states[probe] = np.empty(len(i_f_times)*6)
+    for i, (initial_time, _) in enumerate(i_f_times):
+        IOD_initial_times = np.array(probe_initial_states_IOD["initial_times_per_probe"][probe])
+        closest_time_index = np.argmin(np.abs(IOD_initial_times - initial_time))
+        probe_initial_states[probe][i*6:(i+1)*6] = probe_initial_states_IOD["initial_states_per_probe"][probe][
+            closest_time_index*6:(closest_time_index+1)*6
+        ]
+
 IOD_errors_per_probe = {}
 for probe, state in true_probe_initial_states.items():
-    IOD_errors_per_probe[probe] = probe_initial_states_IOD["initial_states_per_probe"][probe] - true_probe_initial_states[probe]
+    IOD_errors_per_probe[probe] = probe_initial_states[probe] - true_probe_initial_states[probe]
 
 IOD_errors_per_probe_mags = {}
 for probe, error in IOD_errors_per_probe.items():
@@ -549,23 +528,6 @@ for probe, error in IOD_errors_per_probe.items():
             )
         )
 
-probe_initial_states = {}
-for probe, i_f_times in probe_initial_final_times.items():
-    probe_initial_states[probe] = np.empty(len(i_f_times)*6)
-    for i, (initial_time, _) in enumerate(i_f_times):
-        IOD_initial_times = np.array(probe_initial_states_IOD["initial_times_per_probe"][probe])
-        closest_time_index = np.argmin(np.abs(IOD_initial_times - initial_time))
-        probe_initial_states[probe][i*6:(i+1)*6] = probe_initial_states_IOD["initial_states_per_probe"][probe][
-            closest_time_index*6:(closest_time_index+1)*6
-        ]
-
-single_observation_sets = pixel_observations.get_single_observation_sets()
-last_pixel_observation_time_per_probe = {
-    single_obs_set.link_definition.link_end_id(
-        observable_models_setup.links.LinkEndType.transmitter
-    ).body_name: single_obs_set.observation_times[-1].to_float()
-    for single_obs_set in single_observation_sets
-}
 estimator_propagator_settings = create_single_acceleration_propagator_settings(
     bodies=bodies,
     central_body=small_body_name,
@@ -654,13 +616,9 @@ covariance_estimator = estimation_analysis.Estimator(
     covariance_propagator_settings,
 )
 
-simulated_observations = observations.create_new_observation_collection(
-    pixel_observations,
-)
-simulated_observations.append(cartesian_observations)
 # %% Perform covariance analysis
 covariance_input = estimation_analysis.CovarianceAnalysisInput(
-    simulated_observations,
+    optical_observations_manager.observation_collection,
 )
 
 covariance_input.define_covariance_settings(
@@ -674,7 +632,7 @@ truth_parameters = parameters_to_estimate.parameter_vector.copy()
 initial_states_perturb = [5, 5, 5, 0.005, 0.005, 0.005] # m and m/s
 perturbations = {
     parameters_setup.EstimatableParameterTypes.initial_body_state_type:
-        lambda: rng.normal(loc=0.0, scale=np.array(initial_states_perturb)*1e-1, size=6),
+        lambda: rng.normal(loc=0.0, scale=np.array(initial_states_perturb)*1e0, size=6),
     parameters_setup.EstimatableParameterTypes.gravitational_parameter_type:
         lambda: rng.normal(loc=0.0, scale=0.01, size=1), # m^3/s^2
 }
@@ -738,19 +696,29 @@ for observer in observer_initial_states.keys():
 
 # %% Formal errors and covariance matrix
 corr_per_probe = {}
-for i, probe in enumerate(observed_probes):
-    j = i + 1
-    corr_per_probe[probe] = (
-        np.average(
-            np.abs(covariance_output.correlations)[j*6:j*6 + 3, j*6:j*6     +   3]
-        )*3/2 - 1/2,
-        np.average(
-            np.abs(covariance_output.correlations)[j*6 + 3:j*6 + 6, j*6 + 3:j*6 + 6]
-        )*3/2 - 1/2
-    )
+for arc in optical_observations_manager:
+    probe = arc.observed_body
+    indices_groups = parameters_to_estimate.indices_for_parameter_type((
+        parameters_setup.EstimatableParameterTypes.arc_wise_initial_body_state_type,
+        (arc.observed_body, "")
+    ))
+    corr_per_probe[probe] = []
+    for indices in indices_groups:
+        i = indices[0]
+        corr_per_probe[probe].append((
+            np.average(
+                np.abs(covariance_output.correlations)[i:i + 3, i:i + 3]
+            )*3/2 - 1/2,
+            np.average(
+                np.abs(covariance_output.correlations)[i + 3:i + 6, i + 3:i + 6]
+            )*3/2 - 1/2,
+            np.average(
+                np.abs(covariance_output.correlations)[i:i + 6, i + 3:i + 6]
+            )*6/5 - 1/5,
+        ))
 
 formal_errors_covariance_analysis = covariance_output.formal_errors
-print(f'Formal Errors:\n{formal_errors_covariance_analysis}')
+print(f'Formal Errors:\n{formal_errors_covariance_analysis}\n')
 
 cov_formal_errors_per_probe = {}
 
@@ -820,13 +788,17 @@ estimator = estimation_analysis.Estimator(
     estimator_propagator_settings
 )
 # %% Create the estimation input
-initial_simulated_observations = observations.create_new_observation_collection(
-    simulated_observations,
-)
+initial_simulated_observations = optical_observations_manager.collection_copy
 residual_filter = observations_processing.observation_filter(
     filter_type = observations_processing.ObservationFilterType.residual_filtering,
     filter_value = 20,
     filter_out = True,
+)
+
+observation_splitter = observations_processing.observation_set_splitter(
+    splitter_type = observations_processing.ObservationSetSplitterType.time_interval_splitter,
+    splitter_value = time_between_observations*10, # seconds
+    minimum_number_of_observations = minimum_number_of_observations
 )
 
 observations.compute_residuals_and_dependent_variables(
@@ -915,7 +887,7 @@ convergence_checker = estimation_analysis.estimation_convergence_checker(
     number_of_iterations_without_improvement=2,
 )
 estimation_input = estimation_analysis.EstimationInput(
-    simulated_observations,
+    optical_observations_manager.observation_collection,
     convergence_checker=convergence_checker,
     inverse_apriori_covariance=inverse_apriori_covariance,
     apply_final_parameter_correction=False,
@@ -930,7 +902,7 @@ estimation_output = estimator.perform_estimation(estimation_input)
 
 res_per_probe = get_pixel_residuals_per_probe(
     estimation_output,
-    simulated_observations,
+    optical_observations_manager.observation_collection,
 )
 
 
@@ -1048,39 +1020,41 @@ for parameter, true_error in true_errors_harmonic_parameters.items():
     )
 
 # %% Plot residuals history
-fig, ax = plot_pixels_residuals_history(estimation_output, simulated_observations)
+fig, ax = plot_pixels_residuals_history(
+    estimation_output, optical_observations_manager.observation_collection
+)
 fig.show()
 # %% Plot signal to noise ration for this specific case
 fig, ax = plot_spherical_harmonics_SNR(
     estimated_parameters_set_per_case={
-        f"{n_observed_probes} probes": parameters_to_estimate
+        f"{optical_observations_manager.number_of_arcs} arcs": parameters_to_estimate
     },
     noise_per_case={
-        f"{n_observed_probes} probes": true_errors
+        f"{optical_observations_manager.number_of_arcs} arcs": true_errors
     },
     thruth_parameters=truth_parameters,
     central_body_name=small_body_name,
     maximum_degree=maximum_degree_to_estimate,
     maximum_order=maximum_order_to_estimate
 )
-fig.suptitle(f"True Errors SNR for {n_observed_probes} probes")
+fig.suptitle(f"True Errors SNR for {optical_observations_manager.number_of_arcs} arcs")
 
 formal_errors_adapted_cov = formal_errors_covariance_analysis.copy()
 if separate_processing_for_observer_positions:
     formal_errors_adapted_cov = formal_errors_covariance_analysis[len(observer_initial_states)*6:]
 fig, ax = plot_spherical_harmonics_SNR(
     estimated_parameters_set_per_case={
-        f"{n_observed_probes} probes": parameters_to_estimate
+        f"{optical_observations_manager.number_of_arcs} arcs": parameters_to_estimate
     },
     noise_per_case={
-        f"{n_observed_probes} probes": formal_errors_adapted_cov
+        f"{optical_observations_manager.number_of_arcs} arcs": formal_errors_adapted_cov
     },
     thruth_parameters=truth_parameters,
     central_body_name=small_body_name,
     maximum_degree=maximum_degree_to_estimate,
     maximum_order=maximum_order_to_estimate
 )
-fig.suptitle(f"Formal Errors SNR for {n_observed_probes} probes")
+fig.suptitle(f"Formal Errors SNR for {optical_observations_manager.number_of_arcs} arcs")
 
 print("Probes with residuals greater than 1 at the end of the estimation:")
 for probe, res in max_res_per_probe_per_iter.items():
