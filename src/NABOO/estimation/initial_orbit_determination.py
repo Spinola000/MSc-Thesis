@@ -482,9 +482,9 @@ def IOD_N_Gooding(
         new_times = []
         new_states = []
         for i in range(len(i_f_times_N_Good_per_probe[probe])):
+            states_index = arc_start_times.index(i_f_times_N_Good_per_probe[probe][i][0])
             if i == 0:
                 new_times.append(i_f_times_N_Good_per_probe[probe][i])
-                states_index = arc_start_times.index(i_f_times_N_Good_per_probe[probe][i][0])
                 new_states.append(
                     final_states_N_Good_per_probe[probe][states_index*6:(states_index + 1)*6]
                 )
