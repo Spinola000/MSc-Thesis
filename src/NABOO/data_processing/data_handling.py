@@ -234,6 +234,11 @@ class OpticalObservationCollectionManager:
     arcs_info: list[OpticalObservationArcInfo] = field(
         init=False,
     )
+    arcs_dict: dict[str, OpticalObservationArcInfo] = field(
+        init=False,
+        default_factory=dict,
+        repr=False
+    )
     original_observation_collection: ObservationCollection = field(
         init=False,
         default=None,
@@ -257,7 +262,9 @@ class OpticalObservationCollectionManager:
         pixels_parser = observations_processing.observation_parser(
             observable_models_setup.model_settings.pixel_coordinates_type
         )
-        for observation_set in self.observation_collection.get_single_observation_sets(pixels_parser):
+        for observation_set in self.observation_collection.get_single_observation_sets(
+            pixels_parser
+        ):
             if len(observation_set.computed_observations) != 0:
                 arc_start_time = observation_set.observation_times[0].to_float()
                 arc_end_time = observation_set.observation_times[-1].to_float()
@@ -407,3 +414,31 @@ class OpticalObservationCollectionManager:
             observation_collection=observations.create_new_observation_collection(self.original_observation_collection)
         )
         return new_manager
+    
+    @property
+    def arc_dict(self) -> dict[str, OpticalObservationArcInfo]:
+        """Return a dictionary mapping arc identifiers to their corresponding OpticalObservationArcInfo."""
+        return {
+            get_arc_short_string(arc_info, i + 1): arc_info for i, arc_info in 
+            enumerate(self.arcs_info)
+        }
+    
+def get_arc_full_string(arc_info: OpticalObservationArcInfo) -> str:
+    """Return a string representation of the arc information."""
+    return (
+        f"Arc from {arc_info.arc_start_time} to {arc_info.arc_end_time} "
+        f"({arc_info.number_of_observations} observations) "
+        f"from {arc_info.observer[0]} ({arc_info.observer[1]}) "
+        f"to {arc_info.observed_body}"
+    )
+
+def get_arc_short_string(arc_info: OpticalObservationArcInfo, arc_number: int | None = None) -> str:
+    """Return a short string representation of the arc information."""
+    if arc_number is not None:
+        return (
+            f"Arc {arc_number}: "
+            f"({arc_info.observed_body} -> {arc_info.observer[0]})"
+        )
+    return (
+        f"{arc_info.observed_body} -> {arc_info.observer[0]}"
+    )
