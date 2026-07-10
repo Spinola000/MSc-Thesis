@@ -11,7 +11,7 @@ from tudatpy.estimation.estimation_analysis import CovarianceAnalysisOutput
 from tudatpy.dynamics.parameters import EstimatableParameterSet
 from tudatpy.dynamics import parameters_setup
 
-from NABOO.data_processing.data_handling import get_state_history_per_body
+from NABOO.data_processing.data_handling import get_state_history_per_body, OpticalObservationArcInfo
 
 import numpy as np
 from matplotlib import pyplot as plt
@@ -409,6 +409,126 @@ def plot_pixel_coordinates_accepted_rejected(
     fig.suptitle("Pixel tracks in image plane", fontsize=14, fontweight='bold')
 
     # Adjust layout with space for legends to the right
+    fig.subplots_adjust(left=0.06, right=0.88, top=0.91, bottom=0.06, hspace=0.3, wspace=0.35)
+
+    return fig, axs
+
+def plot_pixel_coordinates_accepted_rejected_arcs(
+    accepted_arcs: list[OpticalObservationArcInfo],
+    rejected_arcs: list[OpticalObservationArcInfo],
+    sup_title: str = "Pixel tracks in image plane",
+) -> tuple[plt.Figure, plt.Axes | np.ndarray]:
+    # Phase 1: Organise observations by observer → {(observed_body, is_accepted): observations}
+    # Using (observed_body, is_accepted) as key so a body that appears in both accepted and
+    # rejected arcs is stored independently and rendered with the correct colour.
+    observations_by_observer: dict[str, dict[tuple[str, bool], np.ndarray]] = {}
+
+    def _collect(arcs: list[OpticalObservationArcInfo], is_accepted: bool) -> None:
+        for arc in arcs:
+            for observation_set in arc.observation_sets:
+                observations = np.array(observation_set.list_of_observations)
+                if observations.size == 0:
+                    continue
+                observer = observation_set.link_definition.link_end_id(
+                    observable_models_setup.links.LinkEndType.receiver
+                ).body_name
+                key = (arc.observed_body, is_accepted)
+
+                if observer not in observations_by_observer:
+                    observations_by_observer[observer] = {}
+
+                if key not in observations_by_observer[observer]:
+                    observations_by_observer[observer][key] = observations
+                else:
+                    observations_by_observer[observer][key] = np.vstack(
+                        (observations_by_observer[observer][key], observations)
+                    )
+
+    _collect(accepted_arcs, True)
+    _collect(rejected_arcs, False)
+
+    # Phase 2: Determine grid layout
+    unique_observers = sorted(observations_by_observer.keys())
+    num_observers = len(unique_observers)
+
+    if num_observers == 0:
+        fig, ax = plt.subplots(1, 1, figsize=(8, 6), dpi=100)
+        ax.text(0.5, 0.5, 'No observations to plot', ha='center', va='center',
+                transform=ax.transAxes)
+        return fig, ax
+
+    if num_observers == 1:
+        nrows, ncols = 1, 1
+    else:
+        ncols = 2
+        nrows = (num_observers + 1) // 2
+
+    fig_width = 10 * ncols + 4
+    fig_height = 8 * nrows
+
+    fig, axs = plt.subplots(
+        nrows, ncols,
+        figsize=(fig_width, fig_height),
+        constrained_layout=False,
+        dpi=100
+    )
+
+    if num_observers == 1:
+        axs = np.array([[axs]])
+    elif nrows == 1:
+        axs = axs.reshape(1, -1)
+    else:
+        axs = axs.reshape(nrows, ncols)
+
+    for i in range(num_observers, nrows * ncols):
+        axs[i // ncols, i % ncols].set_visible(False)
+
+    # Phase 3: Plot per observer
+    for plot_idx, observer in enumerate(unique_observers):
+        row = plot_idx // ncols
+        col = plot_idx % ncols
+        ax = axs[row, col]
+
+        first_label_added = {'Accepted': False, 'Rejected': False}
+        first_obs_label_added = False
+        last_obs_label_added = False
+
+        for (observed_body, is_accepted) in sorted(observations_by_observer[observer].keys()):
+            observations = observations_by_observer[observer][(observed_body, is_accepted)]
+            color = 'tab:green' if is_accepted else 'tab:red'
+            status = 'Accepted' if is_accepted else 'Rejected'
+
+            u = observations[:, 0]
+            v = observations[:, 1]
+
+            track_label = status if not first_label_added[status] else None
+            ax.scatter(u, v, s=10, color=color, label=track_label)
+            first_label_added[status] = True
+
+            first_label = "First obs" if not first_obs_label_added else None
+            last_label = "Last obs" if not last_obs_label_added else None
+
+            ax.scatter(u[0], v[0], color="g", marker="o", s=50, label=first_label, zorder=5)
+            ax.scatter(u[-1], v[-1], color="r", marker="x", s=50, label=last_label, zorder=5)
+
+            if first_label:
+                first_obs_label_added = True
+            if last_label:
+                last_obs_label_added = True
+
+        ax.set_xlabel("u [px]")
+        ax.set_ylabel("v [px]")
+        ax.set_title(f"Observer: {observer}")
+        ax.grid(True)
+
+        handles, labels = ax.get_legend_handles_labels()
+        num_items = len(labels)
+        ncol_legend = max(1, (num_items + 4) // 30)
+        ax.legend(fontsize="small", loc="center left",
+                  bbox_to_anchor=(1.02, 0.5), ncol=ncol_legend,
+                  framealpha=0.95, frameon=True)
+
+    fig.suptitle(sup_title, fontsize=14, fontweight='bold')
     fig.subplots_adjust(left=0.06, right=0.88, top=0.91, bottom=0.06, hspace=0.3, wspace=0.35)
 
     return fig, axs

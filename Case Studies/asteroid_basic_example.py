@@ -28,7 +28,6 @@ from NABOO.data_processing.data_handling import (
     load_all_spice_kernels,
     get_data_per_harmonic_parameter,
     get_pixel_residuals_per_probe,
-    OpticalObservationArcInfo,
     OpticalObservationCollectionManager,
 )
 from NABOO.simulation.simulation_inputs import (
@@ -36,7 +35,7 @@ from NABOO.simulation.simulation_inputs import (
     create_single_acceleration_propagator_settings,
 )
 from NABOO.data_processing.plotting import (
-    plot_covariance_matrix, plot_pixel_coordinates,
+    plot_covariance_matrix, plot_pixel_coordinates, plot_pixel_coordinates_accepted_rejected_arcs,
     plot_pixels_residuals_history,
     trajectory_3d,
     trajectory_3d_no_identification,
@@ -423,10 +422,64 @@ probes_to_remove = [
     "Probe-099",
     "Probe-100",
 ]
+arcs_to_remove_corr = [
+    'Arc 18: (Probe-018 -> Observer-1 (Camera))',
+    'Arc 21: (Probe-021 -> Observer-1 (Camera))',
+    'Arc 31: (Probe-032 -> Observer-1 (Camera))',
+    'Arc 33: (Probe-034 -> Observer-1 (Camera))',
+    'Arc 35: (Probe-036 -> Observer-1 (Camera))',
+    'Arc 42: (Probe-042 -> Observer-1 (Camera))',
+    'Arc 52: (Probe-052 -> Observer-1 (Camera))',
+    'Arc 54: (Probe-055 -> Observer-1 (Camera))',
+    'Arc 57: (Probe-058 -> Observer-1 (Camera))',
+    'Arc 63: (Probe-064 -> Observer-1 (Camera))',
+    'Arc 69: (Probe-070 -> Observer-1 (Camera))',
+    'Arc 70: (Probe-071 -> Observer-1 (Camera))',
+    'Arc 80: (Probe-083 -> Observer-1 (Camera))',
+    'Arc 81: (Probe-084 -> Observer-1 (Camera))',
+    'Arc 85: (Probe-087 -> Observer-1 (Camera))',
+    'Arc 89: (Probe-091 -> Observer-1 (Camera))',
+    'Arc 91: (Probe-093 -> Observer-1 (Camera))',
+    'Arc 96: (Probe-096 -> Observer-1 (Camera))',
+    'Arc 97: (Probe-097 -> Observer-1 (Camera))',
+    'Arc 98: (Probe-098 -> Observer-1 (Camera))',
+    'Arc 102: (Probe-065 -> Observer-1 (Camera))',
+    'Arc 103: (Probe-100 -> Observer-1 (Camera))',
+]
 
-for arc in optical_observations_manager:
-    if arc.observed_body in probes_to_remove:
+arcs_to_remove_IOD_stab = [
+    'Arc 6: (Probe-006 -> Observer-1 (Camera))',
+    'Arc 30: (Probe-031 -> Observer-1 (Camera))',
+    'Arc 53: (Probe-054 -> Observer-1 (Camera))',
+    'Arc 83: (Probe-038 -> Observer-1 (Camera))',
+    'Arc 93: (Probe-001 -> Observer-1 (Camera))',
+    'Arc 94: (Probe-054 -> Observer-1 (Camera))',
+    'Arc 101: (Probe-090 -> Observer-1 (Camera))',
+]
+
+arcs_to_remove = arcs_to_remove_corr + arcs_to_remove_IOD_stab
+
+remove_trough_probes = False
+remove_trough_arcs = True
+
+for identifier, arc in optical_observations_manager.arc_dict.items():
+    if remove_trough_probes and arc.observed_body in probes_to_remove:
         arc.to_remove = True
+        probes_to_remove.remove(arc.observed_body)
+    if remove_trough_arcs and identifier in arcs_to_remove:
+        arc.to_remove = True
+        arcs_to_remove.remove(identifier)
+
+if remove_trough_probes:
+    if len(probes_to_remove) > 0:
+        print(f"Warning: Some probes were not found in the arcs: {probes_to_remove}")
+    else:
+        print("All probes to remove were found in the arcs.")
+if remove_trough_arcs:
+    if len(arcs_to_remove) > 0:
+        print(f"Warning: Some arcs were not found in the arcs: {arcs_to_remove}")
+    else:
+        print("All arcs to remove were found in the arcs.")
 
 optical_observations_manager.remove_tagged_arcs()
 
@@ -699,27 +752,33 @@ for observer in observer_initial_states.keys():
     bodies.get(observer).ephemeris = gravitational_parameter_IOD[-1][observer]
 
 # %% Formal errors and covariance matrix
-corr_per_probe = {}
-for arc in optical_observations_manager:
+corr_per_arc = {}
+entries_per_probe = {}
+for arc_identifier, arc in optical_observations_manager.arc_dict.items():
     probe = arc.observed_body
-    indices_groups = parameters_to_estimate.indices_for_parameter_type((
+    indices_groups = covariance_parameters_to_estimate.indices_for_parameter_type((
         parameters_setup.EstimatableParameterTypes.arc_wise_initial_body_state_type,
         (arc.observed_body, "")
     ))
-    corr_per_probe[probe] = []
-    for indices in indices_groups:
-        i = indices[0]
-        corr_per_probe[probe].append((
-            np.average(
-                np.abs(covariance_output.correlations)[i:i + 3, i:i + 3]
-            )*3/2 - 1/2,
-            np.average(
-                np.abs(covariance_output.correlations)[i + 3:i + 6, i + 3:i + 6]
-            )*3/2 - 1/2,
-            np.average(
-                np.abs(covariance_output.correlations)[i:i + 6, i + 3:i + 6]
-            )*6/5 - 1/5,
-        ))
+    corr_per_arc[arc_identifier] = []
+    if probe not in entries_per_probe:
+        entries_per_probe[probe] = 1
+    else:
+        entries_per_probe[probe] += 1
+    print(f'Probe: {probe}, {arc_identifier}, Entries: {entries_per_probe[probe]}\n')
+    print(f'Indices Groups: {indices_groups}\n')
+    i = indices_groups[0][0] + 6*(entries_per_probe[probe] - 1)
+    corr_per_arc[arc_identifier].append((
+        np.average(
+            np.abs(covariance_output.correlations)[i:i + 3, i:i + 3]
+        )*3/2 - 1/2,
+        np.average(
+            np.abs(covariance_output.correlations)[i + 3:i + 6, i + 3:i + 6]
+        )*3/2 - 1/2,
+        np.average(
+            np.abs(covariance_output.correlations)[i:i + 6, i + 3:i + 6]
+        )*6/5 - 1/5,
+    ))
 
 formal_errors_covariance_analysis = covariance_output.formal_errors
 print(f'Formal Errors:\n{formal_errors_covariance_analysis}\n')
@@ -802,7 +861,7 @@ residual_filter = observations_processing.observation_filter(
 observation_splitter = observations_processing.observation_set_splitter(
     splitter_type = observations_processing.ObservationSetSplitterType.time_interval_splitter,
     splitter_value = time_between_observations*10, # seconds
-    minimum_number_of_observations = minimum_number_of_observations
+    min_number_observations = minimum_number_of_observations
 )
 
 observations.compute_residuals_and_dependent_variables(
@@ -963,13 +1022,6 @@ for probe, error in true_errors_per_probe.items():
             np.linalg.norm(true_errors_per_probe[probe][i*6+3:i*6+6]/cov_formal_errors_per_probe[probe][i*6+3:i*6+6])
         )]
 
-for probe in observed_probes:
-    if probe in true_errors_per_probe and probe in cov_formal_errors_per_probe:
-        true_to_formal_error_ratio_per_probe[probe] = (
-            np.linalg.norm(true_errors_per_probe[probe][:3]/formal_errors_per_probe[probe][:3]),
-            np.linalg.norm(true_errors_per_probe[probe][3:]/formal_errors_per_probe[probe][3:])
-        )
-
 true_to_formal_ratio = true_errors/formal_errors
 print(f'True-To-Formal-Error Ratio:\n\n{true_to_formal_ratio}\n')
 
@@ -1069,17 +1121,34 @@ for probe, res in max_res_per_probe_per_iter.items():
 # Plot observations of probes with high true to formal error ratio
 high_true_to_formal = []
 low_true_to_formal = []
-for probe, ratios in true_to_formal_error_ratio_per_probe.items():
-    if ratios[0] > 10 or ratios[1] > 10:
-        high_true_to_formal += [probe]
+arcs_per_probe = {}
+for arc in optical_observations_manager:
+    probe = arc.observed_body
+    if probe not in arcs_per_probe:
+        arcs_per_probe[probe] = 1
     else:
-        low_true_to_formal += [probe]
+        arcs_per_probe[probe] += 1
+    ratios = true_to_formal_error_ratio_per_probe[probe][arcs_per_probe[probe]-1]
+    if ratios[0] > 10 or ratios[1] > 10:
+        high_true_to_formal += [arc]
+    else:
+        low_true_to_formal += [arc]
 
-plot_pixel_coordinates_accepted_rejected(
-    optical_observations_manager.original_observation_collection,
-    accepted_probes=low_true_to_formal,
-    rejected_probes=high_true_to_formal,
+fig, ax = plot_pixel_coordinates_accepted_rejected_arcs(
+    low_true_to_formal,
+    high_true_to_formal,
+    sup_title = "Low and high true to formal error ratio arcs"
 )
+
+fig.show()
+
+fig, ax = plot_pixel_coordinates_accepted_rejected_arcs(
+    optical_observations_manager.arcs_info,
+    optical_observations_manager.removed_arcs_info,
+    sup_title = "Used arcs vs removed arcs"
+)
+
+fig.show()
 
 # %%
 run_time = time() - start_time
