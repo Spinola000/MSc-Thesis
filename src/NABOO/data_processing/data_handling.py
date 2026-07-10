@@ -251,11 +251,6 @@ class OpticalObservationCollectionManager:
     arcs_info: list[OpticalObservationArcInfo] = field(
         init=False,
     )
-    arcs_dict: dict[str, OpticalObservationArcInfo] = field(
-        init=False,
-        default_factory=dict,
-        repr=False
-    )
     original_observation_collection: ObservationCollection = field(
         init=False,
         default=None,
