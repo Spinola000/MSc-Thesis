@@ -453,6 +453,11 @@ class OpticalObservationCollectionManager:
             enumerate(self.arcs_info)
         }
     
+    @property
+    def all_arc_info(self) -> list[str]:
+        """Return all arcs (including removed arcs) in a list of arc information"""
+        return self.arcs_info + self.removed_arcs_info
+    
 def get_arc_full_string(arc_info: OpticalObservationArcInfo) -> str:
     """Return a string representation of the arc information."""
     return (
