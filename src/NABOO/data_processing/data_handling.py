@@ -193,15 +193,16 @@ def get_pixel_residuals_per_probe(
 
 @dataclass(slots=True)
 class OpticalObservationArcInfo:
-    """Class to store information about an optical observation arc."""
+    """Class to store information about an optical observation arc.
+    
+    Not to be confused with an optical observation set, which is a single set of observations.
+    An arc can contain multiple observation sets corresponding to multiple observers.
+    """
     arc_start_time: float | int
     arc_end_time: float | int
-    observer: tuple[str, str]
+    observer_list: list[tuple[str, str]]
     observed_body: str
-    number_of_observations: int | None = field(
-        default=None,
-    )
-    observation_set: observations.SingleObservationSet | None = field(
+    observation_sets: list[observations.SingleObservationSet] | None = field(
         default=None,
         repr=False
     )
@@ -211,18 +212,34 @@ class OpticalObservationArcInfo:
     )
 
     @property
-    def link_ends(self) -> tuple[tuple[str, str], tuple[str, str]]:
+    def link_ends_list(self) -> list[dict[
+        observable_models_setup.links.LinkEndType,
+        observable_models_setup.links.LinkEndId
+    ]]:
         """Return the link ends of the observation arc."""
-        if self.observation_set is not None:
-            return self.observation_set.link_definition.link_ends
-        return {
+        if self.observation_sets is not None:
+            return [
+                observation_set.link_definition.link_ends
+                for observation_set in self.observation_sets
+            ]
+        return [{
             observable_models_setup.links.LinkEndType.transmitter: 
                 observable_models_setup.links.body_origin_link_end_id(self.observed_body),
             observable_models_setup.links.LinkEndType.receiver:
                 observable_models_setup.links.body_reference_point_link_end_id(
-                    self.observer[0], self.observer[1]
+                    observer[0], observer[1]
                 ),
-        }
+        } for observer in self.observer_list]
+    
+    @property
+    def number_of_observations(self) -> int | None:
+        """Return the total number of observations in the arc."""
+        if self.observation_sets is not None:
+            return sum(
+                observation_set.number_of_observables
+                for observation_set in self.observation_sets
+            )
+        return None
 
 @dataclass(slots=True)
 class OpticalObservationCollectionManager:
@@ -262,6 +279,7 @@ class OpticalObservationCollectionManager:
         pixels_parser = observations_processing.observation_parser(
             observable_models_setup.model_settings.pixel_coordinates_type
         )
+        arcs_per_observed_body = {}
         for observation_set in self.observation_collection.get_single_observation_sets(
             pixels_parser
         ):
@@ -282,13 +300,30 @@ class OpticalObservationCollectionManager:
                 arc_info = OpticalObservationArcInfo(
                     arc_start_time=arc_start_time,
                     arc_end_time=arc_end_time,
-                    observer=observer,
+                    observer_list=[observer],
                     observed_body=observed_body,
-                    observation_set=observation_set,
-                    number_of_observations=observation_set.number_of_observables
+                    observation_sets=[observation_set],
                 )
-                self.arcs_info.append(arc_info)
+                if observed_body not in arcs_per_observed_body:
+                    arcs_per_observed_body[observed_body] = []
+                arcs_per_observed_body[observed_body].append(arc_info)
 
+        for arcs in arcs_per_observed_body.values():
+            arcs.sort(key=lambda arc: arc.arc_start_time)  # Sort arcs by start time per observed body
+            new_arcs = []
+            for i in range(len(arcs)):
+                if i == 0:
+                    new_arcs.append(arcs[i])
+                elif arcs[i].arc_start_time <= new_arcs[-1].arc_end_time:
+                    new_arcs[-1].arc_end_time = max(new_arcs[-1].arc_end_time, arcs[i].arc_end_time)
+                    new_arcs[-1].observer_list.extend(arcs[i].observer_list)
+                    new_arcs[-1].observation_sets.extend(arcs[i].observation_sets)
+                else:
+                    new_arcs.append(arcs[i])
+            arcs[:] = new_arcs
+
+        for arcs in arcs_per_observed_body.values():
+            self.arcs_info.extend(arcs)
         self.arcs_info.sort(key=lambda arc: arc.arc_start_time)  # Sort arcs by start time
 
     def split_arcs(
@@ -333,11 +368,11 @@ class OpticalObservationCollectionManager:
         """Remove arcs that are tagged for removal."""
         removed_arcs_parsers = []
         for arc_info in self.arcs_info:
-            if arc_info.to_remove and arc_info.observation_set is not None:
+            if arc_info.to_remove:
                 self.removed_arcs_info.append(arc_info)
-                link_ends_to_remove = arc_info.link_ends
+                link_ends_to_remove = arc_info.link_ends_list
                 link_ends_parser = observations_processing.observation_parser(
-                    link_ends = link_ends_to_remove,
+                    link_ends_vector = link_ends_to_remove,
                 )
                 time_bounds_parser = observations_processing.observation_parser(
                     time_bounds = (arc_info.arc_start_time, arc_info.arc_end_time),
@@ -428,7 +463,7 @@ def get_arc_full_string(arc_info: OpticalObservationArcInfo) -> str:
     return (
         f"Arc from {arc_info.arc_start_time} to {arc_info.arc_end_time} "
         f"({arc_info.number_of_observations} observations) "
-        f"from {arc_info.observer[0]} ({arc_info.observer[1]}) "
+        f"{', '.join([f'{observer[0]} ({observer[1]})' for observer in arc_info.observer_list])}"
         f"to {arc_info.observed_body}"
     )
 
@@ -437,8 +472,10 @@ def get_arc_short_string(arc_info: OpticalObservationArcInfo, arc_number: int | 
     if arc_number is not None:
         return (
             f"Arc {arc_number}: "
-            f"({arc_info.observed_body} -> {arc_info.observer[0]})"
+            f"({arc_info.observed_body} -> "
+            f"{', '.join([f'{observer[0]} ({observer[1]})' for observer in arc_info.observer_list])})"  # noqa: E501
         )
     return (
-        f"{arc_info.observed_body} -> {arc_info.observer[0]}"
+        f"{arc_info.observed_body} -> "
+        f"{', '.join([f'{observer[0]} ({observer[1]})'for observer in arc_info.observer_list])}"
     )
