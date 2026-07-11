@@ -85,6 +85,14 @@ MAX_RANGE = 4500  # meters
 ENABLE_IOD_N_GOODING_OVERLAY = True
 IOD_N_GOODING_OBSERVATIONS_TO_USE = 100
 
+# Occlusion penalty: adds a smooth cost for any propagated arc segment whose line of sight
+# from observer to probe passes through (or inside) the asteroid sphere.
+# The penalty per occluded observation is ((R - min_clearance) / R)^2, summed over all
+# observations and scaled by OCCLUSION_PENALTY_WEIGHT [px].  Tune the weight so that a
+# single fully-occluded observation contributes a cost comparable to a bad pixel residual.
+ENABLE_OCCLUSION_PENALTY = True
+OCCLUSION_PENALTY_WEIGHT = 100.0  # px
+
 # %% ==============================================================================
 # SETUP PHASE - Mimic asteroid_basic_example.py
 # ==============================================================================
@@ -95,6 +103,8 @@ print("=" * 80)
 print(f"Grid density: {GRID_DENSITY} m")
 print(f"Range: {MIN_RANGE} - {MAX_RANGE} m")
 print(f"IOD_N_Gooding overlay enabled: {ENABLE_IOD_N_GOODING_OVERLAY}")
+print(f"Occlusion penalty enabled: {ENABLE_OCCLUSION_PENALTY}" +
+      (f" (weight={OCCLUSION_PENALTY_WEIGHT} px)" if ENABLE_OCCLUSION_PENALTY else ""))
 print("=" * 80)
 
 # Create random generator
@@ -309,6 +319,8 @@ if ENABLE_IOD_N_GOODING_OVERLAY:
         GRAVITATIONAL_PARAMETER,
         R_SMALL_BODY,
         IOD_N_GOODING_OBSERVATIONS_TO_USE,
+        enable_occlusion_penalty=ENABLE_OCCLUSION_PENALTY,
+        occlusion_penalty_weight=OCCLUSION_PENALTY_WEIGHT,
     )
 
 # %% ==============================================================================
@@ -326,8 +338,20 @@ def compute_residuals_for_range_pair(
     camera,
     gravitational_parameter,
     surface_radius,
+    enable_occlusion_penalty=False,
+    occlusion_penalty_weight=100.0,
 ):
-    """Compute residuals for a specific initial and final range pair."""
+    """Compute residuals for a specific initial and final range pair.
+
+    When enable_occlusion_penalty is True, a smooth penalty is added for each
+    observation where the probe is occluded.  Only probes in the back hemisphere
+    (cos of angle between observer and probe positions < 0) are checked.  For
+    those, the perpendicular distance from the asteroid centre to the LOS is
+    computed as obs_norm * sin(alpha), where alpha is the angle between the
+    observer position vector and the LOS direction.  If this distance is below
+    surface_radius, the penalty (clearance / R)² ∈ (0, 1] is accumulated and
+    scaled by occlusion_penalty_weight [px].
+    """
     rhos = np.array([initial_range, final_range])
     
     # Compute final positions using ray tracing
@@ -354,6 +378,7 @@ def compute_residuals_for_range_pair(
     optical_center = camera.optical_center
     
     try:
+        occlusion_penalty = 0.0
         for i in range(times.size):
             tof = times[i] - times[0]
             state = keplerian_to_cartesian(
@@ -370,7 +395,26 @@ def compute_residuals_for_range_pair(
                 ),
                 gravitational_parameter,
             )
-            
+
+            if enable_occlusion_penalty:
+                obs = observer_positions[i]
+                pos = state[:3]
+                obs_norm = np.linalg.norm(obs)
+                pos_norm = np.linalg.norm(pos)
+                if obs_norm > 0 and pos_norm > 0:
+                    cos_sep = np.dot(obs, pos) / (obs_norm * pos_norm)
+                    if cos_sep < 0:  # probe in back hemisphere
+                        d = pos - obs
+                        d_norm = np.sqrt(np.dot(d, d))
+                        if d_norm > 0:
+                            # alpha = angle between obs and d (LOS direction)
+                            # min distance from asteroid centre to LOS = obs_norm * sin(alpha)
+                            cos_alpha = np.dot(obs, d) / (obs_norm * d_norm)
+                            min_dist = obs_norm * np.sqrt(max(0.0, 1.0 - cos_alpha ** 2))
+                            clearance = min_dist - surface_radius
+                            if clearance < 0:
+                                occlusion_penalty += (clearance / surface_radius) ** 2
+
             relative_position = camera_to_body_fixed.T @ body_fixed_to_inertial[i].T @ (state[:3] - observer_positions[i])
             if relative_position[2] <= 0:
                 return np.inf
@@ -379,7 +423,10 @@ def compute_residuals_for_range_pair(
             residuals[i*2:(i+1)*2] = observation - observations_values[i]
         
         # Return L2 norm of residuals (excluding first and last 2 observations)
-        return np.linalg.norm(residuals[2:-2])
+        base_norm = np.linalg.norm(residuals[2:-2])
+        if enable_occlusion_penalty:
+            return base_norm + occlusion_penalty_weight * occlusion_penalty
+        return base_norm
     except Exception:
         return np.inf
 
@@ -442,6 +489,8 @@ def perform_grid_search_for_probe(
     min_range=1.0,
     max_range=700.0,
     number_of_observations_to_use=None,
+    enable_occlusion_penalty=False,
+    occlusion_penalty_weight=100.0,
 ):
     """Perform grid search for a single probe."""
     
@@ -524,6 +573,8 @@ def perform_grid_search_for_probe(
                 camera,
                 gravitational_parameter,
                 surface_radius,
+                enable_occlusion_penalty=enable_occlusion_penalty,
+                occlusion_penalty_weight=occlusion_penalty_weight,
             )
     
     return (
@@ -616,6 +667,8 @@ for arc_id, arc in optical_observations_manager.arc_dict.items():
         min_range=MIN_RANGE,
         max_range=MAX_RANGE,
         number_of_observations_to_use=MINIMUM_NUMBER_OF_OBSERVATIONS,
+        enable_occlusion_penalty=ENABLE_OCCLUSION_PENALTY,
+        occlusion_penalty_weight=OCCLUSION_PENALTY_WEIGHT,
     )
 
     grid_search_results[arc_id] = {
