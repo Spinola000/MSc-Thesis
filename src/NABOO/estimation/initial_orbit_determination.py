@@ -279,7 +279,9 @@ def IOD_N_Gooding(
         gravitational_parameter: float,
         surface_radius: float,
         number_of_observations_to_use: int = 5,
-        initial_guess_J2: float = -0.02
+        initial_guess_J2: float = -0.02,
+        enable_occlusion_penalty: bool = False,
+        occlusion_penalty_weight: float = 100.0,
 ) -> dict[str, dict[str, np.ndarray]]:
     """Perform Initial Orbit Determination (IOD) using N-Gooding's method.
 
@@ -295,6 +297,10 @@ def IOD_N_Gooding(
             initial Gooding/Lambert fit (default 5)
         initial_guess_J2: Initial guess for the central body's J2 coefficient used in
             the final refinement estimation (default -0.02)
+        enable_occlusion_penalty: If True, adds a smooth residual penalty when the
+            probe is in the back hemisphere and the observer→probe LOS intersects
+            the asteroid sphere
+        occlusion_penalty_weight: Weight of the occlusion penalty term (in px)
 
     Returns:
         Dictionary with the following keys, each mapping probe name to per-arc data:
@@ -403,7 +409,30 @@ def IOD_N_Gooding(
                 if relative_position[2] <= 0:
                     raise ValueError(f"Relative position z-component is non-positive for observation {i}.")
                 observation = focal_lengths @ (relative_position[:2]/relative_position[2]) + optical_center
-                residuals[i*2:(i+1)*2] = observation - observations_values[i]
+                occlusion_penalty = 0.0
+                if enable_occlusion_penalty:
+                    obs = observer_positions[i]
+                    pos = states[i, :3]
+                    obs_norm = np.linalg.norm(obs)
+                    pos_norm = np.linalg.norm(pos)
+                    if obs_norm > 0 and pos_norm > 0:
+                        cos_sep = np.dot(obs, pos) / (obs_norm * pos_norm)
+                        if cos_sep < 0:
+                            d = pos - obs
+                            d_norm = np.sqrt(np.dot(d, d))
+                            if d_norm > 0:
+                                cos_alpha = np.dot(obs, d) / (obs_norm * d_norm)
+                                cos_alpha = np.clip(cos_alpha, -1.0, 1.0)
+                                min_dist = obs_norm * np.sqrt(max(0.0, 1.0 - cos_alpha ** 2))
+                                clearance = min_dist - surface_radius
+                                if clearance < 0:
+                                    occlusion_penalty = (
+                                        occlusion_penalty_weight
+                                        * (clearance / surface_radius) ** 2
+                                    )
+                residuals[i*2:(i+1)*2] = (
+                    observation - observations_values[i] + occlusion_penalty
+                )
             return states, residuals
 
         final_states = np.empty((times.size, 6))
