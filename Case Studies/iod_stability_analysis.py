@@ -26,10 +26,12 @@ from tudatpy.astro.two_body_dynamics import LambertTargeterIzzo, propagate_keple
 
 from tudatpy.estimation import observable_models_setup
 from tudatpy.estimation.observations import observations_processing
-from tudatpy.estimation import observations
 
 from NABOO import DATA_DIR
-from NABOO.data_processing.data_handling import load_all_spice_kernels
+from NABOO.data_processing.data_handling import (
+    load_all_spice_kernels,
+    OpticalObservationCollectionManager,
+)
 from NABOO.simulation.simulation_inputs import (
     gen_rnd_surface_initial_states,
 )
@@ -286,20 +288,15 @@ weights_per_observable = {
 }
 simulated_observations.set_constant_weight_per_observation_parser(weights_per_observable)
 
-pixel_observations = observations.create_new_observation_collection(
-    simulated_observations,
-    observation_parser=pixels_parser,
+# Wrap in manager and split into arcs
+optical_observations_manager = OpticalObservationCollectionManager(
+    observation_collection=simulated_observations
 )
-
-# Split observation sets by time intervals
-# This creates separate arcs for different time periods of the same probe-observer pair
-observation_splitter = observations_processing.observation_set_splitter(
-    splitter_type=observations_processing.ObservationSetSplitterType.time_interval_splitter,
-    splitter_value=TIME_BETWEEN_OBSERVATIONS * 10,
-    min_number_observations=MINIMUM_NUMBER_OF_OBSERVATIONS
+optical_observations_manager.split_arcs(
+    time_threshold=TIME_BETWEEN_OBSERVATIONS * 10,
+    minimum_number_of_observations=MINIMUM_NUMBER_OF_OBSERVATIONS,
 )
-
-pixel_observations.split_observation_sets(observation_splitter)
+pixel_observations = optical_observations_manager.optical_collection
 
 print("Observations simulated, processed, and split into arcs.")
 
@@ -307,7 +304,7 @@ iod_gooding_output = None
 if ENABLE_IOD_N_GOODING_OVERLAY:
     print("Running IOD_N_Gooding for overlay diagnostics...")
     iod_gooding_output = IOD_N_Gooding(
-        pixel_observations,
+        optical_observations_manager.optical_collection,
         bodies,
         GRAVITATIONAL_PARAMETER,
         R_SMALL_BODY,
@@ -547,29 +544,25 @@ print("=" * 80 + "\n")
 
 grid_search_results = {}
 IOD_errors_per_probe_mags = {}
-pixel_parser = observations_processing.observation_parser(
-    observable_models_setup.model_settings.pixel_coordinates_type
-)
 
-for observations in pixel_observations.get_single_observation_sets(pixel_parser):
-    observer_name = observations.link_definition.link_end_id(
+for arc_id, arc in optical_observations_manager.arc_dict.items():
+    probe_name = arc.observed_body
+    arc_start_time = arc.arc_start_time
+    arc_end_time = arc.arc_end_time
+    probe_ephemeris = bodies.get(probe_name).ephemeris
+
+    # Each arc may have observation sets from multiple observers; use the first one for
+    # camera/observer metadata (N_OBSERVERS = 1, so there is always exactly one).
+    observation_set = arc.observation_sets[0]
+    observer_name = observation_set.link_definition.link_end_id(
         observable_models_setup.links.LinkEndType.receiver
     ).body_name
-    camera_name = observations.link_definition.link_end_id(
+    camera_name = observation_set.link_definition.link_end_id(
         observable_models_setup.links.LinkEndType.receiver
     ).station_name
     camera = bodies.get(observer_name).system_models.get_camera(camera_name)
     rotation_model = bodies.get(observer_name).rotation_model
     observer_ephemeris = bodies.get(observer_name).ephemeris
-    probe_name = observations.link_definition.link_end_id(
-        observable_models_setup.links.LinkEndType.transmitter
-    ).body_name
-    probe_ephemeris = bodies.get(probe_name).ephemeris
-    
-    # Get arc timing information
-    arc_start_time = observations.observation_times[0].to_float()
-    arc_end_time = observations.observation_times[-1].to_float()
-    arc_id = f"{probe_name}_arc_{int(arc_start_time)}"
 
     iod_overlay_data = get_iod_overlay_data_for_arc(
         iod_gooding_output,
@@ -595,15 +588,13 @@ for observations in pixel_observations.get_single_observation_sets(pixel_parser)
         if probe_name not in IOD_errors_per_probe_mags:
             IOD_errors_per_probe_mags[probe_name] = []
         IOD_errors_per_probe_mags[probe_name].append(
-            (
-                iod_position_error_mag,
-                iod_velocity_error_mag,
-            )
+            (iod_position_error_mag, iod_velocity_error_mag)
         )
-    
-    print(f"Processing {probe_name} (arc: {len(observations.observation_times)} observations, "
+
+    n_observations = sum(len(obs_set.observation_times) for obs_set in arc.observation_sets)
+    print(f"Processing {arc_id} ({n_observations} observations, "
           f"t: {arc_start_time:.1f}s - {arc_end_time:.1f}s)...")
-    
+
     (
         residuals_grid,
         initial_ranges,
@@ -614,7 +605,7 @@ for observations in pixel_observations.get_single_observation_sets(pixel_parser)
         final_surface_intersection_rho,
     ) = perform_grid_search_for_probe(
         probe_name,
-        observations,
+        observation_set,
         camera,
         rotation_model,
         observer_ephemeris,
@@ -626,13 +617,13 @@ for observations in pixel_observations.get_single_observation_sets(pixel_parser)
         max_range=MAX_RANGE,
         number_of_observations_to_use=MINIMUM_NUMBER_OF_OBSERVATIONS,
     )
-    
+
     grid_search_results[arc_id] = {
         'probe_name': probe_name,
         'observer_name': observer_name,
         'arc_start_time': arc_start_time,
         'arc_end_time': arc_end_time,
-        'n_observations': len(observations.observation_times),
+        'n_observations': n_observations,
         'residuals': residuals_grid,
         'initial_ranges': initial_ranges,
         'final_ranges': final_ranges,
@@ -709,7 +700,7 @@ for arc_id, result_data in grid_search_results.items():
     # Use contourf for heatmap visualization
     im = ax.contourf(
         final_ranges, initial_ranges, residuals_grid,
-        levels=200, cmap='viridis'
+        levels=75, cmap='viridis'
     )
     
     # Mark the minimum
@@ -764,7 +755,7 @@ for arc_id, result_data in grid_search_results.items():
     ax.set_ylabel('Initial Range (m)', fontsize=12)
     
     # Enhanced title with arc information
-    title = f'IOD Grid Search - {probe_name} (Arc: {n_observations} obs)\nResidual L2 Norm'
+    title = f'IOD Grid Search - {arc_id} ({n_observations} obs)\nResidual L2 Norm'
     ax.set_title(title, fontsize=14)
     ax.legend(fontsize=10)
     
