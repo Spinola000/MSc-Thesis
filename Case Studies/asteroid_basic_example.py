@@ -422,8 +422,10 @@ probes_to_remove = [
     "Probe-099",
     "Probe-100",
 ]
+arcs_to_remove_higher_res = [
+    'Arc 6: (Probe-006 -> Observer-1 (Camera))'
+]
 arcs_to_remove_corr = [
-    'Arc 18: (Probe-018 -> Observer-1 (Camera))',
     'Arc 21: (Probe-021 -> Observer-1 (Camera))',
     'Arc 31: (Probe-032 -> Observer-1 (Camera))',
     'Arc 33: (Probe-034 -> Observer-1 (Camera))',
@@ -438,26 +440,33 @@ arcs_to_remove_corr = [
     'Arc 80: (Probe-083 -> Observer-1 (Camera))',
     'Arc 81: (Probe-084 -> Observer-1 (Camera))',
     'Arc 85: (Probe-087 -> Observer-1 (Camera))',
-    'Arc 89: (Probe-091 -> Observer-1 (Camera))',
     'Arc 91: (Probe-093 -> Observer-1 (Camera))',
     'Arc 96: (Probe-096 -> Observer-1 (Camera))',
     'Arc 97: (Probe-097 -> Observer-1 (Camera))',
     'Arc 98: (Probe-098 -> Observer-1 (Camera))',
+]
+
+arcs_to_remove_IOD_stab = [
+    'Arc 18: (Probe-018 -> Observer-1 (Camera))',
+    #'Arc 30: (Probe-031 -> Observer-1 (Camera))',
+    'Arc 37: (Probe-016 -> Observer-1 (Camera))',
+    'Arc 53: (Probe-054 -> Observer-1 (Camera))',
+    'Arc 65: (Probe-066 -> Observer-1 (Camera))',
+    'Arc 83: (Probe-038 -> Observer-1 (Camera))',
+    'Arc 89: (Probe-091 -> Observer-1 (Camera))',
+    'Arc 93: (Probe-001 -> Observer-1 (Camera))',
+    'Arc 94: (Probe-054 -> Observer-1 (Camera))',
+    'Arc 100: (Probe-100 -> Observer-1 (Camera))',
+    'Arc 101: (Probe-090 -> Observer-1 (Camera))',
     'Arc 102: (Probe-065 -> Observer-1 (Camera))',
     'Arc 103: (Probe-100 -> Observer-1 (Camera))',
 ]
 
-arcs_to_remove_IOD_stab = [
-    'Arc 6: (Probe-006 -> Observer-1 (Camera))',
-    'Arc 30: (Probe-031 -> Observer-1 (Camera))',
-    'Arc 53: (Probe-054 -> Observer-1 (Camera))',
-    'Arc 83: (Probe-038 -> Observer-1 (Camera))',
-    'Arc 93: (Probe-001 -> Observer-1 (Camera))',
-    'Arc 94: (Probe-054 -> Observer-1 (Camera))',
-    'Arc 101: (Probe-090 -> Observer-1 (Camera))',
-]
-
-arcs_to_remove = arcs_to_remove_corr + arcs_to_remove_IOD_stab
+arcs_to_remove = (
+    arcs_to_remove_corr +
+    arcs_to_remove_IOD_stab +
+    arcs_to_remove_higher_res
+)
 
 remove_trough_probes = False
 remove_trough_arcs = True
@@ -557,6 +566,7 @@ probe_initial_states_IOD = IOD_N_Gooding(
     gravitational_parameter,
     R_small_body,
     100,
+    enable_occlusion_penalty=True,
 )
 
 probe_initial_states = {}
@@ -904,14 +914,14 @@ res_per_probe_ini = get_pixel_residuals_per_probe(
     initial_simulated_observations,
 )
 # %% Get apriori covariance matrix for the estimation.
-inverse_apriori_covariance_per_type[parameters_setup.EstimatableParameterTypes.initial_body_state_type] = lambda: ((gravitational_parameter_IOD[3][:6]*1e2)**-2)
+inverse_apriori_covariance_per_type[parameters_setup.EstimatableParameterTypes.initial_body_state_type] = lambda: ((gravitational_parameter_IOD[3][:6]*1e1)**-2)
 inverse_apriori_covariance_per_type[parameters_setup.EstimatableParameterTypes.arc_wise_initial_body_state_type] = lambda: [0]*3 + [0]*3
 inverse_apriori_covariance_per_type[
     parameters_setup.EstimatableParameterTypes.gravitational_parameter_type
 ] = lambda: [((gravitational_parameter_IOD[1]*1e1)**-2)]
 inverse_apriori_covariance_per_type[
     parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type
-] = lambda: (1e-1*get_kaula_rule_coefficients(
+] = lambda: (1e0*get_kaula_rule_coefficients(
             maximum_degree=maximum_degree_to_estimate,
             maximum_order=maximum_order_to_estimate,
             K_rms=0.026, # All values from Hockman et al., 2022 - Gravity Poppers
@@ -924,7 +934,7 @@ inverse_apriori_covariance_per_type[
 
 inverse_apriori_covariance_per_type[
     parameters_setup.EstimatableParameterTypes.spherical_harmonics_sine_coefficient_block_type
-] = lambda: (1e-1*get_kaula_rule_coefficients(
+] = lambda: (1e0*get_kaula_rule_coefficients(
             maximum_degree=maximum_degree_to_estimate,
             maximum_order=maximum_order_to_estimate,
             K_rms=0.026,
@@ -971,11 +981,11 @@ res_per_probe = get_pixel_residuals_per_probe(
 
 res_per_probe_avg = {}
 for probe, res in res_per_probe.items():
-    res_per_probe_avg[probe] = np.average(res, axis = 0)[estimation_output.best_iteration]
+    res_per_probe_avg[probe] = np.average(res, axis = 0)[estimation_output.best_iteration]/np.sqrt(2)
 
 res_per_probe_std = {}
 for probe, res in res_per_probe.items():
-    res_per_probe_std[probe] = np.std(res, axis = 0)[estimation_output.best_iteration]
+    res_per_probe_std[probe] = np.std(res, axis = 0)[estimation_output.best_iteration]/np.sqrt(2)
 
 
 max_res_per_probe_per_iter = {}
@@ -1050,6 +1060,13 @@ true_values_of_harmonic_parameters = get_data_per_harmonic_parameter(
     maximum_degree_to_estimate,
     maximum_order_to_estimate,
 )
+estimated_values_of_harmonic_parameters = get_data_per_harmonic_parameter(
+    parameters_to_estimate,
+    parameters_to_estimate.parameter_vector,
+    small_body_name,
+    maximum_degree_to_estimate,
+    maximum_order_to_estimate
+)
 formal_errors_harmonic_parameters = get_data_per_harmonic_parameter(
     covariance_parameters_to_estimate,
     formal_errors_covariance_analysis,
@@ -1062,6 +1079,10 @@ for parameter, true_error in true_errors_harmonic_parameters.items():
     print(
         f"Value of {'C' if parameter[0] == 'cosine' else 'S'}_{parameter[1]}_{parameter[2]}"
         f": {true_values_of_harmonic_parameters[parameter]}"
+    )
+    print(
+        f"Estimated value of {'C' if parameter[0] == 'cosine' else 'S'}_{parameter[1]}_{parameter[2]}"
+        f": {estimated_values_of_harmonic_parameters[parameter]}"
     )
     print(
         f'True error for {"C" if parameter[0] == "cosine" else "S"}'
