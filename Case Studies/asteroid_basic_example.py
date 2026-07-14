@@ -245,9 +245,18 @@ for probe, probe_initial_state in zip(probes, gen_rnd_surface_initial_states(
 ))}
 
 # %% Probe acceleration settings for simulation.
-simulation_body_acceleration_settings = {
+general_acceleration_settings = {
     small_body_name: [propagation_setup.acceleration.spherical_harmonic_gravity(10, 10)],
     "Sun": [propagation_setup.acceleration.point_mass_gravity()],
+    "Earth": [propagation_setup.acceleration.point_mass_gravity()],
+}
+
+optical_target_acceleration_settings = {
+    small_body_name: [propagation_setup.acceleration.spherical_harmonic_gravity(10, 10)],
+    "Sun": [propagation_setup.acceleration.point_mass_gravity()] if not consider_srp else [
+        propagation_setup.acceleration.point_mass_gravity(),
+        propagation_setup.acceleration.radiation_pressure()
+    ],
     "Earth": [propagation_setup.acceleration.point_mass_gravity()]
 }
 
@@ -273,10 +282,11 @@ camera_pixels_simulator = SimpleCameraPixelsSimulator(
     optical_targets_initial_times=probe_initial_times,
     optical_targets_initial_states=probe_initial_states,
     observers_initial_states=observer_initial_states,
-    general_acceleration_settings=simulation_body_acceleration_settings,
+    general_acceleration_settings=general_acceleration_settings,
     integrator_settings_multi_arcs=integrator_settings_multi_arcs,
     integrator_settings_single_arc=integrator_settings_single_arc,
     observer_positions_available=True,
+    optical_target_acceleration_settings=optical_target_acceleration_settings
 )
 
 # %% Plot all trajectories in 3D, to check if everything went ok with the propagation.
