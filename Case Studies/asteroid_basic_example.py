@@ -40,7 +40,6 @@ from NABOO.data_processing.plotting import (
     trajectory_3d,
     trajectory_3d_no_identification,
     plot_spherical_harmonics_SNR,
-    plot_pixel_coordinates_accepted_rejected
 )
 from NABOO.estimation.estimation_input import (
     perturb_parameter_set,
