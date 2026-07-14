@@ -211,6 +211,16 @@ for observer, state in observer_initial_states.items():
 # %% body settings for probes
 for probe in probes:
     body_settings.add_empty_settings(probe)
+    if consider_srp:
+        body_settings.get(probe).radiation_pressure_target_settings = (
+            environment_setup.radiation_pressure.cannonball_radiation_target(
+                reference_area=reference_area,
+                radiation_pressure_coefficient=solar_radiation_pressure_coefficient,
+                per_source_occulting_bodies={
+                    "Sun": [small_body_name]
+                }
+            )
+        )
 
 # %% Finally create the system of bodies.
 bodies = environment_setup.create_system_of_bodies(body_settings)
