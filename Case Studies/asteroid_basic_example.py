@@ -80,6 +80,7 @@ minimum_number_of_observations = 50
 consider_srp = True
 solar_radiation_pressure_coefficient = 1.2
 reference_area = np.pi * 0.1**2 # m^2
+probe_mass = 0.1
 
 # Settings for parameters to estimate.
 maximum_degree_to_estimate = 10
