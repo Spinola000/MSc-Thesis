@@ -78,6 +78,10 @@ time_separation_between_probes = 150.1111111 # seconds
 time_until_first_launch = 10 # seconds, due to interpolation errors
 minimum_number_of_observations = 50
 
+consider_srp = True
+solar_radiation_pressure_coefficient = 1.2
+reference_area = np.pi * 0.1**2 # m^2
+
 # Settings for parameters to estimate.
 maximum_degree_to_estimate = 10
 maximum_order_to_estimate = 10
