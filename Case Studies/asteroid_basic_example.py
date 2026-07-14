@@ -82,8 +82,6 @@ minimum_number_of_observations = 50
 maximum_degree_to_estimate = 10
 maximum_order_to_estimate = 10
 
-separate_processing_for_observer_positions = False
-
 # Initial and final epochs of the simulation.
 t_init = DateTime(2026, 4, 14 , 12, 0, 0).to_epoch()
 duration =  max((number_of_random_hopping_targets -1) * time_separation_between_probes + 2*3600, 86400)
@@ -601,7 +599,7 @@ estimator_propagator_settings = create_single_acceleration_propagator_settings(
     multi_arc_bodies_initial_states={
         probe: probe_initial_states[probe] for probe in observed_probes
     },
-    single_arc_bodies_initial_states=observer_initial_states if not separate_processing_for_observer_positions else {},
+    single_arc_bodies_initial_states=observer_initial_states,
     body_acceleration_settings=estimator_body_acceleration_settings,
     global_initial_time=t_init,
     global_final_time=t_final,
@@ -750,9 +748,16 @@ parameter_vector[gravitational_paramter_index] = (
     gravitational_parameter_IOD[0]
 )
 
-if not separate_processing_for_observer_positions:
+for observer in observer_initial_states.keys():
+    observer_indices = parameters_to_estimate.indices_for_parameter_type((
+        parameters_setup.EstimatableParameterTypes.initial_body_state_type, (observer, "")
+    ))[0]
+    assert observer_indices[1] == 6, "Observer initial state should have 6 elements."
+    parameter_vector[observer_indices[0]: observer_indices[0] + 6] = (
+        gravitational_parameter_IOD[1][observer]
+    )
     parameter_vector[:len(total_observers_initial_state)] = (
-       gravitational_parameter_IOD[2]
+    gravitational_parameter_IOD[2]
     )
 
 parameters_to_estimate.parameter_vector = parameter_vector
@@ -1117,8 +1122,6 @@ fig, ax = plot_spherical_harmonics_SNR(
 fig.suptitle(f"True Errors SNR for {optical_observations_manager.number_of_arcs} arcs")
 
 formal_errors_adapted_cov = formal_errors_covariance_analysis.copy()
-if separate_processing_for_observer_positions:
-    formal_errors_adapted_cov = formal_errors_covariance_analysis[len(observer_initial_states)*6:]
 fig, ax = plot_spherical_harmonics_SNR(
     estimated_parameters_set_per_case={
         f"{optical_observations_manager.number_of_arcs} arcs": parameters_to_estimate
