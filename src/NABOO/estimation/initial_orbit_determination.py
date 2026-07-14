@@ -282,6 +282,8 @@ def IOD_N_Gooding(
         initial_guess_J2: float = -0.02,
         enable_occlusion_penalty: bool = False,
         occlusion_penalty_weight: float = 100.0,
+        *,
+        reference_area_srp: float | None = None,
 ) -> dict[str, dict[str, np.ndarray]]:
     """Perform Initial Orbit Determination (IOD) using N-Gooding's method.
 
@@ -581,6 +583,20 @@ def IOD_N_Gooding(
             )
 
             body_settings.add_empty_settings(probe_name)
+            if len(bodies.get(probe_name).radiation_pressure_target_models) > 0 and \
+            reference_area_srp is not None:
+                mass = bodies.get(probe_name).mass
+                body_settings.get(probe_name).rigid_body_settings = (
+                    environment_setup.rigid_body.constant_rigid_body_properties(
+                        mass=mass,
+                    )
+                )
+                body_settings.get(probe_name).radiation_pressure_target_settings = (
+                    environment_setup.radiation_pressure.cannonball_radiation_target(
+                        reference_area=reference_area_srp,
+                        radiation_pressure_coefficient=1.0
+                    )
+                )
             bodies_estimation = environment_setup.create_system_of_bodies(body_settings)
             for observer_name in list_of_observers:
                 bodies_estimation.add_body(
@@ -592,6 +608,9 @@ def IOD_N_Gooding(
                 central_body_name
             ).rotation_model
 
+            enable_srp = len(
+                bodies_estimation.get(probe_name).radiation_pressure_target_models
+            ) > 0 and reference_area_srp is not None
             acceleration_settings = {
                 central_body_name: [
                     propagation_setup.acceleration.spherical_harmonic_gravity(
@@ -599,7 +618,10 @@ def IOD_N_Gooding(
                         maximum_order=0
                     )
                 ],
-                "Sun": [propagation_setup.acceleration.point_mass_gravity()],
+                "Sun": [propagation_setup.acceleration.point_mass_gravity()] if not enable_srp else [
+                    propagation_setup.acceleration.point_mass_gravity(),
+                    propagation_setup.acceleration.radiation_pressure(),
+                ],
                 "Earth": [propagation_setup.acceleration.point_mass_gravity()],
             }
 
@@ -634,6 +656,9 @@ def IOD_N_Gooding(
                 maximum_degree=2,
                 maximum_order=0,
             )]
+            if len(bodies_estimation.get(probe_name).radiation_pressure_target_models) > 0 and \
+            reference_area_srp is not None:
+                parameter_settings += [parameters_setup.radiation_pressure_coefficient(probe_name)]
             parameters_to_estimate = parameters_setup.create_parameter_set(
                 parameter_settings, bodies_estimation
             )
@@ -661,14 +686,23 @@ def IOD_N_Gooding(
                 number_of_iterations_without_improvement=3,
             )
 
+            inverse_apriori_list = [
+                1/(250**2), 1/(250**2), 1/(250**2),  # Position 
+                1/(0.2**2), 1/(0.2**2), 1/(0.2**2),  # Velocity
+                1 / (5e-3**2) if i == 0 else 1/(estimation_output.formal_errors[-1]**2),          # J2  # noqa: F821
+            ]
+            if len(bodies_estimation.get(probe_name).radiation_pressure_target_models) > 0 and \
+            reference_area_srp is not None:
+                inverse_apriori_list = (
+                    inverse_apriori_list[:6] +
+                    [1 / (0.5**2)] + # Radiation pressure coefficient
+                    inverse_apriori_list[6:]
+                )
+
             estimation_input = estimation_analysis.EstimationInput(
                 probe_observations,
                 convergence_checker=convergence_checker,
-                inverse_apriori_covariance=np.diag([
-                    1/(250**2), 1/(250**2), 1/(250**2),  # Position 
-                    1/(0.2**2), 1/(0.2**2), 1/(0.2**2),  # Velocity
-                    1 / (5e-3**2) if i == 0 else 1/(estimation_output.formal_errors[-1]**2)          # J2  # noqa: F821
-                ])
+                inverse_apriori_covariance=np.diag(inverse_apriori_list)
             )
             estimation_input.define_estimation_settings(
                 reintegrate_variational_equations=True,
