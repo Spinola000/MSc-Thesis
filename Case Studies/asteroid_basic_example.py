@@ -771,17 +771,16 @@ parameter_vector[gravitational_paramter_index] = (
     gravitational_parameter_IOD[0]
 )
 
+i = 0
 for observer in observer_initial_states.keys():
     observer_indices = parameters_to_estimate.indices_for_parameter_type((
         parameters_setup.EstimatableParameterTypes.initial_body_state_type, (observer, "")
     ))[0]
     assert observer_indices[1] == 6, "Observer initial state should have 6 elements."
     parameter_vector[observer_indices[0]: observer_indices[0] + 6] = (
-        gravitational_parameter_IOD[1][observer]
+        gravitational_parameter_IOD[2][i*6: (i+1)*6]
     )
-    parameter_vector[:len(total_observers_initial_state)] = (
-    gravitational_parameter_IOD[2]
-    )
+    i += 1
 
 parameters_to_estimate.parameter_vector = parameter_vector
 
