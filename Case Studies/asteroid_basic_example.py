@@ -212,6 +212,9 @@ for observer, state in observer_initial_states.items():
 # %% body settings for probes
 for probe in probes:
     body_settings.add_empty_settings(probe)
+    body_settings.get(probe).rigid_body_settings = (
+        environment_setup.rigid_body.constant_rigid_body_properties(mass=probe_mass)
+    )
     if consider_srp:
         body_settings.get(probe).radiation_pressure_target_settings = (
             environment_setup.radiation_pressure.cannonball_radiation_target(
