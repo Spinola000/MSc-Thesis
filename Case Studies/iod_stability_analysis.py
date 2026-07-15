@@ -23,6 +23,7 @@ from tudatpy.interface import spice
 from tudatpy.dynamics import environment_setup
 from tudatpy.dynamics import propagation_setup
 from tudatpy.astro.two_body_dynamics import LambertTargeterIzzo, propagate_kepler_orbit
+from tudatpy.dynamics.environment_setup.vehicle_systems import pinhole_camera
 
 from tudatpy.estimation import observable_models_setup
 from tudatpy.estimation.observations import observations_processing
@@ -174,7 +175,6 @@ bennu_settings.gravity_field_settings = (
     ))
 
 # Add observers
-from tudatpy.dynamics.environment_setup.vehicle_systems import pinhole_camera
 
 camera_settings = pinhole_camera(
     camera_name="Camera",
