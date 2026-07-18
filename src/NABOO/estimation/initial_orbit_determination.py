@@ -273,6 +273,31 @@ def IOD_laplace(
         initial_states_per_probe[probe_name] = np.concatenate([r_vec, v])
     return initial_states_per_probe
 
+def is_in_eclipse(source_position: np.ndarray, target_position: np.ndarray, central_body_radius: float) -> bool:
+    """Check if the line of sight from source to target intersects the central body.
+
+    Args:
+        source_position: Position of the source (observer)
+        target_position: Position of the target (probe)
+        central_body_radius: Radius of the central body
+
+    Returns:
+        True if the line of sight intersects the central body, False otherwise.
+    """
+    line_of_sight = target_position - source_position
+    line_of_sight_norm = np.linalg.norm(line_of_sight)
+    line_of_sight_unit = line_of_sight / line_of_sight_norm
+
+    # Vector from source to the closest point on the line to the central body
+    t = -np.dot(source_position, line_of_sight_unit)
+    closest_point = source_position + t * line_of_sight_unit
+
+    # Check if the closest point is within the central body's radius
+    return (
+        np.linalg.norm(closest_point) < central_body_radius and
+        np.dot(source_position, target_position) < 0
+    )
+
 def IOD_N_Gooding(
         simulated_observations: ObservationCollection,
         bodies: SystemOfBodies,
@@ -284,6 +309,7 @@ def IOD_N_Gooding(
         occlusion_penalty_weight: float = 100.0,
         *,
         reference_area_srp: float | None = None,
+        estimate_J2: bool = True,
 ) -> dict[str, dict[str, np.ndarray]]:
     """Perform Initial Orbit Determination (IOD) using N-Gooding's method.
 
@@ -319,6 +345,7 @@ def IOD_N_Gooding(
     initial_times_per_probe = {}
     residuals_std_per_probe = {}
     final_states_N_Good_per_probe = {}
+    percentage_of_eclipse_per_probe = {}
     i_f_times_N_Good_per_probe = {}
 
     list_of_observers = []
@@ -372,14 +399,14 @@ def IOD_N_Gooding(
                 0, surface_radius**2 - obs_pos_norm[j]**2 * np.sin(alpha)**2
             ))
 
-            if surface_radius**2 - obs_pos_norm[j]**2 * np.sin(alpha)**2 >= 0:
+            if surface_radius**2 - obs_pos_norm[j]**2 * np.sin(alpha)**2 >= 0.05*surface_radius**2:
                 limits_rho[i] = rhos[i]
 
         final_initial_pos = observer_positions[[0, -1]] + pixel_lines[[0, -1]] * rhos.reshape(-1, 1)
-        is_retrograde = np.cross(final_initial_pos[0], final_initial_pos[-1])[2] < 0
 
         def get_lambert_states_and_residuals(
             initial_and_final_positions: np.ndarray,
+            is_retrograde: bool
         ) -> tuple[np.ndarray, np.ndarray]:
             lambert = LambertTargeterIzzo(
                 departure_position = initial_and_final_positions[0],
@@ -417,21 +444,26 @@ def IOD_N_Gooding(
                     pos = states[i, :3]
                     obs_norm = np.linalg.norm(obs)
                     pos_norm = np.linalg.norm(pos)
-                    if obs_norm > 0 and pos_norm > 0:
-                        cos_sep = np.dot(obs, pos) / (obs_norm * pos_norm)
-                        if cos_sep < 0:
-                            d = pos - obs
-                            d_norm = np.sqrt(np.dot(d, d))
-                            if d_norm > 0:
-                                cos_alpha = np.dot(obs, d) / (obs_norm * d_norm)
-                                cos_alpha = np.clip(cos_alpha, -1.0, 1.0)
-                                min_dist = obs_norm * np.sqrt(max(0.0, 1.0 - cos_alpha ** 2))
-                                clearance = min_dist - surface_radius
-                                if clearance < 0:
-                                    occlusion_penalty = (
-                                        occlusion_penalty_weight
-                                        * (clearance / surface_radius) ** 2
-                                    )
+                    cos_sep = np.dot(obs, pos) / (obs_norm * pos_norm)
+                    if cos_sep < 0 or pos_norm < surface_radius:
+                        d = pos - obs
+                        d_norm = np.sqrt(np.dot(d, d))
+                        cos_alpha = np.dot(obs, d) / (obs_norm * d_norm)
+                        cos_alpha = np.clip(cos_alpha, -1.0, 1.0)
+                        min_dist = obs_norm * np.sqrt(max(0.0, 1.0 - cos_alpha ** 2))
+                        clearance = min_dist - surface_radius
+                        if clearance < 0 and cos_sep < 0:  # probe in back hemisphere
+                            occlusion_penalty = (
+                                occlusion_penalty_weight
+                                * (clearance / surface_radius) ** 2
+                            )
+                        elif pos_norm < surface_radius:  # probe inside asteroid
+                            sin_sep = (1 - cos_sep ** 2) ** 0.5
+                            height = pos_norm * sin_sep
+                            r_height = (surface_radius**2 - height**2) ** 0.5
+                            occlusion_penalty += (clearance / surface_radius)**2 * (
+                                r_height - cos_sep * pos_norm
+                            )/r_height  # probe inside asteroid
                 residuals[i*2:(i+1)*2] = (
                     observation - observations_values[i] + occlusion_penalty
                 )
@@ -445,7 +477,7 @@ def IOD_N_Gooding(
         for i in range(100):
             final_initial_pos = observer_positions[[0, -1]] + pixel_lines[[0, -1]] * new_rhos.reshape(-1, 1)
             is_retrograde = np.cross(final_initial_pos[0], final_initial_pos[-1])[2] < 0
-            states, new_residuals = get_lambert_states_and_residuals(final_initial_pos)
+            states, new_residuals = get_lambert_states_and_residuals(final_initial_pos, is_retrograde)
             new_residuals = new_residuals[2:-2]
             if i == 0:
                 residuals = new_residuals.copy()
@@ -468,10 +500,12 @@ def IOD_N_Gooding(
                 rhos_d1 = rhos + np.array([delta, 0])
                 rhos_d2 = rhos + np.array([-delta, 0])
                 final_initial_pos = observer_positions[[0, -1]] + pixel_lines[[0, -1]] * rhos_d1.reshape(-1, 1)
-                _, residuals_d1 = get_lambert_states_and_residuals(final_initial_pos)
+                is_retrograde = np.cross(final_initial_pos[0], final_initial_pos[-1])[2] < 0
+                _, residuals_d1 = get_lambert_states_and_residuals(final_initial_pos, is_retrograde)
                 residuals_d1 = residuals_d1[2:-2]
                 final_initial_pos = observer_positions[[0, -1]] + pixel_lines[[0, -1]] * rhos_d2.reshape(-1, 1)
-                _, residuals_d2 = get_lambert_states_and_residuals(final_initial_pos)
+                is_retrograde = np.cross(final_initial_pos[0], final_initial_pos[-1])[2] < 0
+                _, residuals_d2 = get_lambert_states_and_residuals(final_initial_pos, is_retrograde)
                 residuals_d2 = residuals_d2[2:-2]
 
                 d_residuals_d_rho0 = (residuals_d1 - residuals_d2) / (2 * delta)
@@ -479,10 +513,12 @@ def IOD_N_Gooding(
                 rhos_d1 = rhos + np.array([0, delta])
                 rhos_d2 = rhos + np.array([0, -delta])
                 final_initial_pos = observer_positions[[0, -1]] + pixel_lines[[0, -1]] * rhos_d1.reshape(-1, 1)
-                _, residuals_d1 = get_lambert_states_and_residuals(final_initial_pos)
+                is_retrograde = np.cross(final_initial_pos[0], final_initial_pos[-1])[2] < 0
+                _, residuals_d1 = get_lambert_states_and_residuals(final_initial_pos, is_retrograde)
                 residuals_d1 = residuals_d1[2:-2]
                 final_initial_pos = observer_positions[[0, -1]] + pixel_lines[[0, -1]] * rhos_d2.reshape(-1, 1)
-                _, residuals_d2 = get_lambert_states_and_residuals(final_initial_pos)
+                is_retrograde = np.cross(final_initial_pos[0], final_initial_pos[-1])[2] < 0
+                _, residuals_d2 = get_lambert_states_and_residuals(final_initial_pos, is_retrograde)
                 residuals_d2 = residuals_d2[2:-2]
 
                 d_residuals_d_rhon = (residuals_d1 - residuals_d2) / (2 * delta)
@@ -497,14 +533,22 @@ def IOD_N_Gooding(
                 new_rhos[0] = min(new_rhos[0], limits_rho[0])
             if limits_rho[1] is not None:
                 new_rhos[1] = min(new_rhos[1], limits_rho[1])
+        percentage_of_eclipse = 0
+        for time, state in zip(times, final_states):
+            sun_position = bodies.get("Sun").ephemeris.cartesian_position(time)
+            if is_in_eclipse(sun_position, state[:3], surface_radius):
+                percentage_of_eclipse += 1/len(times)
+
         if probe_name not in final_states_N_Good_per_probe:
             final_states_N_Good_per_probe[probe_name] = final_states[0]
             i_f_times_N_Good_per_probe[probe_name] = [(times[0], times[-1])]
+            percentage_of_eclipse_per_probe[probe_name] = [percentage_of_eclipse]
         else:
             final_states_N_Good_per_probe[probe_name] = np.append(
                 final_states_N_Good_per_probe[probe_name], final_states[0]
             )
-            i_f_times_N_Good_per_probe[probe_name] += [(times[0], times[-1])]
+            i_f_times_N_Good_per_probe[probe_name].append((times[0], times[-1]))
+            percentage_of_eclipse_per_probe[probe_name].append(percentage_of_eclipse)
         print(f"\nFinal residuals initial gooding for probe {probe_name}: {best_residuals}")
     
     for probe, arc_times in i_f_times_N_Good_per_probe.items():
@@ -512,6 +556,7 @@ def IOD_N_Gooding(
         i_f_times_N_Good_per_probe[probe] = sorted(arc_times, key=lambda x: x[0])
         new_times = []
         new_states = []
+        eclipse_percentages = []
         for i in range(len(i_f_times_N_Good_per_probe[probe])):
             states_index = arc_start_times.index(i_f_times_N_Good_per_probe[probe][i][0])
             if i == 0:
@@ -519,24 +564,34 @@ def IOD_N_Gooding(
                 new_states.append(
                     final_states_N_Good_per_probe[probe][states_index*6:(states_index + 1)*6]
                 )
+                eclipse_percentages.append(percentage_of_eclipse_per_probe[probe][states_index])
             else:
                 if i_f_times_N_Good_per_probe[probe][i][0] <= new_times[-1][1]:
                     new_times[-1] = (
                         new_times[-1][0],
                         max(new_times[-1][1], i_f_times_N_Good_per_probe[probe][i][1])
                     )
+                    eclipse_percentages[-1] = (
+                        eclipse_percentages[-1] + percentage_of_eclipse_per_probe[probe][states_index]
+                    ) / 2 # Not 100% accurate, but good enough for the purpose of this. Ideally should depend on arc lengths.  # noqa: E501
                 else:
                     new_times.append(i_f_times_N_Good_per_probe[probe][i])
                     new_states.append(
                         final_states_N_Good_per_probe[probe][states_index*6:(states_index + 1)*6]
                     )
+                    eclipse_percentages.append(percentage_of_eclipse_per_probe[probe][states_index])
         i_f_times_N_Good_per_probe[probe] = new_times
         final_states_N_Good_per_probe[probe] = np.array(new_states).flatten()
-    
+        percentage_of_eclipse_per_probe[probe] = eclipse_percentages
     for probe, initial_states in final_states_N_Good_per_probe.items():
         print(f"\nPerforming final refinement for probe {probe} using N-Gooding's method")
         probe_name = probe
         for i, (i_time, f_time) in enumerate(i_f_times_N_Good_per_probe[probe]):
+            eclipse_percentage = percentage_of_eclipse_per_probe[probe][i]
+            MAXIMUM_ECLIPSE_PERCENTAGE = 0.8
+            consider_srp = len(bodies.get(probe_name).radiation_pressure_target_models) > 0 and \
+                reference_area_srp is not None and eclipse_percentage < MAXIMUM_ECLIPSE_PERCENTAGE
+
             # Phase - 2: Final refinement considering J2 term
             link_parser = observations_processing.observation_parser(
                 link_ends_str = probe_name
@@ -581,10 +636,10 @@ def IOD_N_Gooding(
             central_body_settings.ephemeris_settings = environment_setup.ephemeris.direct_spice(
                 frame_orientation="J2000",
             )
+            central_body_settings.shape_settings = environment_setup.shape.spherical(surface_radius)
 
             body_settings.add_empty_settings(probe_name)
-            if len(bodies.get(probe_name).radiation_pressure_target_models) > 0 and \
-            reference_area_srp is not None:
+            if consider_srp:
                 mass = bodies.get(probe_name).mass
                 body_settings.get(probe_name).rigid_body_settings = (
                     environment_setup.rigid_body.constant_rigid_body_properties(
@@ -594,7 +649,10 @@ def IOD_N_Gooding(
                 body_settings.get(probe_name).radiation_pressure_target_settings = (
                     environment_setup.radiation_pressure.cannonball_radiation_target(
                         reference_area=reference_area_srp,
-                        radiation_pressure_coefficient=1.0
+                        radiation_pressure_coefficient=1.0,
+                        per_source_occulting_bodies={
+                            "Sun": [central_body_name]
+                        }
                     )
                 )
             bodies_estimation = environment_setup.create_system_of_bodies(body_settings)
@@ -608,9 +666,6 @@ def IOD_N_Gooding(
                 central_body_name
             ).rotation_model
 
-            enable_srp = len(
-                bodies_estimation.get(probe_name).radiation_pressure_target_models
-            ) > 0 and reference_area_srp is not None
             acceleration_settings = {
                 central_body_name: [
                     propagation_setup.acceleration.spherical_harmonic_gravity(
@@ -618,7 +673,7 @@ def IOD_N_Gooding(
                         maximum_order=0
                     )
                 ],
-                "Sun": [propagation_setup.acceleration.point_mass_gravity()] if not enable_srp else [
+                "Sun": [propagation_setup.acceleration.point_mass_gravity()] if not consider_srp else [
                     propagation_setup.acceleration.point_mass_gravity(),
                     propagation_setup.acceleration.radiation_pressure(),
                 ],
@@ -649,16 +704,16 @@ def IOD_N_Gooding(
             propagator_settings.processing_settings.set_integrated_result = True
 
             parameter_settings = parameters_setup.initial_states(propagator_settings, bodies_estimation)
-            parameter_settings += [parameters_setup.spherical_harmonics_c_coefficients(
-                central_body_name,
-                minimum_degree=2,
-                minimum_order=0,
-                maximum_degree=2,
-                maximum_order=0,
-            )]
-            if len(bodies_estimation.get(probe_name).radiation_pressure_target_models) > 0 and \
-            reference_area_srp is not None:
+            if consider_srp:
                 parameter_settings += [parameters_setup.radiation_pressure_coefficient(probe_name)]
+            if estimate_J2:
+                parameter_settings += [parameters_setup.spherical_harmonics_c_coefficients(
+                    central_body_name,
+                    minimum_degree=2,
+                    minimum_order=0,
+                    maximum_degree=2,
+                    maximum_order=0,
+                )]
             parameters_to_estimate = parameters_setup.create_parameter_set(
                 parameter_settings, bodies_estimation
             )
@@ -689,15 +744,11 @@ def IOD_N_Gooding(
             inverse_apriori_list = [
                 1/(250**2), 1/(250**2), 1/(250**2),  # Position 
                 1/(0.2**2), 1/(0.2**2), 1/(0.2**2),  # Velocity
-                1 / (5e-3**2) if i == 0 else 1/(estimation_output.formal_errors[-1]**2),          # J2  # noqa: F821
             ]
-            if len(bodies_estimation.get(probe_name).radiation_pressure_target_models) > 0 and \
-            reference_area_srp is not None:
-                inverse_apriori_list = (
-                    inverse_apriori_list[:6] +
-                    [1 / (0.5**2)] + # Radiation pressure coefficient
-                    inverse_apriori_list[6:]
-                )
+            if consider_srp:
+                inverse_apriori_list += [1/(0.5**2)]  # Radiation pressure coefficient
+            if estimate_J2:
+                inverse_apriori_list += [1 / (5e-3**2) if i == 0 else 1/(estimation_output.formal_errors[-1]**2)]  # noqa: F821
 
             estimation_input = estimation_analysis.EstimationInput(
                 probe_observations,
@@ -709,7 +760,22 @@ def IOD_N_Gooding(
                 save_state_history_per_iteration=False,
             )
 
-            estimation_output = estimator.perform_estimation(estimation_input)
+            try:
+                estimation_output = estimator.perform_estimation(estimation_input)
+            except RuntimeError as e:
+                print(f"Refined estimation failed for probe {probe_name} at time {i_time}: {e}")
+                if probe_name in initial_states_per_probe:
+                    initial_states_per_probe[probe_name] = np.append(initial_states_per_probe[probe_name], initial_states[i*6:(i + 1)*6])
+                    initial_times_per_probe[probe_name] += [i_time]
+                    residuals_std_per_probe[probe_name] += [np.nan]
+                    state_std_per_probe[probe_name] = np.append(state_std_per_probe[probe_name], np.full(6, np.nan))
+                else:
+                    initial_states_per_probe[probe_name] = initial_states[i*6:(i + 1)*6]
+                    initial_times_per_probe[probe_name] = [i_time]
+                    residuals_std_per_probe[probe_name] = [np.nan]
+                    state_std_per_probe[probe_name] = np.full(6, np.nan)
+                continue
+
             # Debug check: flag states where the line of sight from an observer to the
             # probe passes through the central body (i.e. the probe would be occluded).
             probe_position = estimation_output.final_parameters[:3]
@@ -729,7 +795,8 @@ def IOD_N_Gooding(
 
             print(f"Final residuals std for probe {probe_name}: {np.std(estimation_output.final_residuals)}")
             print(f"Formal error for probe {probe_name}: {estimation_output.formal_errors[:6]}")
-            print(f"J2 estimate for probe {probe_name}: {estimation_output.final_parameters[-1]}")
+            if estimate_J2:
+                print(f"J2 estimate for probe {probe_name}: {estimation_output.final_parameters[-1]}")
             if probe_name in initial_states_per_probe:
                 initial_states_per_probe[probe_name] = np.append(initial_states_per_probe[probe_name], estimation_output.final_parameters[:6])
                 initial_times_per_probe[probe_name] += [i_time]
@@ -748,4 +815,6 @@ def IOD_N_Gooding(
         "initial_states_per_probe": initial_states_per_probe,
         "residuals_std_per_probe": residuals_std_per_probe,
         "state_std_per_probe": state_std_per_probe,
+        "percentage_of_eclipse_per_probe": percentage_of_eclipse_per_probe,
+        "final_states_N_Good_per_probe": final_states_N_Good_per_probe,
     }
