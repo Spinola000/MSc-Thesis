@@ -1,5 +1,7 @@
 .vscode
 NABOO.egg-info
+Thesis-Windows
+CLAUDE.md
 __pycache__
 .ipynb_checkpoints
 *.pyc
