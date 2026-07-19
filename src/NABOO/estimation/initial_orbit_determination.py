@@ -3,6 +3,7 @@
 This module contains functions for performing initial orbit determination (IOD)
 """
 import numpy as np
+from dataclasses import dataclass, field
 
 from tudatpy.dynamics import environment_setup, propagation_setup, parameters_setup, environment
 from tudatpy.dynamics.environment import SystemOfBodies
@@ -14,6 +15,7 @@ from tudatpy.estimation.observations import ObservationCollection, create_new_ob
 
 from tudatpy.astro.two_body_dynamics import LambertTargeterIzzo, propagate_kepler_orbit
 from tudatpy.astro.element_conversion import cartesian_to_keplerian, keplerian_to_cartesian
+from NABOO.simulation.simulation_inputs import create_single_acceleration_propagator_settings
 
 
 def estimate_gravitational_parameter_and_observer_states(
@@ -211,23 +213,23 @@ def IOD_laplace(
         observable_models_setup.model_settings.pixel_coordinates_type
     )
     initial_states_per_probe = {}
-    for observations in simulated_observations.get_single_observation_sets(pixel_parser):
-        observer_name = observations.link_definition.link_end_id(
+    for observation_set in simulated_observations.get_single_observation_sets(pixel_parser):
+        observer_name = observation_set.link_definition.link_end_id(
             observable_models_setup.links.LinkEndType.receiver
         ).body_name
-        camera_name = observations.link_definition.link_end_id(
+        camera_name = observation_set.link_definition.link_end_id(
             observable_models_setup.links.LinkEndType.receiver
         ).station_name
         camera = bodies.get(observer_name).system_models.get_camera(camera_name)
         rotation_model = bodies.get(observer_name).rotation_model
         ephemeris = bodies.get(observer_name).ephemeris
-        probe_name = observations.link_definition.link_end_id(
+        probe_name = observation_set.link_definition.link_end_id(
             observable_models_setup.links.LinkEndType.transmitter
         ).body_name
-        observations_values = np.array(observations.list_of_observations)
+        observations_values = np.array(observation_set.list_of_observations)
 
-        t1 = observations.observation_times[0].to_float() - observations.observation_times[5].to_float()
-        t3 = observations.observation_times[10].to_float() - observations.observation_times[5].to_float()
+        t1 = observation_set.observation_times[0].to_float() - observation_set.observation_times[5].to_float()
+        t3 = observation_set.observation_times[10].to_float() - observation_set.observation_times[5].to_float()
 
         pixel_lines = np.concatenate([
                 (observations_values - camera.optical_center) @ np.linalg.inv(camera.focal_lengths),
@@ -236,7 +238,7 @@ def IOD_laplace(
         pixel_lines = pixel_lines/np.linalg.norm(pixel_lines, axis=1).reshape(-1, 1)
         for i, pixel_line in enumerate(pixel_lines):
             body_fixed_to_inertial = rotation_model.body_fixed_to_inertial_rotation(
-                observations.observation_times[i]
+                observation_set.observation_times[i]
             )
             camera_to_body_fixed = camera.rotation_from_body_fixed_to_camera_frame.T
             
@@ -247,8 +249,8 @@ def IOD_laplace(
         line_of_sight_dot = -t3/(t1*(t1 - t3))*pixel_lines[0] + (- t3 - t1)/(t1*t3)*pixel_lines[5] - t1/(t3*(t3 - t1))*pixel_lines[10]
         line_of_sight_ddot = 2/(t1*(t1 - t3))*pixel_lines[0] + 2/(t1*t3)*pixel_lines[5] + 2/(t3*(t3 - t1))*pixel_lines[10]
 
-        r_o = ephemeris.cartesian_position(observations.observation_times[5])
-        r_o_dot = ephemeris.cartesian_velocity(observations.observation_times[5])
+        r_o = ephemeris.cartesian_position(observation_set.observation_times[5])
+        r_o_dot = ephemeris.cartesian_velocity(observation_set.observation_times[5])
         
         r_o_ddot = -gravitational_parameter * r_o / np.linalg.norm(r_o)**3
         
@@ -298,6 +300,16 @@ def is_in_eclipse(source_position: np.ndarray, target_position: np.ndarray, cent
         np.dot(source_position, target_position) < 0
     )
 
+@dataclass(slots = True)
+class IOD_Result:
+    """Data class to hold the results of the IOD process."""
+    initial_times_per_probe: dict[str, list[float]] = field(default_factory=dict)
+    initial_states_per_probe: dict[str, np.ndarray] = field(default_factory=dict)
+    final_states_N_Good_per_probe: dict[str, np.ndarray] = field(default_factory=dict)
+    residuals_std_per_probe: dict[str, float] = field(default_factory=dict)
+    state_std_per_probe: dict[str, np.ndarray] = field(default_factory=dict)
+    percentage_of_eclipse_per_probe: dict[str, list[float]] = field(default_factory=dict)
+
 def IOD_N_Gooding(
         simulated_observations: ObservationCollection,
         bodies: SystemOfBodies,
@@ -310,7 +322,7 @@ def IOD_N_Gooding(
         *,
         reference_area_srp: float | None = None,
         estimate_J2: bool = True,
-) -> dict[str, dict[str, np.ndarray]]:
+    ) -> IOD_Result:
     """Perform Initial Orbit Determination (IOD) using N-Gooding's method.
 
     Args:
@@ -331,11 +343,7 @@ def IOD_N_Gooding(
         occlusion_penalty_weight: Weight of the occlusion penalty term (in px)
 
     Returns:
-        Dictionary with the following keys, each mapping probe name to per-arc data:
-            - "initial_times_per_probe": list of initial arc times
-            - "initial_states_per_probe": concatenated estimated cartesian states (6 elements per arc)
-            - "residuals_std_per_probe": standard deviation of the final estimation residuals per arc
-            - "state_std_per_probe": formal errors of the estimated cartesian states (6 elements per arc)
+        IOD_Result object containing the results of the IOD process.
     """
     pixel_parser = observations_processing.observation_parser(
         observable_models_setup.model_settings.pixel_coordinates_type
@@ -347,31 +355,32 @@ def IOD_N_Gooding(
     final_states_N_Good_per_probe = {}
     percentage_of_eclipse_per_probe = {}
     i_f_times_N_Good_per_probe = {}
+    filtered_probe_observation_collections = []
 
     list_of_observers = []
-    for observations in simulated_observations.get_single_observation_sets(pixel_parser):
-        observer_name = observations.link_definition.link_end_id(
+    for observation_set in simulated_observations.get_single_observation_sets(pixel_parser):
+        observer_name = observation_set.link_definition.link_end_id(
             observable_models_setup.links.LinkEndType.receiver
         ).body_name
         if observer_name not in list_of_observers:
             list_of_observers.append(observer_name)
-        camera_name = observations.link_definition.link_end_id(
+        camera_name = observation_set.link_definition.link_end_id(
             observable_models_setup.links.LinkEndType.receiver
         ).station_name
         camera = bodies.get(observer_name).system_models.get_camera(camera_name)
         rotation_model = bodies.get(observer_name).rotation_model
         ephemeris = bodies.get(observer_name).ephemeris
-        probe_name = observations.link_definition.link_end_id(
+        probe_name = observation_set.link_definition.link_end_id(
             observable_models_setup.links.LinkEndType.transmitter
         ).body_name
         print(f"Performing IOD for probe: {probe_name} using N-Gooding's method")
 
         observations_values = np.array(
-            observations.list_of_observations
+            observation_set.list_of_observations
         )[:number_of_observations_to_use]
         times = np.array([
             obs_time.to_float()
-            for obs_time in observations.observation_times[:number_of_observations_to_use]
+            for obs_time in observation_set.observation_times[:number_of_observations_to_use]
         ])
         optical_center = camera.optical_center
         focal_lengths = camera.focal_lengths
@@ -613,6 +622,7 @@ def IOD_N_Gooding(
             probe_observations.filter_observations(
                 time_filter
             )
+            filtered_probe_observation_collections.append(probe_observations)
 
             central_body_name = bodies.get(list_of_observers[0]).ephemeris.frame_origin
             body_settings = environment_setup.get_default_body_settings(
@@ -808,13 +818,11 @@ def IOD_N_Gooding(
                 residuals_std_per_probe[probe_name] = [np.std(estimation_output.final_residuals)]
                 state_std_per_probe[probe_name] = estimation_output.formal_errors[:6]
 
-            
-        
-    return {
-        "initial_times_per_probe": initial_times_per_probe,
-        "initial_states_per_probe": initial_states_per_probe,
-        "residuals_std_per_probe": residuals_std_per_probe,
-        "state_std_per_probe": state_std_per_probe,
-        "percentage_of_eclipse_per_probe": percentage_of_eclipse_per_probe,
-        "final_states_N_Good_per_probe": final_states_N_Good_per_probe,
-    }
+    return IOD_Result(
+        initial_times_per_probe=initial_times_per_probe,
+        initial_states_per_probe=initial_states_per_probe,
+        final_states_N_Good_per_probe=final_states_N_Good_per_probe,
+        residuals_std_per_probe=residuals_std_per_probe,
+        state_std_per_probe=state_std_per_probe,
+        percentage_of_eclipse_per_probe=percentage_of_eclipse_per_probe
+    )
