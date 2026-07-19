@@ -16,6 +16,10 @@ from tudatpy.estimation.observations import ObservationCollection, create_new_ob
 from tudatpy.astro.two_body_dynamics import LambertTargeterIzzo, propagate_kepler_orbit
 from tudatpy.astro.element_conversion import cartesian_to_keplerian, keplerian_to_cartesian
 from NABOO.simulation.simulation_inputs import create_single_acceleration_propagator_settings
+from NABOO.estimation.estimation_input import (
+    get_inverse_apriori_covariance_matrix,
+    get_kaula_rule_coefficients,
+)
 
 
 def estimate_gravitational_parameter_and_observer_states(
@@ -321,7 +325,13 @@ def IOD_N_Gooding(
         occlusion_penalty_weight: float = 100.0,
         *,
         reference_area_srp: float | None = None,
-        estimate_J2: bool = True,
+        estimate_spherical_harmonics: bool = True,
+        maximum_degree_to_estimate: int = 2,
+        maximum_order_to_estimate: int = 0,
+        kaula_K_rms: float = 0.026,
+        kaula_alpha_rms: float = 2.01,
+        kaula_K_zonal: float = 0.084,
+        kaula_alpha_zonal: float = 2.08,
     ) -> IOD_Result:
     """Perform Initial Orbit Determination (IOD) using N-Gooding's method.
 
@@ -331,16 +341,34 @@ def IOD_N_Gooding(
             models) used to derive line-of-sight vectors
         gravitational_parameter: Gravitational parameter of the central body
         surface_radius: Radius of the central body's surface, used both to seed the
-            initial Gooding range guesses and as the reference radius for the J2
+            initial Gooding range guesses and as the reference radius for the
             spherical harmonic gravity field in the refinement phase
         number_of_observations_to_use: Number of observations (per arc) used in the
             initial Gooding/Lambert fit (default 5)
         initial_guess_J2: Initial guess for the central body's J2 coefficient used in
-            the final refinement estimation (default -0.02)
+            the final refinement estimation (default -0.02). J2 is the *only*
+            coefficient given a non-zero initial guess; every other spherical
+            harmonic coefficient starts at zero and is constrained solely by its
+            Kaula-rule a priori covariance.
         enable_occlusion_penalty: If True, adds a smooth residual penalty when the
             probe is in the back hemisphere and the observer→probe LOS intersects
             the asteroid sphere
         occlusion_penalty_weight: Weight of the occlusion penalty term (in px)
+        reference_area_srp: Probe cross-sectional area for the cannonball SRP model.
+            If None, SRP is neither modelled nor estimated.
+        estimate_spherical_harmonics: Whether to estimate the central body's
+            spherical harmonic coefficients in the refinement phase, up to
+            `maximum_degree_to_estimate`/`maximum_order_to_estimate`. When False the
+            field is still *modelled* (using `initial_guess_J2` and zeros) but held
+            fixed.
+        maximum_degree_to_estimate: Maximum spherical harmonic degree included in the
+            refinement dynamics and estimated parameter set (default 2)
+        maximum_order_to_estimate: Maximum spherical harmonic order included in the
+            refinement dynamics and estimated parameter set (default 0, i.e. zonal
+            only). Sine coefficients are only estimated when this is >= 1.
+        kaula_K_rms, kaula_alpha_rms, kaula_K_zonal, kaula_alpha_zonal: Kaula's rule
+            constants used to build the a priori covariance of the spherical harmonic
+            coefficients. Defaults are from Hockman et al., 2022 - Gravity Poppers.
 
     Returns:
         IOD_Result object containing the results of the IOD process.
@@ -358,6 +386,7 @@ def IOD_N_Gooding(
     filtered_probe_observation_collections = []
 
     list_of_observers = []
+    observer_camera_names = {}
     for observation_set in simulated_observations.get_single_observation_sets(pixel_parser):
         observer_name = observation_set.link_definition.link_end_id(
             observable_models_setup.links.LinkEndType.receiver
@@ -367,6 +396,7 @@ def IOD_N_Gooding(
         camera_name = observation_set.link_definition.link_end_id(
             observable_models_setup.links.LinkEndType.receiver
         ).station_name
+        observer_camera_names[observer_name] = camera_name
         camera = bodies.get(observer_name).system_models.get_camera(camera_name)
         rotation_model = bodies.get(observer_name).rotation_model
         ephemeris = bodies.get(observer_name).ephemeris
@@ -473,15 +503,21 @@ def IOD_N_Gooding(
                             occlusion_penalty += (clearance / surface_radius)**2 * (
                                 r_height - cos_sep * pos_norm
                             )/r_height  # probe inside asteroid
-                residuals[i*2:(i+1)*2] = (
-                    observation - observations_values[i] + occlusion_penalty
-                )
+                pixel_residual = observation - observations_values[i]
+                # Lengthen along its own direction so the norm grows by exactly the penalty
+                occlusion_penalty = max(0.0, occlusion_penalty)
+                residual_norm = np.linalg.norm(pixel_residual)
+                if occlusion_penalty > 0.0 and residual_norm > 0.0:
+                    pixel_residual = pixel_residual * (
+                        1.0 + occlusion_penalty / residual_norm
+                    )
+                residuals[i*2:(i+1)*2] = pixel_residual
             return states, residuals
 
         final_states = np.empty((times.size, 6))
         best_residuals = np.inf
         damping_factor = 1.0
-        
+
         new_rhos = rhos.copy()
         for i in range(100):
             final_initial_pos = observer_positions[[0, -1]] + pixel_lines[[0, -1]] * new_rhos.reshape(-1, 1)
@@ -502,6 +538,7 @@ def IOD_N_Gooding(
                 final_initial_pos = observer_positions[[0, -1]] + pixel_lines[[0, -1]] * rhos.reshape(-1, 1)
                 if np.linalg.norm(residuals) < best_residuals:
                     best_residuals = np.linalg.norm(residuals)
+                    best_residuals_avg = np.sqrt(np.mean(residuals**2))
                     final_states = states
 
                 delta = 0.1
@@ -537,7 +574,7 @@ def IOD_N_Gooding(
                     -residuals,
                     rcond=None
                 )[0]
-            new_rhos = rhos + np.clip(drhos * damping_factor, -5, 5)
+            new_rhos = rhos + np.clip(drhos * damping_factor, -10, 10)
             if limits_rho[0] is not None:
                 new_rhos[0] = min(new_rhos[0], limits_rho[0])
             if limits_rho[1] is not None:
@@ -558,40 +595,89 @@ def IOD_N_Gooding(
             )
             i_f_times_N_Good_per_probe[probe_name].append((times[0], times[-1]))
             percentage_of_eclipse_per_probe[probe_name].append(percentage_of_eclipse)
-        print(f"\nFinal residuals initial gooding for probe {probe_name}: {best_residuals}")
+        print(f"\nFinal residuals initial gooding for probe {probe_name}: {best_residuals_avg:.4f} px")
     
     for probe, arc_times in i_f_times_N_Good_per_probe.items():
-        arc_start_times = [t[0] for t in arc_times]
-        i_f_times_N_Good_per_probe[probe] = sorted(arc_times, key=lambda x: x[0])
+        # Sort as bundles: arcs from different observers can share a start time
+        states_flat = final_states_N_Good_per_probe[probe]
+        eclipse_flat = percentage_of_eclipse_per_probe[probe]
+        arc_records = sorted(
+            (
+                (
+                    arc_times[k],
+                    states_flat[k * 6:(k + 1) * 6],
+                    eclipse_flat[k],
+                )
+                for k in range(len(arc_times))
+            ),
+            key=lambda record: record[0],
+        )
         new_times = []
         new_states = []
         eclipse_percentages = []
-        for i in range(len(i_f_times_N_Good_per_probe[probe])):
-            states_index = arc_start_times.index(i_f_times_N_Good_per_probe[probe][i][0])
-            if i == 0:
-                new_times.append(i_f_times_N_Good_per_probe[probe][i])
-                new_states.append(
-                    final_states_N_Good_per_probe[probe][states_index*6:(states_index + 1)*6]
-                )
-                eclipse_percentages.append(percentage_of_eclipse_per_probe[probe][states_index])
+        for i, (times_pair, state_block, eclipse_pct) in enumerate(arc_records):
+            if i == 0 or times_pair[0] > new_times[-1][1]:
+                new_times.append(times_pair)
+                new_states.append(state_block)
+                eclipse_percentages.append(eclipse_pct)
             else:
-                if i_f_times_N_Good_per_probe[probe][i][0] <= new_times[-1][1]:
-                    new_times[-1] = (
-                        new_times[-1][0],
-                        max(new_times[-1][1], i_f_times_N_Good_per_probe[probe][i][1])
-                    )
-                    eclipse_percentages[-1] = (
-                        eclipse_percentages[-1] + percentage_of_eclipse_per_probe[probe][states_index]
-                    ) / 2 # Not 100% accurate, but good enough for the purpose of this. Ideally should depend on arc lengths.  # noqa: E501
-                else:
-                    new_times.append(i_f_times_N_Good_per_probe[probe][i])
-                    new_states.append(
-                        final_states_N_Good_per_probe[probe][states_index*6:(states_index + 1)*6]
-                    )
-                    eclipse_percentages.append(percentage_of_eclipse_per_probe[probe][states_index])
+                new_times[-1] = (
+                    new_times[-1][0],
+                    max(new_times[-1][1], times_pair[1]),
+                )
+                eclipse_percentages[-1] = (
+                    eclipse_percentages[-1] + eclipse_pct
+                ) / 2 # Not 100% accurate, but good enough for the purpose of this. Ideally should depend on arc lengths.  # noqa: E501
         i_f_times_N_Good_per_probe[probe] = new_times
         final_states_N_Good_per_probe[probe] = np.array(new_states).flatten()
         percentage_of_eclipse_per_probe[probe] = eclipse_percentages
+
+    # The gravity field is global, so each arc's a priori is the previous arc's posterior.
+    estimate_cosine_block = estimate_spherical_harmonics and maximum_degree_to_estimate >= 2
+    estimate_sine_block = estimate_cosine_block and maximum_order_to_estimate >= 1
+
+    current_cosine_sigmas = get_kaula_rule_coefficients(
+        maximum_degree=maximum_degree_to_estimate,
+        maximum_order=maximum_order_to_estimate,
+        K_rms=kaula_K_rms,
+        alpha_rms=kaula_alpha_rms,
+        K_zonal=kaula_K_zonal,
+        alpha_zonal=kaula_alpha_zonal,
+        minimum_degree=2,
+        minimum_order=0,
+    ) if maximum_degree_to_estimate >= 2 else np.zeros(0)
+    current_cosine_coefficients = np.zeros_like(current_cosine_sigmas)
+    if current_cosine_coefficients.size > 0:
+        current_cosine_coefficients[0] = initial_guess_J2 # First entry is degree 2, order 0
+
+    if maximum_degree_to_estimate >= 2 and maximum_order_to_estimate >= 1:
+        current_sine_sigmas = get_kaula_rule_coefficients(
+            maximum_degree=maximum_degree_to_estimate,
+            maximum_order=maximum_order_to_estimate,
+            K_rms=kaula_K_rms,
+            alpha_rms=kaula_alpha_rms,
+            K_zonal=kaula_K_zonal,
+            alpha_zonal=kaula_alpha_zonal,
+            minimum_degree=2,
+            minimum_order=1,
+        )
+    else:
+        current_sine_sigmas = np.zeros(0)
+    current_sine_coefficients = np.zeros_like(current_sine_sigmas)
+
+    def scatter_harmonic_block(flat_coefficients: np.ndarray, minimum_order: int) -> np.ndarray:
+        """Scatter a flat tudatpy SH coefficient block into a square (N+1, N+1) array.
+
+        Degree-major / order-minor, as in `get_data_per_harmonic_parameter`.
+        """
+        block = np.zeros((maximum_degree_to_estimate + 1, maximum_degree_to_estimate + 1))
+        index = 0
+        for degree in range(2, maximum_degree_to_estimate + 1):
+            for order in range(minimum_order, min(degree, maximum_order_to_estimate) + 1):
+                block[degree, order] = flat_coefficients[index]
+                index += 1
+        return block
+
     for probe, initial_states in final_states_N_Good_per_probe.items():
         print(f"\nPerforming final refinement for probe {probe} using N-Gooding's method")
         probe_name = probe
@@ -632,15 +718,18 @@ def IOD_N_Gooding(
             )
             body_settings.add_empty_settings(central_body_name)
             central_body_settings = body_settings.get(central_body_name)
+            normalized_cosine_coefficients = scatter_harmonic_block(
+                current_cosine_coefficients, minimum_order=0
+            )
+            normalized_cosine_coefficients[0, 0] = 1.0
+            normalized_sine_coefficients = scatter_harmonic_block(
+                current_sine_coefficients, minimum_order=1
+            )
             central_body_settings.gravity_field_settings = environment_setup.gravity_field.spherical_harmonic(
                 gravitational_parameter,
-                reference_radius=surface_radius - 10,
-                normalized_cosine_coefficients=np.array([
-                    [1, 0, 0],
-                    [0, 0, 0],
-                    [initial_guess_J2, 0, 0]
-                ]),
-                normalized_sine_coefficients=np.zeros((3, 3)),
+                reference_radius=surface_radius,
+                normalized_cosine_coefficients=normalized_cosine_coefficients,
+                normalized_sine_coefficients=normalized_sine_coefficients,
                 associated_reference_frame=central_body_name
             )
             central_body_settings.ephemeris_settings = environment_setup.ephemeris.direct_spice(
@@ -679,8 +768,8 @@ def IOD_N_Gooding(
             acceleration_settings = {
                 central_body_name: [
                     propagation_setup.acceleration.spherical_harmonic_gravity(
-                        maximum_degree=2,
-                        maximum_order=0
+                        maximum_degree=maximum_degree_to_estimate,
+                        maximum_order=maximum_order_to_estimate
                     )
                 ],
                 "Sun": [propagation_setup.acceleration.point_mass_gravity()] if not consider_srp else [
@@ -697,8 +786,17 @@ def IOD_N_Gooding(
                 central_bodies=[central_body_name],
             )
 
+            arc_observation_times = np.unique(np.concatenate([
+                np.array([t.to_float() for t in obs_set.observation_times])
+                for obs_set in probe_observations.get_single_observation_sets(pixel_parser)
+            ]))
+            arc_time_diffs = np.diff(arc_observation_times)
+            time_step_refinement = (
+                float(np.min(arc_time_diffs)) if arc_time_diffs.size > 0
+                else float(f_time - i_time)
+            )
             integrator_settings = propagation_setup.integrator.runge_kutta_fixed_step(
-                np.min(np.diff(times)), propagation_setup.integrator.rkf_56
+                time_step_refinement, propagation_setup.integrator.rkf_56
             )
 
             propagator_settings = propagation_setup.propagator.translational(
@@ -706,7 +804,7 @@ def IOD_N_Gooding(
                 acceleration_models=acceleration_models,
                 bodies_to_integrate=[probe_name],
                 initial_states= initial_states[i*6:(i + 1)*6],
-                initial_time=i_time - 1,
+                initial_time=i_time - 0.1, # Light-time: observations are at reception time
                 integrator_settings=integrator_settings,
                 termination_settings=propagation_setup.propagator.time_termination(f_time),
                 propagator=propagation_setup.propagator.cowell,
@@ -716,13 +814,21 @@ def IOD_N_Gooding(
             parameter_settings = parameters_setup.initial_states(propagator_settings, bodies_estimation)
             if consider_srp:
                 parameter_settings += [parameters_setup.radiation_pressure_coefficient(probe_name)]
-            if estimate_J2:
+            if estimate_cosine_block:
                 parameter_settings += [parameters_setup.spherical_harmonics_c_coefficients(
                     central_body_name,
                     minimum_degree=2,
                     minimum_order=0,
-                    maximum_degree=2,
-                    maximum_order=0,
+                    maximum_degree=maximum_degree_to_estimate,
+                    maximum_order=maximum_order_to_estimate,
+                )]
+            if estimate_sine_block:
+                parameter_settings += [parameters_setup.spherical_harmonics_s_coefficients(
+                    central_body_name,
+                    minimum_degree=2,
+                    minimum_order=1,
+                    maximum_degree=maximum_degree_to_estimate,
+                    maximum_order=maximum_order_to_estimate,
                 )]
             parameters_to_estimate = parameters_setup.create_parameter_set(
                 parameter_settings, bodies_estimation
@@ -734,7 +840,9 @@ def IOD_N_Gooding(
                         observable_models_setup.links.LinkEndType.transmitter: 
                         observable_models_setup.links.body_origin_link_end_id(probe_name),
                         observable_models_setup.links.LinkEndType.receiver:
-                        observable_models_setup.links.body_reference_point_link_end_id(observer_name, "Camera"),
+                        observable_models_setup.links.body_reference_point_link_end_id(
+                            observer_name, observer_camera_names[observer_name]
+                        ),
                     })
                 ) for observer_name in list_of_observers
             ]
@@ -747,23 +855,31 @@ def IOD_N_Gooding(
             )
 
             convergence_checker = estimation_analysis.estimation_convergence_checker(
-                maximum_iterations=20,
-                number_of_iterations_without_improvement=3,
+                maximum_iterations=50,
+                minimum_residual_change=0.001
             )
 
-            inverse_apriori_list = [
-                1/(250**2), 1/(250**2), 1/(250**2),  # Position 
-                1/(0.2**2), 1/(0.2**2), 1/(0.2**2),  # Velocity
-            ]
-            if consider_srp:
-                inverse_apriori_list += [1/(0.5**2)]  # Radiation pressure coefficient
-            if estimate_J2:
-                inverse_apriori_list += [1 / (5e-3**2) if i == 0 else 1/(estimation_output.formal_errors[-1]**2)]  # noqa: F821
+            inverse_apriori_covariance_per_type = {
+                parameters_setup.EstimatableParameterTypes.initial_body_state_type:
+                    lambda: np.array([250.0]*3 + [0.2]*3)**-2,  # m and m/s
+                parameters_setup.EstimatableParameterTypes.radiation_pressure_coefficient_type:
+                    lambda: [0.5**-2],
+                parameters_setup.EstimatableParameterTypes
+                    .spherical_harmonics_cosine_coefficient_block_type:
+                    lambda: current_cosine_sigmas**-2.0,
+                parameters_setup.EstimatableParameterTypes
+                    .spherical_harmonics_sine_coefficient_block_type:
+                    lambda: current_sine_sigmas**-2.0,
+            }
+            inverse_apriori_covariance = get_inverse_apriori_covariance_matrix(
+                parameters_to_estimate,
+                inverse_apriori_covariance_per_type,
+            )
 
             estimation_input = estimation_analysis.EstimationInput(
                 probe_observations,
                 convergence_checker=convergence_checker,
-                inverse_apriori_covariance=np.diag(inverse_apriori_list)
+                inverse_apriori_covariance=inverse_apriori_covariance
             )
             estimation_input.define_estimation_settings(
                 reintegrate_variational_equations=True,
@@ -805,8 +921,39 @@ def IOD_N_Gooding(
 
             print(f"Final residuals std for probe {probe_name}: {np.std(estimation_output.final_residuals)}")
             print(f"Formal error for probe {probe_name}: {estimation_output.formal_errors[:6]}")
-            if estimate_J2:
-                print(f"J2 estimate for probe {probe_name}: {estimation_output.final_parameters[-1]}")
+            RELAXING_FACTOR = 1.05
+            if estimate_cosine_block:
+                cosine_start, cosine_size = parameters_to_estimate.indices_for_parameter_type((
+                    parameters_setup.EstimatableParameterTypes
+                        .spherical_harmonics_cosine_coefficient_block_type,
+                    (central_body_name, ""),
+                ))[0]
+                current_cosine_coefficients = estimation_output.final_parameters[
+                    cosine_start:cosine_start + cosine_size
+                ]
+                current_cosine_sigmas = estimation_output.formal_errors[
+                    cosine_start:cosine_start + cosine_size
+                ] * RELAXING_FACTOR
+                print(
+                    f"Cosine coefficient estimates for probe {probe_name}: "
+                    f"{current_cosine_coefficients}"
+                )
+            if estimate_sine_block:
+                sine_start, sine_size = parameters_to_estimate.indices_for_parameter_type((
+                    parameters_setup.EstimatableParameterTypes
+                        .spherical_harmonics_sine_coefficient_block_type,
+                    (central_body_name, ""),
+                ))[0]
+                current_sine_coefficients = estimation_output.final_parameters[
+                    sine_start:sine_start + sine_size
+                ]
+                current_sine_sigmas = estimation_output.formal_errors[
+                    sine_start:sine_start + sine_size
+                ] * RELAXING_FACTOR
+                print(
+                    f"Sine coefficient estimates for probe {probe_name}: "
+                    f"{current_sine_coefficients}"
+                )
             if probe_name in initial_states_per_probe:
                 initial_states_per_probe[probe_name] = np.append(initial_states_per_probe[probe_name], estimation_output.final_parameters[:6])
                 initial_times_per_probe[probe_name] += [i_time]
