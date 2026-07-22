@@ -77,10 +77,12 @@ time_separation_between_probes = 150.1111111 # seconds
 time_until_first_launch = 10 # seconds, due to interpolation errors
 minimum_number_of_observations = 50
 
+# Radiation pressure related settings
 consider_srp = True
 solar_radiation_pressure_coefficient = 1.2
 reference_area = np.pi * 0.1**2 # m^2
 probe_mass = 0.1
+discard_eclipse_percentage = 0.8 # Eclipse percentage threshold to not estimate SRP coefficient
 
 # Settings for parameters to estimate.
 maximum_degree_to_estimate = 10
@@ -701,6 +703,12 @@ if maximum_degree_to_estimate >= 2 and maximum_order_to_estimate >= 1:
         maximum_order=maximum_order_to_estimate,
     )]
 
+eclipse_percentage_per_probe = results_N_Gooding_IOD.percentage_of_eclipse_per_probe
+if consider_srp:
+    for probe in observed_probes:
+        if np.any(np.array(eclipse_percentage_per_probe[probe]) < discard_eclipse_percentage):
+            parameter_settings += [parameters_setup.radiation_pressure_coefficient(probe)]
+
 parameters_to_estimate = parameters_setup.create_parameter_set(
     parameter_settings,
     bodies,
@@ -724,6 +732,11 @@ if maximum_degree_to_estimate >= 2 and maximum_order_to_estimate >= 1:
         minimum_order=1,
         maximum_order=maximum_order_to_estimate,
     )]
+
+if consider_srp:
+    for probe in observed_probes:
+        if np.any(np.array(eclipse_percentage_per_probe[probe]) < discard_eclipse_percentage):
+            covariance_parameter_settings += [parameters_setup.radiation_pressure_coefficient(probe)]
 
 covariance_parameters_to_estimate = parameters_setup.create_parameter_set(
     covariance_parameter_settings,
@@ -909,6 +922,8 @@ inverse_apriori_covariance_per_type = {
             minimum_degree=2,
             minimum_order=1,
         ))**-2,
+    parameters_setup.EstimatableParameterTypes.radiation_pressure_coefficient_type:
+        lambda: [0.2**-2],
 }
 
 inverse_apriori_covariance = get_inverse_apriori_covariance_matrix(
@@ -981,6 +996,9 @@ inverse_apriori_covariance_per_type[parameters_setup.EstimatableParameterTypes.a
 inverse_apriori_covariance_per_type[
     parameters_setup.EstimatableParameterTypes.gravitational_parameter_type
 ] = lambda: [((gravitational_parameter_IOD[1]*1e1)**-2)]
+inverse_apriori_covariance_per_type[
+    parameters_setup.EstimatableParameterTypes.radiation_pressure_coefficient_type
+] = lambda: [0.2**-2]
 inverse_apriori_covariance_per_type[
     parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type
 ] = lambda: (1e0*get_kaula_rule_coefficients(
@@ -1157,6 +1175,26 @@ for parameter, true_error in true_errors_harmonic_parameters.items():
         f'True-to-formal error ratio for {"C" if parameter[0] == "cosine" else "S"}'
         f'_{parameter[1]}_{parameter[2]}: {np.abs(true_error/formal_errors_harmonic_parameters[parameter])} \n'
     )
+
+estimated_pressure_coefficients_per_probe = {}
+true_errors_pressure_coefficients_per_probe = {}
+formal_errors_pressure_coefficients_per_probe = {}
+true_to_formal_error_ratio_pressure_coefficients_per_probe = {}
+true_values_pressure_coefficients_per_probe = {}
+for probe in observed_probes:
+    indices = parameters_to_estimate.indices_for_parameter_type((
+        parameters_setup.EstimatableParameterTypes.radiation_pressure_coefficient_type, (probe, "")
+    ))
+    if indices:  # If this probe has a radiation pressure coefficient parameter
+        idx = indices[0][0]
+        estimated_pressure_coefficients_per_probe[probe] = parameter_vector[idx]
+        true_errors_pressure_coefficients_per_probe[probe] = true_errors[idx]
+        formal_errors_pressure_coefficients_per_probe[probe] = formal_errors_covariance_analysis[idx]
+        true_to_formal_error_ratio_pressure_coefficients_per_probe[probe] = (
+            np.abs(true_errors_pressure_coefficients_per_probe[probe]/formal_errors_pressure_coefficients_per_probe[probe])
+        )
+        true_values_pressure_coefficients_per_probe[probe] = truth_parameters[idx]
+
 
 # %% Plot residuals history
 fig, ax = plot_pixels_residuals_history(
