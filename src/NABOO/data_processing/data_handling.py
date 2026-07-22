@@ -365,17 +365,7 @@ class OpticalObservationCollectionManager:
         for arc_info in self.arcs_info:
             if arc_info.to_remove:
                 self.removed_arcs_info.append(arc_info)
-                link_ends_to_remove = arc_info.link_ends_list
-                link_ends_parser = observations_processing.observation_parser(
-                    link_ends_vector = link_ends_to_remove,
-                )
-                time_bounds_parser = observations_processing.observation_parser(
-                    time_bounds = (arc_info.arc_start_time, arc_info.arc_end_time),
-                )
-                removed_arcs_parsers.append(observations_processing.observation_parser(
-                    observation_parsers = [link_ends_parser, time_bounds_parser],
-                    combine_conditions = True # Use logical AND
-                ))
+                removed_arcs_parsers.append(get_arc_parser(arc_info))
         combined_parser = observations_processing.observation_parser(
             observation_parsers = removed_arcs_parsers,
             combine_conditions = False # Use logical OR
@@ -477,6 +467,21 @@ class OpticalObservationCollectionManager:
             probe_arcs[probe_name].append(arc_info)
         return probe_arcs
     
+def get_arc_parser(
+    arc_info: OpticalObservationArcInfo
+) -> observations_processing.ObservationCollectionParser:
+    """Return a parser matching the observation sets belonging to the given arc."""
+    link_ends_parser = observations_processing.observation_parser(
+        link_ends_vector = arc_info.link_ends_list,
+    )
+    time_bounds_parser = observations_processing.observation_parser(
+        time_bounds = (arc_info.arc_start_time, arc_info.arc_end_time),
+    )
+    return observations_processing.observation_parser(
+        observation_parsers = [link_ends_parser, time_bounds_parser],
+        combine_conditions = True # Use logical AND
+    )
+
 def get_arc_full_string(arc_info: OpticalObservationArcInfo) -> str:
     """Return a string representation of the arc information."""
     return (
