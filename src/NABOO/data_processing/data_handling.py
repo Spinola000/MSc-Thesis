@@ -375,6 +375,15 @@ class OpticalObservationCollectionManager:
         )
         self._initialize_arcs_info() # Reinitialize arcs_info after removing the observation sets
 
+    def get_single_arc_observation_collection(
+        self, arc_info: OpticalObservationArcInfo
+    ) -> ObservationCollection:
+        """Return a new ObservationCollection with only the observations from the specified arc."""
+        return observations.create_new_observation_collection(
+            self.observation_collection,
+            get_arc_parser(arc_info),
+        )
+
     def copy(self) -> "OpticalObservationCollectionManager":
         """Create a copy of the OpticalObservationCollectionManager instance."""
         new_manager = OpticalObservationCollectionManager(
