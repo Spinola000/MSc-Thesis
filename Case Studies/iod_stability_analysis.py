@@ -85,7 +85,6 @@ MAX_RANGE = 4500  # meters
 # Optional IOD_N_Gooding overlay on stability maps
 ENABLE_IOD_N_GOODING_OVERLAY = True
 IOD_N_GOODING_OBSERVATIONS_TO_USE = 500
-IOD_N_GOODING_OBSERVATIONS_REFINEMENT = 1000
 IOD_N_GOODING_INITIAL_GUESS_J2 = -0.019
 IOD_N_GOODING_ASSUME_SURFACE_DEPARTURE = True
 IOD_N_GOODING_MAX_DEGREE = 3
@@ -356,7 +355,7 @@ iod_gooding_output = None
 if ENABLE_IOD_N_GOODING_OVERLAY:
     print("Running IOD_N_Gooding for overlay diagnostics...")
     iod_gooding_output = IOD_N_Gooding(
-        optical_observations_manager.optical_collection,
+        optical_observations_manager,
         bodies,
         GRAVITATIONAL_PARAMETER,
         R_SMALL_BODY,
@@ -364,7 +363,6 @@ if ENABLE_IOD_N_GOODING_OVERLAY:
         initial_guess_J2=IOD_N_GOODING_INITIAL_GUESS_J2,
         enable_occlusion_penalty=ENABLE_OCCLUSION_PENALTY,
         occlusion_penalty_weight=OCCLUSION_PENALTY_WEIGHT,
-        number_of_observations_refinement=IOD_N_GOODING_OBSERVATIONS_REFINEMENT,
         reference_area_srp=PROBE_REFERENCE_AREA if CONSIDER_SRP else None,
         estimate_spherical_harmonics=True,
         maximum_degree_to_estimate=IOD_N_GOODING_MAX_DEGREE,
