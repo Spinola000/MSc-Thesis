@@ -350,12 +350,15 @@ class OpticalObservationCollectionManager:
             observation_splitter,
             observation_parser = pixels_parser
         )
+
+        self.observation_collection.remove_empty_observation_sets()
         
         if split_original:
             self.original_observation_collection.split_observation_sets(
                 observation_splitter,
                 observation_parser = pixels_parser
             )
+            self.original_observation_collection.remove_empty_observation_sets()
 
         self._initialize_arcs_info() # Reinitialize arcs_info after splitting the observation sets
 
