@@ -23,6 +23,7 @@ from tudatpy.interface import spice
 from tudatpy.dynamics import environment_setup
 from tudatpy.dynamics import propagation_setup
 from tudatpy.astro.two_body_dynamics import LambertTargeterIzzo, propagate_kepler_orbit
+from tudatpy.dynamics.environment_setup.vehicle_systems import pinhole_camera
 
 from tudatpy.estimation import observable_models_setup
 from tudatpy.estimation.observations import observations_processing
@@ -83,7 +84,18 @@ MAX_RANGE = 4500  # meters
 
 # Optional IOD_N_Gooding overlay on stability maps
 ENABLE_IOD_N_GOODING_OVERLAY = True
-IOD_N_GOODING_OBSERVATIONS_TO_USE = 100
+IOD_N_GOODING_OBSERVATIONS_TO_USE = 500
+IOD_N_GOODING_OBSERVATIONS_REFINEMENT = 1000
+IOD_N_GOODING_INITIAL_GUESS_J2 = -0.019
+IOD_N_GOODING_ASSUME_SURFACE_DEPARTURE = True
+IOD_N_GOODING_MAX_DEGREE = 3
+IOD_N_GOODING_MAX_ORDER = 3
+
+# Radiation pressure related settings
+CONSIDER_SRP = True
+SOLAR_RADIATION_PRESSURE_COEFFICIENT = 1.2
+PROBE_REFERENCE_AREA = np.pi * 0.1**2  # m^2
+PROBE_MASS = 0.1  # kg
 
 # Occlusion penalty: adds a smooth cost for any propagated arc segment whose line of sight
 # from observer to probe passes through (or inside) the asteroid sphere.
@@ -103,6 +115,7 @@ print("=" * 80)
 print(f"Grid density: {GRID_DENSITY} m")
 print(f"Range: {MIN_RANGE} - {MAX_RANGE} m")
 print(f"IOD_N_Gooding overlay enabled: {ENABLE_IOD_N_GOODING_OVERLAY}")
+print(f"Solar radiation pressure enabled: {CONSIDER_SRP}")
 print(f"Occlusion penalty enabled: {ENABLE_OCCLUSION_PENALTY}" +
       (f" (weight={OCCLUSION_PENALTY_WEIGHT} px)" if ENABLE_OCCLUSION_PENALTY else ""))
 print("=" * 80)
@@ -174,7 +187,6 @@ bennu_settings.gravity_field_settings = (
     ))
 
 # Add observers
-from tudatpy.dynamics.environment_setup.vehicle_systems import pinhole_camera
 
 camera_settings = pinhole_camera(
     camera_name="Camera",
@@ -214,6 +226,24 @@ for observer, state in observer_initial_states.items():
 # Add probes
 for probe in probes:
     body_settings.add_empty_settings(probe)
+    probe_settings = body_settings.get(probe)
+    probe_settings.rigid_body_settings = (
+        environment_setup.rigid_body.constant_rigid_body_properties(
+            mass=PROBE_MASS,
+        )
+    )
+    if CONSIDER_SRP:
+        probe_settings.radiation_pressure_target_settings = (
+            environment_setup.radiation_pressure.cannonball_radiation_target(
+                reference_area=PROBE_REFERENCE_AREA,
+                radiation_pressure_coefficient=(
+                    SOLAR_RADIATION_PRESSURE_COEFFICIENT
+                ),
+                per_source_occulting_bodies={
+                    "Sun": [SMALL_BODY_NAME]
+                },
+            )
+        )
 
 # Create system of bodies
 bodies = environment_setup.create_system_of_bodies(body_settings)
@@ -246,6 +276,17 @@ simulation_body_acceleration_settings = {
     "Earth": [propagation_setup.acceleration.point_mass_gravity()]
 }
 
+observer_body_acceleration_settings = {
+    SMALL_BODY_NAME: [propagation_setup.acceleration.spherical_harmonic_gravity(10, 10)],
+    "Sun": [propagation_setup.acceleration.point_mass_gravity()],
+    "Earth": [propagation_setup.acceleration.point_mass_gravity()]
+}
+
+if CONSIDER_SRP:
+    simulation_body_acceleration_settings["Sun"] += [
+        propagation_setup.acceleration.radiation_pressure()
+    ]
+
 integrator_settings_multi_arcs = propagation_setup.integrator.runge_kutta_fixed_step_size(
     initial_time_step=20.0,
     coefficient_set=propagation_setup.integrator.rkf_45,
@@ -272,6 +313,7 @@ camera_pixels_simulator = SimpleCameraPixelsSimulator(
     integrator_settings_multi_arcs=integrator_settings_multi_arcs,
     integrator_settings_single_arc=integrator_settings_single_arc,
     observer_positions_available=True,
+    observer_acceleration_settings=observer_body_acceleration_settings,
 )
 
 # Simulate observations
@@ -319,8 +361,15 @@ if ENABLE_IOD_N_GOODING_OVERLAY:
         GRAVITATIONAL_PARAMETER,
         R_SMALL_BODY,
         IOD_N_GOODING_OBSERVATIONS_TO_USE,
+        initial_guess_J2=IOD_N_GOODING_INITIAL_GUESS_J2,
         enable_occlusion_penalty=ENABLE_OCCLUSION_PENALTY,
         occlusion_penalty_weight=OCCLUSION_PENALTY_WEIGHT,
+        number_of_observations_refinement=IOD_N_GOODING_OBSERVATIONS_REFINEMENT,
+        reference_area_srp=PROBE_REFERENCE_AREA if CONSIDER_SRP else None,
+        estimate_spherical_harmonics=True,
+        maximum_degree_to_estimate=IOD_N_GOODING_MAX_DEGREE,
+        maximum_order_to_estimate=IOD_N_GOODING_MAX_ORDER,
+        assume_surface_departure=IOD_N_GOODING_ASSUME_SURFACE_DEPARTURE,
     )
 
 # %% ==============================================================================
@@ -401,19 +450,25 @@ def compute_residuals_for_range_pair(
                 pos = state[:3]
                 obs_norm = np.linalg.norm(obs)
                 pos_norm = np.linalg.norm(pos)
-                if obs_norm > 0 and pos_norm > 0:
-                    cos_sep = np.dot(obs, pos) / (obs_norm * pos_norm)
-                    if cos_sep < 0:  # probe in back hemisphere
-                        d = pos - obs
-                        d_norm = np.sqrt(np.dot(d, d))
-                        if d_norm > 0:
-                            # alpha = angle between obs and d (LOS direction)
-                            # min distance from asteroid centre to LOS = obs_norm * sin(alpha)
-                            cos_alpha = np.dot(obs, d) / (obs_norm * d_norm)
-                            min_dist = obs_norm * np.sqrt(max(0.0, 1.0 - cos_alpha ** 2))
-                            clearance = min_dist - surface_radius
-                            if clearance < 0:
-                                occlusion_penalty += (clearance / surface_radius) ** 2
+
+                cos_sep = np.dot(obs, pos) / (obs_norm * pos_norm)
+                d = pos - obs
+                d_norm = np.sqrt(np.dot(d, d))
+                cos_alpha = np.dot(obs, d) / (obs_norm * d_norm)
+                min_dist = obs_norm * np.sqrt(max(0.0, 1.0 - cos_alpha ** 2))
+                clearance = min_dist - surface_radius
+                if cos_sep < 0:  # probe in back hemisphere
+                    # alpha = angle between obs and d (LOS direction)
+                    # min distance from asteroid centre to LOS = obs_norm * sin(alpha)
+                    if clearance < 0:
+                        occlusion_penalty += (clearance / surface_radius) ** 2
+                elif pos_norm < surface_radius:
+                    sin_sep = (1 - cos_sep ** 2) ** 0.5
+                    height = pos_norm * sin_sep
+                    r_height = (surface_radius**2 - height**2) ** 0.5
+                    occlusion_penalty += (clearance / surface_radius)**2 * (
+                        r_height - cos_sep * pos_norm
+                    )/r_height  # probe inside asteroid
 
             relative_position = camera_to_body_fixed.T @ body_fixed_to_inertial[i].T @ (state[:3] - observer_positions[i])
             if relative_position[2] <= 0:
@@ -442,15 +497,15 @@ def get_iod_overlay_data_for_arc(
     """Get IOD-based rho pair and error magnitudes for a given arc."""
     if iod_output is None:
         return None
-    if probe_name not in iod_output["initial_times_per_probe"]:
+    if probe_name not in iod_output.initial_times_per_probe:
         return None
 
-    iod_initial_times = np.array(iod_output["initial_times_per_probe"][probe_name])
+    iod_initial_times = np.array(iod_output.initial_times_per_probe[probe_name])
     if iod_initial_times.size == 0:
         return None
 
     closest_idx = int(np.argmin(np.abs(iod_initial_times - arc_start_time)))
-    iod_initial_state = iod_output["initial_states_per_probe"][probe_name][closest_idx*6:(closest_idx+1)*6]
+    iod_initial_state = iod_output.initial_states_per_probe[probe_name][closest_idx*6:(closest_idx+1)*6]
 
     observer_initial_position = observer_ephemeris.cartesian_position(arc_start_time)
     observer_final_position = observer_ephemeris.cartesian_position(arc_end_time)
@@ -764,7 +819,7 @@ for arc_id, result_data in grid_search_results.items():
         marker='o',
         linestyle='None',
         markerfacecolor='none',
-        markeredgecolor='white',
+        markeredgecolor='Red',
         markeredgewidth=2.0,
         markersize=10,
         label='True ranges',
