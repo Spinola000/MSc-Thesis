@@ -84,7 +84,18 @@ MAX_RANGE = 4500  # meters
 
 # Optional IOD_N_Gooding overlay on stability maps
 ENABLE_IOD_N_GOODING_OVERLAY = True
-IOD_N_GOODING_OBSERVATIONS_TO_USE = 100
+IOD_N_GOODING_OBSERVATIONS_TO_USE = 500
+IOD_N_GOODING_OBSERVATIONS_REFINEMENT = 1000
+IOD_N_GOODING_INITIAL_GUESS_J2 = -0.019
+IOD_N_GOODING_ASSUME_SURFACE_DEPARTURE = True
+IOD_N_GOODING_MAX_DEGREE = 3
+IOD_N_GOODING_MAX_ORDER = 3
+
+# Radiation pressure related settings
+CONSIDER_SRP = True
+SOLAR_RADIATION_PRESSURE_COEFFICIENT = 1.2
+PROBE_REFERENCE_AREA = np.pi * 0.1**2  # m^2
+PROBE_MASS = 0.1  # kg
 
 # Occlusion penalty: adds a smooth cost for any propagated arc segment whose line of sight
 # from observer to probe passes through (or inside) the asteroid sphere.
@@ -104,6 +115,7 @@ print("=" * 80)
 print(f"Grid density: {GRID_DENSITY} m")
 print(f"Range: {MIN_RANGE} - {MAX_RANGE} m")
 print(f"IOD_N_Gooding overlay enabled: {ENABLE_IOD_N_GOODING_OVERLAY}")
+print(f"Solar radiation pressure enabled: {CONSIDER_SRP}")
 print(f"Occlusion penalty enabled: {ENABLE_OCCLUSION_PENALTY}" +
       (f" (weight={OCCLUSION_PENALTY_WEIGHT} px)" if ENABLE_OCCLUSION_PENALTY else ""))
 print("=" * 80)
@@ -214,6 +226,24 @@ for observer, state in observer_initial_states.items():
 # Add probes
 for probe in probes:
     body_settings.add_empty_settings(probe)
+    probe_settings = body_settings.get(probe)
+    probe_settings.rigid_body_settings = (
+        environment_setup.rigid_body.constant_rigid_body_properties(
+            mass=PROBE_MASS,
+        )
+    )
+    if CONSIDER_SRP:
+        probe_settings.radiation_pressure_target_settings = (
+            environment_setup.radiation_pressure.cannonball_radiation_target(
+                reference_area=PROBE_REFERENCE_AREA,
+                radiation_pressure_coefficient=(
+                    SOLAR_RADIATION_PRESSURE_COEFFICIENT
+                ),
+                per_source_occulting_bodies={
+                    "Sun": [SMALL_BODY_NAME]
+                },
+            )
+        )
 
 # Create system of bodies
 bodies = environment_setup.create_system_of_bodies(body_settings)
@@ -246,6 +276,17 @@ simulation_body_acceleration_settings = {
     "Earth": [propagation_setup.acceleration.point_mass_gravity()]
 }
 
+observer_body_acceleration_settings = {
+    SMALL_BODY_NAME: [propagation_setup.acceleration.spherical_harmonic_gravity(10, 10)],
+    "Sun": [propagation_setup.acceleration.point_mass_gravity()],
+    "Earth": [propagation_setup.acceleration.point_mass_gravity()]
+}
+
+if CONSIDER_SRP:
+    simulation_body_acceleration_settings["Sun"] += [
+        propagation_setup.acceleration.radiation_pressure()
+    ]
+
 integrator_settings_multi_arcs = propagation_setup.integrator.runge_kutta_fixed_step_size(
     initial_time_step=20.0,
     coefficient_set=propagation_setup.integrator.rkf_45,
@@ -272,6 +313,7 @@ camera_pixels_simulator = SimpleCameraPixelsSimulator(
     integrator_settings_multi_arcs=integrator_settings_multi_arcs,
     integrator_settings_single_arc=integrator_settings_single_arc,
     observer_positions_available=True,
+    observer_acceleration_settings=observer_body_acceleration_settings,
 )
 
 # Simulate observations
@@ -319,8 +361,15 @@ if ENABLE_IOD_N_GOODING_OVERLAY:
         GRAVITATIONAL_PARAMETER,
         R_SMALL_BODY,
         IOD_N_GOODING_OBSERVATIONS_TO_USE,
+        initial_guess_J2=IOD_N_GOODING_INITIAL_GUESS_J2,
         enable_occlusion_penalty=ENABLE_OCCLUSION_PENALTY,
         occlusion_penalty_weight=OCCLUSION_PENALTY_WEIGHT,
+        number_of_observations_refinement=IOD_N_GOODING_OBSERVATIONS_REFINEMENT,
+        reference_area_srp=PROBE_REFERENCE_AREA if CONSIDER_SRP else None,
+        estimate_spherical_harmonics=True,
+        maximum_degree_to_estimate=IOD_N_GOODING_MAX_DEGREE,
+        maximum_order_to_estimate=IOD_N_GOODING_MAX_ORDER,
+        assume_surface_departure=IOD_N_GOODING_ASSUME_SURFACE_DEPARTURE,
     )
 
 # %% ==============================================================================
@@ -442,15 +491,15 @@ def get_iod_overlay_data_for_arc(
     """Get IOD-based rho pair and error magnitudes for a given arc."""
     if iod_output is None:
         return None
-    if probe_name not in iod_output["initial_times_per_probe"]:
+    if probe_name not in iod_output.initial_times_per_probe:
         return None
 
-    iod_initial_times = np.array(iod_output["initial_times_per_probe"][probe_name])
+    iod_initial_times = np.array(iod_output.initial_times_per_probe[probe_name])
     if iod_initial_times.size == 0:
         return None
 
     closest_idx = int(np.argmin(np.abs(iod_initial_times - arc_start_time)))
-    iod_initial_state = iod_output["initial_states_per_probe"][probe_name][closest_idx*6:(closest_idx+1)*6]
+    iod_initial_state = iod_output.initial_states_per_probe[probe_name][closest_idx*6:(closest_idx+1)*6]
 
     observer_initial_position = observer_ephemeris.cartesian_position(arc_start_time)
     observer_final_position = observer_ephemeris.cartesian_position(arc_end_time)
