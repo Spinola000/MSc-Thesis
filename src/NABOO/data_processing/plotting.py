@@ -653,6 +653,63 @@ def plot_pixels_residuals_history(
     
     return fig, axs
 
+def _check_case_vector_length(
+    case: str, vector_name: str, vector: np.ndarray, parameter_count: int
+) -> None:
+    # Slices are silently clipped by numpy, so mismatched vectors must be caught here
+    if len(vector) != parameter_count:
+        raise ValueError(
+            f"Case '{case}': {vector_name} has {len(vector)} elements but the parameter set has "
+            f"{parameter_count}. They likely come from different EstimatableParameterSet objects."
+        )
+
+
+def _spherical_harmonic_block_starts(
+    estimated_parameters: EstimatableParameterSet,
+    central_body_name: str,
+    maximum_degree: int,
+    maximum_order: int,
+) -> tuple[int, int | None]:
+    cosine_start = estimated_parameters.indices_for_parameter_type((
+        parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type
+        , (central_body_name, "")))[0][0]
+    sine_start = None
+    if maximum_order >= 1 and maximum_degree >= 2:
+        sine_start = estimated_parameters.indices_for_parameter_type((
+            parameters_setup.EstimatableParameterTypes.spherical_harmonics_sine_coefficient_block_type
+            , (central_body_name, "")))[0][0]
+    return cosine_start, sine_start
+
+
+def _spherical_harmonics_magnitudes_per_degree(
+    values: np.ndarray,
+    cosine_start: int,
+    sine_start: int | None,
+    maximum_degree: int,
+    maximum_order: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Per-degree zonal magnitude and tesseral/sectoral RMS of a flat parameter vector."""
+    zonal = np.full(maximum_degree - 1, np.nan)
+    tesseral_sectoral = np.full(maximum_degree - 1, np.nan)
+    for degree in range(2, maximum_degree + 1):
+        degree_index = degree - 2
+        order_count = min(degree, maximum_order)
+        cosine_offset = sum(min(k, maximum_order) + 1 for k in range(2, degree))
+        zonal[degree_index] = np.abs(values[cosine_start + cosine_offset])
+
+        if sine_start is not None:
+            sine_offset = sum(min(k, maximum_order) for k in range(2, degree))
+            cosine_slice = slice(
+                cosine_start + cosine_offset + 1,
+                cosine_start + cosine_offset + order_count + 1,
+            )
+            sine_slice = slice(sine_start + sine_offset, sine_start + sine_offset + order_count)
+            tesseral_sectoral[degree_index] = np.sqrt(np.mean(
+                values[cosine_slice] ** 2 + values[sine_slice] ** 2
+            ) / 2)
+    return zonal, tesseral_sectoral
+
+
 def plot_spherical_harmonics_SNR(
     estimated_parameters_set_per_case: dict[str, EstimatableParameterSet],
     noise_per_case: dict[str, np.ndarray],
@@ -667,41 +724,19 @@ def plot_spherical_harmonics_SNR(
         )
     fig, ax = plt.subplots(1, 2, figsize=(10, 6), dpi=300, constrained_layout=True)
     for case, estimated_parameters in estimated_parameters_set_per_case.items():
-        
-        cosine_indices  =estimated_parameters.indices_for_parameter_type((
-                parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type
-                , (central_body_name, "")))[0]
-        if maximum_order >= 1 and maximum_degree >= 2:
-            sine_indices = estimated_parameters.indices_for_parameter_type((
-                parameters_setup.EstimatableParameterTypes.spherical_harmonics_sine_coefficient_block_type
-                , (central_body_name, "")))[0]
-        signal_zonal = np.empty(maximum_degree - 1)
-        noise_zonal = np.empty(maximum_degree - 1)
-        signal_tess_sect = np.empty(maximum_degree - 1)
-        noise_tess_sect = np.empty(maximum_degree - 1)
-        for degree in range(2, maximum_degree + 1):
-            degree_index = degree - 2
-            order_count = min(degree, maximum_order)
-            cosine_offset = sum(min(k, maximum_order) + 1 for k in range(2, degree))
-            signal_zonal[degree_index] = np.abs(thruth_parameters[cosine_indices[0] + cosine_offset])
-            noise_zonal[degree_index] = np.abs(noise_per_case[case][cosine_indices[0] + cosine_offset])
+        parameter_count = len(estimated_parameters.parameter_vector)
+        _check_case_vector_length(case, "noise vector", noise_per_case[case], parameter_count)
+        _check_case_vector_length(case, "thruth_parameters", thruth_parameters, parameter_count)
 
-            if degree >= 2 and maximum_order >= 1:
-                sine_offset = sum(min(k, maximum_order) for k in range(2, degree))
-                cosine_slice = slice(
-                    cosine_indices[0] + cosine_offset + 1,
-                    cosine_indices[0] + cosine_offset + order_count + 1,
-                )
-                sine_slice = slice(
-                    sine_indices[0] + sine_offset,
-                    sine_indices[0] + sine_offset + order_count,
-                )
-                signal_tess_sect[degree - 2] = np.sqrt(np.mean(
-                    thruth_parameters[cosine_slice] ** 2 + thruth_parameters[sine_slice] ** 2
-                ))
-                noise_tess_sect[degree - 2] = np.sqrt(np.mean(
-                    noise_per_case[case][cosine_slice] ** 2 + noise_per_case[case][sine_slice] ** 2
-                ))
+        cosine_start, sine_start = _spherical_harmonic_block_starts(
+            estimated_parameters, central_body_name, maximum_degree, maximum_order
+        )
+        signal_zonal, signal_tess_sect = _spherical_harmonics_magnitudes_per_degree(
+            thruth_parameters, cosine_start, sine_start, maximum_degree, maximum_order
+        )
+        noise_zonal, noise_tess_sect = _spherical_harmonics_magnitudes_per_degree(
+            noise_per_case[case], cosine_start, sine_start, maximum_degree, maximum_order
+        )
         ax[0].plot(range(2, maximum_degree + 1), signal_zonal / noise_zonal, label=case, marker="o")
         ax[1].plot(range(2, maximum_degree + 1), signal_tess_sect / noise_tess_sect, label=case, marker="o")
 
@@ -718,6 +753,66 @@ def plot_spherical_harmonics_SNR(
     ax[1].set_yscale("log")
     ax[1].grid(True)
     ax[1].legend()
-    
+
     return fig, ax
-    
+
+
+def plot_spherical_harmonics_true_to_formal_error_ratio(
+    estimated_parameters_set_per_case: dict[str, EstimatableParameterSet],
+    true_errors_per_case: dict[str, np.ndarray],
+    formal_errors_per_case: dict[str, np.ndarray],
+    central_body_name: str,
+    maximum_degree: int,
+    maximum_order: int,
+) -> tuple[plt.Figure, np.ndarray]:
+    """True-to-formal error ratio per degree, zonal and tesseral/sectoral.
+
+    A ratio near 1 means the covariance is consistent with the actual estimation error;
+    ratios well above 1 mean the formal errors are optimistic.
+    """
+    if not (
+        set(estimated_parameters_set_per_case.keys())
+        == set(true_errors_per_case.keys())
+        == set(formal_errors_per_case.keys())
+    ):
+        raise ValueError(
+            "The keys of estimated_parameters_set_per_case, true_errors_per_case and "
+            "formal_errors_per_case must be the same."
+        )
+    fig, ax = plt.subplots(1, 2, figsize=(10, 6), dpi=300, constrained_layout=True)
+    for case, estimated_parameters in estimated_parameters_set_per_case.items():
+        parameter_count = len(estimated_parameters.parameter_vector)
+        _check_case_vector_length(
+            case, "true error vector", true_errors_per_case[case], parameter_count
+        )
+        _check_case_vector_length(
+            case, "formal error vector", formal_errors_per_case[case], parameter_count
+        )
+
+        cosine_start, sine_start = _spherical_harmonic_block_starts(
+            estimated_parameters, central_body_name, maximum_degree, maximum_order
+        )
+        true_zonal, true_tess_sect = _spherical_harmonics_magnitudes_per_degree(
+            true_errors_per_case[case], cosine_start, sine_start, maximum_degree, maximum_order
+        )
+        formal_zonal, formal_tess_sect = _spherical_harmonics_magnitudes_per_degree(
+            formal_errors_per_case[case], cosine_start, sine_start, maximum_degree, maximum_order
+        )
+        ax[0].plot(range(2, maximum_degree + 1), true_zonal / formal_zonal, label=case, marker="o")
+        ax[1].plot(
+            range(2, maximum_degree + 1), true_tess_sect / formal_tess_sect, label=case, marker="o"
+        )
+
+    for axis, title in (
+        (ax[0], "True-to-formal error ratio of zonal coefficients"),
+        (ax[1], "True-to-formal error ratio of tesseral and sectoral coefficients"),
+    ):
+        axis.axhline(1.0, color="black", linestyle="--", linewidth=1, label="Consistent covariance")
+        axis.set_title(title)
+        axis.set_xlabel("Degree")
+        axis.set_ylabel("True error / formal error")
+        axis.set_yscale("log")
+        axis.grid(True)
+        axis.legend()
+
+    return fig, ax
