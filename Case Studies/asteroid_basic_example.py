@@ -419,87 +419,44 @@ optical_observations_manager.split_arcs(
 )
 
 probes_to_remove = [
-    "Probe-001",
-    # "Probe-004",
-    # "Probe-005",
-    "Probe-006",
-    # "Probe-008",
-    "Probe-009",
-    # "Probe-011",
-    # "Probe-015",
-    "Probe-016",
-    "Probe-018",
-    # "Probe-019",
-    "Probe-031",
-    # "Probe-033",
-    # "Probe-034",
-    "Probe-035",
-    # "Probe-036",
-    "Probe-037",
-    "Probe-038",
-    # "Probe-039",
-    "Probe-038",
-    "Probe-043",
-    "Probe-051",
-    "Probe-054",
-    "Probe-056",
-    "Probe-060",
-    "Probe-064",
-    "Probe-065",
-    "Probe-066",
-    "Probe-071",
-    "Probe-084",
-    "Probe-085",
-    "Probe-087",
-    # "Probe-088",
-    # "Probe-089",
-    "Probe-090",
-    "Probe-091",
-    "Probe-094",
-    # "Probe-095",
-    "Probe-097",
-    "Probe-098",
-    "Probe-099",
-    "Probe-100",
 ]
 arcs_to_remove_higher_res = [
-    'Arc 6: (Probe-006 -> Observer-1 (Camera))'
 ]
 arcs_to_remove_corr = [
+    'Arc 15: (Probe-015 -> Observer-1 (Camera))',
+    'Arc 16: (Probe-016 -> Observer-1 (Camera))',
+    'Arc 18: (Probe-018 -> Observer-1 (Camera))',
     'Arc 21: (Probe-021 -> Observer-1 (Camera))',
     'Arc 31: (Probe-032 -> Observer-1 (Camera))',
     'Arc 33: (Probe-034 -> Observer-1 (Camera))',
-    'Arc 35: (Probe-036 -> Observer-1 (Camera))',
+    #'Arc 35: (Probe-016 -> Observer-1 (Camera))',
+    'Arc 36: (Probe-036 -> Observer-1 (Camera))',
     'Arc 42: (Probe-042 -> Observer-1 (Camera))',
     'Arc 52: (Probe-052 -> Observer-1 (Camera))',
+    'Arc 53: (Probe-054 -> Observer-1 (Camera))'
     'Arc 54: (Probe-055 -> Observer-1 (Camera))',
+    'Arc 56: (Probe-057 -> Observer-1 (Camera))',
     'Arc 57: (Probe-058 -> Observer-1 (Camera))',
     'Arc 63: (Probe-064 -> Observer-1 (Camera))',
     'Arc 69: (Probe-070 -> Observer-1 (Camera))',
     'Arc 70: (Probe-071 -> Observer-1 (Camera))',
+    'Arc 78: (Probe-081 -> Observer-1 (Camera))',
     'Arc 80: (Probe-083 -> Observer-1 (Camera))',
     'Arc 81: (Probe-084 -> Observer-1 (Camera))',
-    'Arc 85: (Probe-087 -> Observer-1 (Camera))',
+    #'Arc 82: (Probe-085 -> Observer-1 (Camera))',
+    'Arc 84: (Probe-087 -> Observer-1 (Camera))',
+    'Arc 88: (Probe-091 -> Observer-1 (Camera))',
+    'Arc 89: (Probe-092 -> Observer-1 (Camera))',
     'Arc 91: (Probe-093 -> Observer-1 (Camera))',
-    'Arc 96: (Probe-096 -> Observer-1 (Camera))',
-    'Arc 97: (Probe-097 -> Observer-1 (Camera))',
-    'Arc 98: (Probe-098 -> Observer-1 (Camera))',
+    'Arc 95: (Probe-096 -> Observer-1 (Camera))',
+    'Arc 96: (Probe-097 -> Observer-1 (Camera))',
+    'Arc 97: (Probe-098 -> Observer-1 (Camera))',
+    'Arc 100: (Probe-001 -> Observer-1 (Camera))',
+    'Arc 102: (Probe-065 -> Observer-1 (Camera))',
+    #'Arc 103: (Probe-100 -> Observer-1 (Camera))',
 ]
 
 arcs_to_remove_IOD_stab = [
-    'Arc 18: (Probe-018 -> Observer-1 (Camera))',
-    #'Arc 30: (Probe-031 -> Observer-1 (Camera))',
-    'Arc 37: (Probe-016 -> Observer-1 (Camera))',
-    'Arc 53: (Probe-054 -> Observer-1 (Camera))',
-    'Arc 65: (Probe-066 -> Observer-1 (Camera))',
-    'Arc 83: (Probe-038 -> Observer-1 (Camera))',
-    'Arc 89: (Probe-091 -> Observer-1 (Camera))',
-    'Arc 93: (Probe-001 -> Observer-1 (Camera))',
-    'Arc 94: (Probe-054 -> Observer-1 (Camera))',
-    'Arc 100: (Probe-100 -> Observer-1 (Camera))',
-    'Arc 101: (Probe-090 -> Observer-1 (Camera))',
-    'Arc 102: (Probe-065 -> Observer-1 (Camera))',
-    'Arc 103: (Probe-100 -> Observer-1 (Camera))',
 ]
 
 arcs_to_remove = (
@@ -1003,7 +960,7 @@ inverse_apriori_covariance_per_type = {
     parameters_setup.EstimatableParameterTypes.gravitational_parameter_type: lambda: [((gravitational_parameter_IOD[1]*1e1)**-2)],
     parameters_setup.EstimatableParameterTypes.initial_body_state_type: lambda: ((gravitational_parameter_IOD[3][:6]*1e-3)**-2),
     parameters_setup.EstimatableParameterTypes.arc_wise_initial_body_state_type:
-        lambda: [50**-2]*3 + [0.05**-2]*3,
+        lambda: [500**-2]*3 + [0.2**-2]*3,
     parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type:
         lambda: (1e-0*get_kaula_rule_coefficients(
             maximum_degree=maximum_degree_to_estimate,
@@ -1100,10 +1057,10 @@ for probe, res in res_per_probe_ini.items():
     res_per_probe_ini_avg[probe] = np.average(res, axis = 0)[est_out.best_iteration]/np.sqrt(2)
 # %% Get apriori covariance matrix for the estimation.
 inverse_apriori_covariance_per_type[parameters_setup.EstimatableParameterTypes.initial_body_state_type] = lambda: ((gravitational_parameter_IOD[3][:6]*1e1)**-2)
-inverse_apriori_covariance_per_type[parameters_setup.EstimatableParameterTypes.arc_wise_initial_body_state_type] = lambda: [0]*3 + [0]*3
+inverse_apriori_covariance_per_type[parameters_setup.EstimatableParameterTypes.arc_wise_initial_body_state_type] = lambda: [500**-2]*3 + [1**-2]*3
 inverse_apriori_covariance_per_type[
     parameters_setup.EstimatableParameterTypes.gravitational_parameter_type
-] = lambda: [((gravitational_parameter_IOD[1]*1e1)**-2)]
+] = lambda: [((gravitational_parameter_IOD[1]*1e3)**-2)]
 inverse_apriori_covariance_per_type[
     parameters_setup.EstimatableParameterTypes.radiation_pressure_coefficient_type
 ] = lambda: [0.2**-2]
@@ -1187,7 +1144,6 @@ parameters_to_estimate.parameter_vector = parameter_vector
 
 formal_errors = estimation_output.formal_errors
 print(f'Formal Errors:\n\n{formal_errors}\n')
-
 true_errors = truth_parameters - parameter_vector
 print(f'True Errors:\n\n{true_errors}\n')
 
