@@ -532,6 +532,30 @@ if remove_trough_arcs:
 
 optical_observations_manager.remove_tagged_arcs()
 
+true_arc_initial_states = {}
+for identifier, arc in optical_observations_manager.arc_dict.items():
+    true_arc_initial_states[identifier] = bodies.get(arc.observed_body).ephemeris.cartesian_state(
+        arc.arc_start_time
+    )
+for identifier, arc in optical_observations_manager.removed_arc_dict.items():
+    true_arc_initial_states[identifier] = bodies.get(arc.observed_body).ephemeris.cartesian_state(
+        arc.arc_start_time
+    )
+
+if n_observers == 1:
+    *_, observability_figures, observability_metrics_per_arc = (
+        plot_arc_removal_analysis_single_observer(
+            optical_observations_manager,
+            true_arc_initial_states,
+            bodies,
+            small_body_name,
+            pixel_noise=noise_level_pixels,
+            srp_area_over_mass=reference_area / probe_mass if consider_srp else None,
+            radiation_pressure_coefficient=solar_radiation_pressure_coefficient,
+        )
+    )
+
+
 # Update the pixel and cartesian observations after removing arcs.
 pixel_observations = optical_observations_manager.optical_collection
 cartesian_observations = optical_observations_manager.non_optical_collection
@@ -1070,6 +1094,10 @@ res_per_probe_ini = get_pixel_residuals_per_probe(
     est_out,
     initial_simulated_observations,
 )
+
+res_per_probe_ini_avg = {}
+for probe, res in res_per_probe_ini.items():
+    res_per_probe_ini_avg[probe] = np.average(res, axis = 0)[est_out.best_iteration]/np.sqrt(2)
 # %% Get apriori covariance matrix for the estimation.
 inverse_apriori_covariance_per_type[parameters_setup.EstimatableParameterTypes.initial_body_state_type] = lambda: ((gravitational_parameter_IOD[3][:6]*1e1)**-2)
 inverse_apriori_covariance_per_type[parameters_setup.EstimatableParameterTypes.arc_wise_initial_body_state_type] = lambda: [0]*3 + [0]*3
@@ -1192,6 +1220,20 @@ for probe, error in true_errors_per_probe.items():
             np.linalg.norm(true_errors_per_probe[probe][i*6+3:i*6+6]/cov_formal_errors_per_probe[probe][i*6+3:i*6+6])
         )]
 
+true_errors_per_arc_mags = {}
+true_to_formal_error_ratio_per_arc = {}
+for (probe, arcs) in optical_observations_manager.probe_arcs_dict.items():
+    for i, arc in enumerate(arcs):
+        arc_identifier = get_arc_short_string(
+            arc,
+            optical_observations_manager.arcs_info.index(arc) + 1
+        )
+        true_errors_per_arc_mags[arc_identifier] = true_errors_per_probe_mags[probe][i]
+        true_to_formal_error_ratio_per_arc[arc_identifier] = (
+            true_to_formal_error_ratio_per_probe[probe][i]
+        )
+
+
 true_to_formal_ratio = true_errors/formal_errors
 print(f'True-To-Formal-Error Ratio:\n\n{true_to_formal_ratio}\n')
 
@@ -1311,6 +1353,25 @@ fig, ax = plot_spherical_harmonics_SNR(
 )
 fig.suptitle(f"Formal Errors SNR for {optical_observations_manager.number_of_arcs} arcs")
 
+# %% Plot true-to-formal error ratio of the gravity coefficients
+fig, ax = plot_spherical_harmonics_true_to_formal_error_ratio(
+    estimated_parameters_set_per_case={
+        f"{optical_observations_manager.number_of_arcs} arcs": parameters_to_estimate
+    },
+    true_errors_per_case={
+        f"{optical_observations_manager.number_of_arcs} arcs": true_errors
+    },
+    formal_errors_per_case={
+        f"{optical_observations_manager.number_of_arcs} arcs": formal_errors_adapted_cov
+    },
+    central_body_name=small_body_name,
+    maximum_degree=maximum_degree_to_estimate,
+    maximum_order=maximum_order_to_estimate
+)
+fig.suptitle(
+    f"True-to-formal error ratio for {optical_observations_manager.number_of_arcs} arcs"
+)
+
 print("Probes with residuals greater than 1 at the end of the estimation:")
 for probe, res in max_res_per_probe_per_iter.items():
     if res[estimation_output.best_iteration] > 1:
@@ -1345,6 +1406,45 @@ fig, ax = plot_pixel_coordinates_accepted_rejected_arcs(
     optical_observations_manager.arcs_info,
     optical_observations_manager.removed_arcs_info,
     sup_title = "Used arcs vs removed arcs"
+)
+
+fig.show()
+
+# %% Plot removed-arc categories from the full original arc list.
+all_arcs = optical_observations_manager.original_manager.arcs_info
+arcs_to_remove_corr_set = set(arcs_to_remove_corr)
+arcs_to_remove_iod_stab_set = set(arcs_to_remove_IOD_stab)
+arcs_to_remove_higher_res_set = set(arcs_to_remove_higher_res)
+arcs_removed_any_reason_set = (
+    arcs_to_remove_corr_set
+    | arcs_to_remove_iod_stab_set
+    | arcs_to_remove_higher_res_set
+)
+
+removed_due_to_high_corr = []
+removed_due_to_iod_stability = []
+removed_due_to_high_residuals = []
+not_removed = []
+
+for i, arc in enumerate(all_arcs):
+    arc_identifier = get_arc_short_string(arc, i + 1)
+    if arc_identifier in arcs_to_remove_corr_set:
+        removed_due_to_high_corr.append(arc)
+    if arc_identifier in arcs_to_remove_iod_stab_set:
+        removed_due_to_iod_stability.append(arc)
+    if arc_identifier in arcs_to_remove_higher_res_set:
+        removed_due_to_high_residuals.append(arc)
+    if arc_identifier not in arcs_removed_any_reason_set:
+        not_removed.append(arc)
+
+fig, ax = plot_pixel_coordinates_grouped_arcs(
+    {
+        "Not removed": (not_removed, "tab:green"),
+        "Removed - High correlations": (removed_due_to_high_corr, "tab:red"),
+        "Removed - IOD stability": (removed_due_to_iod_stability, "tab:orange"),
+        "Removed - High residuals": (removed_due_to_high_residuals, "tab:purple"),
+    },
+    sup_title="Removed arcs by reason",
 )
 
 fig.show()
