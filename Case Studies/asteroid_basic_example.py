@@ -595,38 +595,57 @@ for probe, arc_times in probe_initial_final_times.items():
         for i_f_times in arc_times
     ])
 
-probe_initial_states_IOD = IOD_N_Gooding(
+results_N_Gooding_IOD = IOD_N_Gooding(
     pixel_observations,
     bodies,
     gravitational_parameter,
     R_small_body,
-    100,
+    500,
+    number_of_observations_refinement = 1000,
     enable_occlusion_penalty=True,
+    reference_area_srp=reference_area,
+    initial_guess_J2=-0.019,
+    estimate_spherical_harmonics=True,
+    maximum_degree_to_estimate=3,
+    maximum_order_to_estimate=3,
+    assume_surface_departure=True,
 )
 
 probe_initial_states = {}
 for probe, i_f_times in probe_initial_final_times.items():
     probe_initial_states[probe] = np.empty(len(i_f_times)*6)
     for i, (initial_time, _) in enumerate(i_f_times):
-        IOD_initial_times = np.array(probe_initial_states_IOD["initial_times_per_probe"][probe])
+        IOD_initial_times = np.array(results_N_Gooding_IOD.initial_times_per_probe[probe])
         closest_time_index = np.argmin(np.abs(IOD_initial_times - initial_time))
-        probe_initial_states[probe][i*6:(i+1)*6] = probe_initial_states_IOD["initial_states_per_probe"][probe][
+        probe_initial_states[probe][i*6:(i+1)*6] = results_N_Gooding_IOD.initial_states_per_probe[probe][
             closest_time_index*6:(closest_time_index+1)*6
         ]
 
 IOD_errors_per_probe = {}
+IOD_N_Gooding_pure_errors_per_probe = {}
 for probe, state in true_probe_initial_states.items():
     IOD_errors_per_probe[probe] = probe_initial_states[probe] - true_probe_initial_states[probe]
+    IOD_N_Gooding_pure_errors_per_probe[probe] = (
+        results_N_Gooding_IOD.final_states_N_Good_per_probe[probe] - true_probe_initial_states[probe]
+    )
 
 IOD_errors_per_probe_mags = {}
+IOD_N_Gooding_pure_errors_per_probe_mags = {}
 for probe, error in IOD_errors_per_probe.items():
     number_of_arcs = len(probe_initial_final_times[probe])
     IOD_errors_per_probe_mags[probe] = []
+    IOD_N_Gooding_pure_errors_per_probe_mags[probe] = []
     for i in range(number_of_arcs):
         IOD_errors_per_probe_mags[probe].append(
             (
                 np.linalg.norm(error[i*6:i*6+3]),
                 np.linalg.norm(error[i*6+3:i*6+6])
+            )
+        )
+        IOD_N_Gooding_pure_errors_per_probe_mags[probe].append(
+            (
+                np.linalg.norm(IOD_N_Gooding_pure_errors_per_probe[probe][i*6:i*6+3]),
+                np.linalg.norm(IOD_N_Gooding_pure_errors_per_probe[probe][i*6+3:i*6+6])
             )
         )
 
