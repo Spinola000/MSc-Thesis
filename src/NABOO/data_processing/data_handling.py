@@ -454,9 +454,28 @@ class OpticalObservationCollectionManager:
         }
     
     @property
+    def removed_arc_dict(self) -> dict[str, OpticalObservationArcInfo]:
+        """Return a dictionary mapping removed arc identifiers to their corresponding OpticalObservationArcInfo."""
+        return {
+            get_arc_short_string(arc_info, i + 1): arc_info for i, arc_info in 
+            enumerate(self.removed_arcs_info)
+        }
+    
+    @property
     def all_arc_info(self) -> list[str]:
         """Return all arcs (including removed arcs) in a list of arc information"""
         return self.arcs_info + self.removed_arcs_info
+    
+    @property
+    def probe_arcs_dict(self) -> dict[str, list[OpticalObservationArcInfo]]:
+        """Return a dictionary mapping probes to their corresponding arcs."""
+        probe_arcs = {}
+        for arc_info in self.arcs_info:
+            probe_name = arc_info.observed_body
+            if probe_name not in probe_arcs:
+                probe_arcs[probe_name] = []
+            probe_arcs[probe_name].append(arc_info)
+        return probe_arcs
     
 def get_arc_full_string(arc_info: OpticalObservationArcInfo) -> str:
     """Return a string representation of the arc information."""
