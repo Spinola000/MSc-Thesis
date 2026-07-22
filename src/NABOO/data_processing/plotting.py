@@ -10,8 +10,18 @@ from tudatpy.estimation import observable_models_setup
 from tudatpy.estimation.estimation_analysis import CovarianceAnalysisOutput
 from tudatpy.dynamics.parameters import EstimatableParameterSet
 from tudatpy.dynamics import parameters_setup
+from tudatpy.dynamics.environment import SystemOfBodies
 
-from NABOO.data_processing.data_handling import get_state_history_per_body, OpticalObservationArcInfo
+from tudatpy.astro.element_conversion import (
+    cartesian_to_keplerian,
+    cartesian_to_spherical,
+)
+
+from NABOO.data_processing.data_handling import (
+    get_state_history_per_body,
+    OpticalObservationCollectionManager,
+    OpticalObservationArcInfo,
+)
 
 import numpy as np
 from matplotlib import pyplot as plt
@@ -816,3 +826,700 @@ def plot_spherical_harmonics_true_to_formal_error_ratio(
         axis.legend()
 
     return fig, ax
+
+SOLAR_IRRADIANCE_1AU = 1361.0  # W/m^2
+SPEED_OF_LIGHT = 299792458.0  # m/s
+ASTRONOMICAL_UNIT = 1.495978707e11  # m
+
+
+def _perpendicular_component(vectors: np.ndarray, line_of_sight: np.ndarray) -> np.ndarray:
+    """Component of each row of `vectors` perpendicular to the matching line-of-sight row."""
+    along = np.sum(vectors * line_of_sight, axis=1)[:, None] * line_of_sight
+    return vectors - along
+
+
+def _linear_fit_residual_and_sagitta(
+    times: np.ndarray,
+    values: np.ndarray,
+) -> tuple[float, float]:
+    """Return (linear-fit RMS residual, quadratic sagitta) of a 1D pixel time series."""
+    if times.size < 3 or times[-1] <= times[0]:
+        return 0.0, 0.0
+    normalized_times = (times - times[0]) / (times[-1] - times[0])
+    linear_fit = np.polyfit(normalized_times, values, 1)
+    linear_residual = values - np.polyval(linear_fit, normalized_times)
+    # Sagitta of A*tau**2 over tau in [0, 1] is A/4; the real-time T**2/8 already absorbs
+    # the 1/2 of the acceleration, this fit does not.
+    quadratic_fit = np.polyfit(normalized_times, values, 2)
+    return float(np.sqrt(np.mean(linear_residual**2))), float(abs(quadratic_fit[0]) / 4.0)
+
+
+def _arc_observability_metrics(
+    arc: OpticalObservationArcInfo,
+    bodies: SystemOfBodies,
+    mu: float,
+    focal_length: float,
+    pixel_noise: float,
+    srp_area_over_mass: float | None,
+    radiation_pressure_coefficient: float,
+    number_of_samples: int = 41,
+) -> dict[str, float] | None:
+    """Observability metrics of a single arc, from the true ephemerides and the pixel track.
+
+    With angles-only observations from a single observer, (r0, v0) -> (k*r0, k*v0) about the
+    observer leaves the pixel track unchanged whenever the relative acceleration vanishes.
+    The arc scale is only observable through the plane-of-sky deflection produced by gravity
+    and by observer parallax, which is what these metrics quantify.
+
+    The visible part of the gravity is mu*rho/r**3, with rho the plane-of-sky separation from
+    the central body (what the pixel distance to the image centre measures) and
+    r = sqrt(rho**2 + z**2) the true distance, z being the unobserved along-line-of-sight
+    offset. Both rho and z are reported, since neither predicts the signal on its own.
+    """
+    duration = float(arc.arc_end_time - arc.arc_start_time)
+    if duration <= 0.0 or not arc.observation_sets:
+        return None
+
+    observer_name = arc.observer_list[0][0]
+    times = np.linspace(arc.arc_start_time, arc.arc_end_time, number_of_samples)
+    probe_states = np.array([
+        bodies.get_body(arc.observed_body).ephemeris.cartesian_state(t) for t in times
+    ])
+    observer_positions = np.array([
+        bodies.get_body(observer_name).ephemeris.cartesian_state(t)[:3] for t in times
+    ])
+
+    probe_positions = probe_states[:, :3]
+    relative_positions = probe_positions - observer_positions
+    ranges = np.linalg.norm(relative_positions, axis=1)
+    line_of_sight = relative_positions / ranges[:, None]
+    mean_range = float(np.mean(ranges))
+
+    # Split the probe position about the central body into the plane-of-sky separation the
+    # camera measures and the along-line-of-sight offset it cannot.
+    probe_radii = np.linalg.norm(probe_positions, axis=1)
+    along_los_offset = np.sum(probe_positions * line_of_sight, axis=1)
+    plane_of_sky_separation = np.linalg.norm(
+        _perpendicular_component(probe_positions, line_of_sight), axis=1
+    )
+
+    observer_radii = np.linalg.norm(observer_positions, axis=1)
+    probe_gravity = -mu * probe_positions / probe_radii[:, None]**3
+    observer_gravity = -mu * observer_positions / observer_radii[:, None]**3
+    relative_gravity = probe_gravity - observer_gravity
+    perpendicular_gravity = _perpendicular_component(relative_gravity, line_of_sight)
+    perpendicular_gravity_norm = np.linalg.norm(perpendicular_gravity, axis=1)
+
+    number_of_observations = arc.number_of_observations or 0
+    effective_noise = pixel_noise / np.sqrt(max(number_of_observations, 1))
+
+    # Sagitta of a quadratic deflection over the arc, converted to pixels.
+    gravity_sagitta_px = float(
+        focal_length * np.mean(perpendicular_gravity_norm) * duration**2 / (8.0 * mean_range)
+    )
+
+    # Observer displacement perpendicular to the line of sight: the parallax lever arm.
+    observer_displacement = observer_positions - observer_positions[0]
+    parallax_px = float(
+        focal_length
+        * np.linalg.norm(
+            _perpendicular_component(observer_displacement, line_of_sight), axis=1
+        ).max()
+        / mean_range
+    )
+
+    metrics = {
+        "duration": duration,
+        "number_of_observations": float(number_of_observations),
+        "mean_range": mean_range,
+        "mean_radius": float(np.mean(probe_radii)),
+        "plane_of_sky_separation": float(np.mean(plane_of_sky_separation)),
+        "along_los_offset": float(np.mean(np.abs(along_los_offset))),
+        "mean_speed": float(np.mean(np.linalg.norm(probe_states[:, 3:6], axis=1))),
+        "gravity_sagitta_px": gravity_sagitta_px,
+        "gravity_curvature_snr": gravity_sagitta_px / effective_noise,
+        "perpendicular_gravity_fraction": float(np.mean(
+            perpendicular_gravity_norm / np.linalg.norm(relative_gravity, axis=1)
+        )),
+        "parallax_px": parallax_px,
+    }
+
+    if srp_area_over_mass is not None:
+        sun_positions = np.array([
+            bodies.get_body("Sun").ephemeris.cartesian_state(t)[:3] for t in times
+        ])
+        probe_to_sun = probe_positions - sun_positions
+        sun_distances = np.linalg.norm(probe_to_sun, axis=1)
+        srp_magnitude = (
+            radiation_pressure_coefficient
+            * srp_area_over_mass
+            * SOLAR_IRRADIANCE_1AU
+            / SPEED_OF_LIGHT
+            * (ASTRONOMICAL_UNIT / sun_distances)**2
+        )
+        srp_acceleration = srp_magnitude[:, None] * probe_to_sun / sun_distances[:, None]
+        perpendicular_srp = _perpendicular_component(srp_acceleration, line_of_sight)
+        perpendicular_srp_norm = np.linalg.norm(perpendicular_srp, axis=1)
+
+        metrics["srp_to_gravity_ratio"] = float(
+            np.mean(srp_magnitude / np.linalg.norm(probe_gravity, axis=1))
+        )
+        metrics["srp_sagitta_px"] = float(
+            focal_length * np.mean(perpendicular_srp_norm) * duration**2 / (8.0 * mean_range)
+        )
+        # Alignment of the two plane-of-sky accelerations: near 1 makes the radiation
+        # pressure coefficient collinear with the arc scale.
+        valid = (perpendicular_srp_norm > 0.0) & (perpendicular_gravity_norm > 0.0)
+        if np.any(valid):
+            metrics["srp_gravity_alignment"] = float(np.mean(np.abs(np.sum(
+                perpendicular_srp[valid] * perpendicular_gravity[valid], axis=1
+            ) / (perpendicular_srp_norm[valid] * perpendicular_gravity_norm[valid]))))
+        else:
+            metrics["srp_gravity_alignment"] = np.nan
+
+    observation_times = np.concatenate([
+        np.array([t.to_float() for t in observation_set.observation_times])
+        for observation_set in arc.observation_sets
+    ])
+    observed_pixels = np.concatenate([
+        np.array(observation_set.list_of_observations).reshape(-1, 2)
+        for observation_set in arc.observation_sets
+    ])
+    order = np.argsort(observation_times)
+    observation_times = observation_times[order]
+    observed_pixels = observed_pixels[order]
+
+    linear_residual_u, sagitta_u = _linear_fit_residual_and_sagitta(
+        observation_times, observed_pixels[:, 0]
+    )
+    linear_residual_v, sagitta_v = _linear_fit_residual_and_sagitta(
+        observation_times, observed_pixels[:, 1]
+    )
+    measured_sagitta = float(np.hypot(sagitta_u, sagitta_v))
+
+    metrics["track_length_px"] = float(
+        np.sum(np.linalg.norm(np.diff(observed_pixels, axis=0), axis=1))
+    )
+    metrics["linear_fit_residual_px"] = float(np.hypot(linear_residual_u, linear_residual_v))
+    metrics["measured_sagitta_px"] = measured_sagitta
+    metrics["measured_curvature_snr"] = measured_sagitta / effective_noise
+    return metrics
+
+
+def plot_arc_removal_analysis_single_observer(
+    optical_observations_manager: OpticalObservationCollectionManager,
+    arcs_initial_states: dict[str, np.ndarray],
+    bodies: SystemOfBodies,
+    central_body_name: str,
+    pixel_noise: float = 0.1,
+    srp_area_over_mass: float | None = None,
+    radiation_pressure_coefficient: float = 1.0,
+    correlation_per_arc: dict[str, float] | None = None,
+):
+    observation_velocity_per_arc = {}
+    mu = bodies.get_body(central_body_name).gravitational_parameter
+
+    def fill_observation_velocity_per_arc(
+        identifier: str,
+        arc: OpticalObservationArcInfo,
+        initial_states: dict[str, np.ndarray],
+    ):
+        if len(arc.observer_list) != 1:
+            raise ValueError(f"Arc {identifier} must have exactly one observer!")
+        camera_name = arc.observer_list[0][1]
+        observer_name = arc.observer_list[0][0]
+        observer = bodies.get_body(observer_name)
+        camera = observer.system_models.get_camera(camera_name)
+        body_fixed_to_camera = camera.rotation_from_body_fixed_to_camera_frame
+        inertial_to_body_fixed = observer.rotation_model.inertial_to_body_fixed_rotation(
+            arc.arc_start_time
+        )
+
+        velocity_camera_frame = (
+            body_fixed_to_camera @
+            inertial_to_body_fixed @
+            initial_states[identifier][3:6]
+        )
+        observation_velocity_per_arc[identifier] = velocity_camera_frame[:2]
+
+    for identifier, arc in optical_observations_manager.arc_dict.items():
+        fill_observation_velocity_per_arc(identifier, arc, arcs_initial_states)
+    for identifier, arc in optical_observations_manager.removed_arc_dict.items():
+        fill_observation_velocity_per_arc(identifier, arc, arcs_initial_states)
+
+    fig_pixels, ax_pixels = plt.subplots(figsize=(10, 8), dpi=150)
+    fig_orbit, ax_orbit = plt.subplots(figsize=(10, 8), dpi=150)
+    fig_angles, ax_angles = plt.subplots(figsize=(10, 8), dpi=150)
+    fig_latlon, ax_latlon = plt.subplots(figsize=(10, 8), dpi=150)
+    fig_obs_speed_pix, ax_obs_speed_pix = plt.subplots(figsize=(10, 8), dpi=150)
+    fig_speed_elev_dist = plt.figure(figsize=(10, 8), dpi=150)
+    ax_speed_elev_dist = fig_speed_elev_dist.add_subplot(111, projection="3d")
+    fig_obs_sma, ax_obs_sma = plt.subplots(figsize=(10, 8), dpi=150)
+    fig_obs_dist, ax_obs_dist = plt.subplots(figsize=(10, 8), dpi=150)
+    fig_obs_speed, ax_obs_speed = plt.subplots(figsize=(10, 8), dpi=150)
+    fig_sma_ecc, ax_sma_ecc = plt.subplots(figsize=(10, 8), dpi=150)
+    fig_dist_ecc, ax_dist_ecc = plt.subplots(figsize=(10, 8), dpi=150)
+    fig_elev_az, ax_elev_az = plt.subplots(figsize=(10, 8), dpi=150)
+
+    legend_label_used_added = False
+    legend_label_removed_added = False
+    vector_length_px = 30.0
+
+    def plot_arc(
+        identifier: str,
+        arc: OpticalObservationArcInfo,
+        color: str,
+        removed: bool,
+    ) -> None:
+        nonlocal legend_label_used_added, legend_label_removed_added
+        if not arc.observation_sets:
+            return
+        if identifier not in arcs_initial_states:
+            return
+
+        first_set = arc.observation_sets[0]
+        observations = np.array(first_set.list_of_observations)
+        if observations.size == 0:
+            return
+
+        first_obs = observations[0]
+        first_u = float(first_obs[0])
+        first_v = float(first_obs[1])
+
+        velocity = np.array(observation_velocity_per_arc[identifier], dtype=float)
+        velocity_norm = np.linalg.norm(velocity)
+        if velocity_norm > 0.0:
+            direction = velocity / velocity_norm
+            du = vector_length_px * direction[0]
+            dv = vector_length_px * direction[1]
+        else:
+            du = 0.0
+            dv = 0.0
+
+        legend_label = "Removed arc" if removed else "Used arc"
+        label_to_use = None
+        if removed and not legend_label_removed_added:
+            label_to_use = legend_label
+            legend_label_removed_added = True
+        if (not removed) and not legend_label_used_added:
+            label_to_use = legend_label
+            legend_label_used_added = True
+
+        ax_pixels.scatter(
+            first_u,
+            first_v,
+            color=color,
+            marker="o",
+            s=50,
+            zorder=5,
+            label=label_to_use,
+        )
+        ax_pixels.quiver(
+            first_u,
+            first_v,
+            du,
+            dv,
+            angles="xy",
+            scale_units="xy",
+            scale=0.3,
+            color=color,
+            width=0.003,
+            zorder=4,
+        )
+        
+        keplerian_state = cartesian_to_keplerian(arcs_initial_states[identifier], mu)
+        sma_km = float(keplerian_state[0]) / 1.0e3
+        eccentricity = float(keplerian_state[1])
+        number_of_observations = sum(
+            len(np.array(observation_set.list_of_observations))
+            for observation_set in arc.observation_sets
+        )
+        spherical_state = cartesian_to_spherical(arcs_initial_states[identifier])
+        speed = float(spherical_state[3])
+        ax_orbit.scatter(
+            sma_km,
+            speed,
+            color=color,
+            s=40,
+            alpha=0.85,
+            label=label_to_use,
+        )
+        ax_obs_sma.scatter(
+            sma_km,
+            number_of_observations,
+            color=color,
+            s=40,
+            alpha=0.85,
+            label=label_to_use,
+        )
+        ax_sma_ecc.scatter(
+            sma_km,
+            eccentricity,
+            color=color,
+            s=40,
+            alpha=0.85,
+            label=label_to_use,
+        )
+
+        latitude_deg = np.rad2deg(float(spherical_state[1]))
+        longitude_deg = np.rad2deg(float(spherical_state[2]))
+        elevation_deg = np.rad2deg(float(spherical_state[4]))
+        azimuth_deg = np.rad2deg(float(spherical_state[5]))
+        ax_angles.scatter(
+            speed,
+            elevation_deg,
+            color=color,
+            s=40,
+            alpha=0.85,
+            label=label_to_use,
+        )
+        ax_latlon.scatter(
+            longitude_deg,
+            latitude_deg,
+            color=color,
+            s=40,
+            alpha=0.85,
+            label=label_to_use,
+        )
+
+        observer_name = arc.observer_list[0][0]
+        camera_name = arc.observer_list[0][1]
+        observer = bodies.get_body(observer_name)
+        camera = observer.system_models.get_camera(camera_name)
+        optical_center_u, optical_center_v = camera.optical_center
+        pixel_distance_to_center = np.sqrt(
+            (first_u - optical_center_u)**2 + (first_v - optical_center_v)**2
+        )
+
+        ax_obs_speed_pix.scatter(
+            pixel_distance_to_center,
+            speed,
+            color=color,
+            s=40,
+            alpha=0.85,
+            label=label_to_use,
+        )
+        ax_speed_elev_dist.scatter(
+            speed,
+            elevation_deg,
+            pixel_distance_to_center,
+            color=color,
+            s=40,
+            alpha=0.85,
+            label=label_to_use,
+        )
+        ax_obs_dist.scatter(
+            number_of_observations,
+            pixel_distance_to_center,
+            color=color,
+            s=40,
+            alpha=0.85,
+            label=label_to_use,
+        )
+        ax_obs_speed.scatter(
+            number_of_observations,
+            speed,
+            color=color,
+            s=40,
+            alpha=0.85,
+            label=label_to_use,
+        )
+        ax_dist_ecc.scatter(
+            pixel_distance_to_center,
+            eccentricity,
+            color=color,
+            s=40,
+            alpha=0.85,
+            label=label_to_use,
+        )
+        ax_elev_az.scatter(
+            azimuth_deg,
+            elevation_deg,
+            color=color,
+            s=40,
+            alpha=0.85,
+            label=label_to_use,
+        )
+
+    for identifier, arc in optical_observations_manager.arc_dict.items():
+        plot_arc(identifier, arc, "tab:green", removed=False)
+
+    for identifier, arc in optical_observations_manager.removed_arc_dict.items():
+        plot_arc(identifier, arc, "tab:red", removed=True)
+
+    ax_pixels.set_xlabel("u [px]")
+    ax_pixels.set_ylabel("v [px]")
+    ax_pixels.set_xlim(0, 2700)
+    ax_pixels.set_ylim(0, 2700)
+    ax_pixels.set_title("First observation and direction per arc")
+    ax_pixels.grid(True)
+
+    ax_orbit.set_xlabel("Semi-major axis [km]")
+    ax_orbit.set_ylabel("Speed [m/s]")
+    ax_orbit.set_title("Arc initial orbit: semi-major axis vs speed")
+    ax_orbit.grid(True)
+
+    ax_angles.set_xlabel("Speed [m/s]")
+    ax_angles.set_ylabel("Elevation angle [deg]")
+    ax_angles.set_title("Arc initial direction: speed vs elevation")
+    ax_angles.grid(True)
+
+    ax_latlon.set_xlabel("Longitude [deg]")
+    ax_latlon.set_ylabel("Latitude [deg]")
+    ax_latlon.set_title("Classical latitude vs longitude")
+    ax_latlon.grid(True)
+
+    ax_obs_speed_pix.set_xlabel("Distance to pixel center [px]")
+    ax_obs_speed_pix.set_ylabel("Speed [m/s]")
+    ax_obs_speed_pix.set_title("Distance to pixel center vs speed")
+    ax_obs_speed_pix.grid(True)
+
+    ax_speed_elev_dist.set_xlabel("Speed [m/s]")
+    ax_speed_elev_dist.set_ylabel("Elevation angle [deg]")
+    ax_speed_elev_dist.set_zlabel("Distance to pixel center [px]")
+    ax_speed_elev_dist.set_title("Speed vs elevation angle vs distance to center")
+
+    ax_obs_sma.set_xlabel("Semi-major axis [km]")
+    ax_obs_sma.set_ylabel("Number of observations [-]")
+    ax_obs_sma.set_title("Number of observations vs semi-major axis")
+    ax_obs_sma.grid(True)
+
+    ax_obs_dist.set_xlabel("Number of observations [-]")
+    ax_obs_dist.set_ylabel("Distance to pixel center [px]")
+    ax_obs_dist.set_title("Number of observations vs distance to pixel center")
+    ax_obs_dist.grid(True)
+
+    ax_obs_speed.set_xlabel("Number of observations [-]")
+    ax_obs_speed.set_ylabel("Speed [m/s]")
+    ax_obs_speed.set_title("Number of observations vs speed")
+    ax_obs_speed.grid(True)
+
+    ax_sma_ecc.set_xlabel("Semi-major axis [km]")
+    ax_sma_ecc.set_ylabel("Eccentricity [-]")
+    ax_sma_ecc.set_title("Semi-major axis vs eccentricity")
+    ax_sma_ecc.grid(True)
+
+    ax_dist_ecc.set_xlabel("Distance to pixel center [px]")
+    ax_dist_ecc.set_ylabel("Eccentricity [-]")
+    ax_dist_ecc.set_title("Distance to pixel center vs eccentricity")
+    ax_dist_ecc.grid(True)
+
+    ax_elev_az.set_xlabel("Azimuth [deg]")
+    ax_elev_az.set_ylabel("Elevation [deg]")
+    ax_elev_az.set_title("Elevation vs azimuth")
+    ax_elev_az.grid(True)
+
+    handles, labels = ax_pixels.get_legend_handles_labels()
+    if handles and labels:
+        ax_pixels.legend(loc="best")
+
+    handles, labels = ax_orbit.get_legend_handles_labels()
+    if handles and labels:
+        ax_orbit.legend(loc="best")
+
+    handles, labels = ax_angles.get_legend_handles_labels()
+    if handles and labels:
+        ax_angles.legend(loc="best")
+
+    handles, labels = ax_latlon.get_legend_handles_labels()
+    if handles and labels:
+        ax_latlon.legend(loc="best")
+
+    handles, labels = ax_obs_speed_pix.get_legend_handles_labels()
+    if handles and labels:
+        ax_obs_speed_pix.legend(loc="best")
+
+    handles, labels = ax_speed_elev_dist.get_legend_handles_labels()
+    if handles and labels:
+        ax_speed_elev_dist.legend(loc="best")
+
+    handles, labels = ax_obs_sma.get_legend_handles_labels()
+    if handles and labels:
+        ax_obs_sma.legend(loc="best")
+
+    handles, labels = ax_obs_dist.get_legend_handles_labels()
+    if handles and labels:
+        ax_obs_dist.legend(loc="best")
+
+    handles, labels = ax_obs_speed.get_legend_handles_labels()
+    if handles and labels:
+        ax_obs_speed.legend(loc="best")
+
+    handles, labels = ax_sma_ecc.get_legend_handles_labels()
+    if handles and labels:
+        ax_sma_ecc.legend(loc="best")
+
+    handles, labels = ax_dist_ecc.get_legend_handles_labels()
+    if handles and labels:
+        ax_dist_ecc.legend(loc="best")
+
+    handles, labels = ax_elev_az.get_legend_handles_labels()
+    if handles and labels:
+        ax_elev_az.legend(loc="best")
+
+    # Observability metrics: what actually breaks the angles-only scale degeneracy.
+    metrics_per_arc = {}
+    removed_identifiers = set(optical_observations_manager.removed_arc_dict)
+    for identifier, arc in (
+        optical_observations_manager.arc_dict | optical_observations_manager.removed_arc_dict
+    ).items():
+        if len(arc.observer_list) != 1:
+            continue
+        observer_name, camera_name = arc.observer_list[0]
+        focal_lengths = np.array(
+            bodies.get_body(observer_name).system_models.get_camera(camera_name).focal_lengths,
+            dtype=float,
+        )
+        if focal_lengths.ndim == 2:
+            focal_lengths = np.diag(focal_lengths)
+        metrics = _arc_observability_metrics(
+            arc,
+            bodies,
+            mu,
+            float(np.mean(focal_lengths[focal_lengths != 0.0])),
+            pixel_noise,
+            srp_area_over_mass,
+            radiation_pressure_coefficient,
+        )
+        if metrics is not None:
+            metrics_per_arc[identifier] = metrics
+
+    identifiers = list(metrics_per_arc)
+    colors = [
+        "tab:red" if identifier in removed_identifiers else "tab:green"
+        for identifier in identifiers
+    ]
+
+    def metric_array(name: str) -> np.ndarray:
+        return np.array([metrics_per_arc[i].get(name, np.nan) for i in identifiers])
+
+    def scatter_metrics(ax, x, y, **kwargs) -> None:
+        for label, color in (("Used arc", "tab:green"), ("Removed arc", "tab:red")):
+            mask = np.array([c == color for c in colors])
+            if np.any(mask):
+                ax.scatter(x[mask], y[mask], color=color, s=40, alpha=0.85, label=label, **kwargs)
+        ax.grid(True)
+        ax.legend(loc="best")
+
+    curvature_snr = metric_array("gravity_curvature_snr")
+    observability_figures = {}
+
+    # Ranked curvature SNR: the single scalar that should separate the two populations.
+    fig_snr_rank, ax_snr_rank = plt.subplots(figsize=(10, 8), dpi=150)
+    order = np.argsort(curvature_snr)
+    ranks = np.empty_like(order)
+    ranks[order] = np.arange(len(order))
+    scatter_metrics(ax_snr_rank, ranks.astype(float), curvature_snr)
+    ax_snr_rank.axhline(1.0, color="k", linestyle="--", linewidth=1.0, label="SNR = 1")
+    ax_snr_rank.set_yscale("log")
+    ax_snr_rank.set_xlabel("Arc rank by curvature SNR [-]")
+    ax_snr_rank.set_ylabel("Gravity curvature SNR [-]")
+    ax_snr_rank.set_title("Plane-of-sky gravity deflection over the arc, versus pixel noise")
+    observability_figures["snr_rank"] = (fig_snr_rank, ax_snr_rank)
+
+    # The variable missing from every geometric plot: the along-line-of-sight offset.
+    fig_rho_z, ax_rho_z = plt.subplots(figsize=(10, 8), dpi=150)
+    scatter_metrics(
+        ax_rho_z,
+        metric_array("plane_of_sky_separation"),
+        metric_array("along_los_offset"),
+    )
+    ax_rho_z.set_xscale("log")
+    ax_rho_z.set_yscale("log")
+    ax_rho_z.set_xlabel(r"Plane-of-sky separation $\rho$ [m]")
+    ax_rho_z.set_ylabel(r"Along-line-of-sight offset $|z|$ [m]")
+    ax_rho_z.set_title(r"Visible gravity is $\mu\rho/r^3$: $\rho$ alone cannot predict it")
+    observability_figures["rho_vs_z"] = (fig_rho_z, ax_rho_z)
+
+    # How much of the bending happens in the image plane at all.
+    fig_snr_frac, ax_snr_frac = plt.subplots(figsize=(10, 8), dpi=150)
+    scatter_metrics(ax_snr_frac, metric_array("perpendicular_gravity_fraction"), curvature_snr)
+    ax_snr_frac.set_yscale("log")
+    ax_snr_frac.set_xlabel("Perpendicular fraction of relative gravity [-]")
+    ax_snr_frac.set_ylabel("Gravity curvature SNR [-]")
+    ax_snr_frac.set_title("Only the plane-of-sky part of the gravity is observable")
+    observability_figures["snr_vs_perpendicular_fraction"] = (fig_snr_frac, ax_snr_frac)
+
+    # Data-driven cross-check of the analytic sagitta, straight from the pixel tracks.
+    fig_measured, ax_measured = plt.subplots(figsize=(10, 8), dpi=150)
+    measured_snr = metric_array("measured_curvature_snr")
+    scatter_metrics(ax_measured, curvature_snr, measured_snr)
+    limits = [
+        np.nanmin(np.concatenate([curvature_snr, measured_snr])),
+        np.nanmax(np.concatenate([curvature_snr, measured_snr])),
+    ]
+    ax_measured.plot(limits, limits, "k--", linewidth=1.0)
+    ax_measured.set_xscale("log")
+    ax_measured.set_yscale("log")
+    ax_measured.set_xlabel("Analytic gravity curvature SNR [-]")
+    ax_measured.set_ylabel("Measured pixel-track curvature SNR [-]")
+    ax_measured.set_title("Predicted versus observed track curvature")
+    observability_figures["measured_vs_analytic"] = (fig_measured, ax_measured)
+
+    # Parallax is the other way the scale degeneracy is broken.
+    fig_parallax, ax_parallax = plt.subplots(figsize=(10, 8), dpi=150)
+    scatter_metrics(ax_parallax, metric_array("parallax_px"), curvature_snr)
+    ax_parallax.set_xscale("log")
+    ax_parallax.set_yscale("log")
+    ax_parallax.set_xlabel("Observer parallax over the arc [px]")
+    ax_parallax.set_ylabel("Gravity curvature SNR [-]")
+    ax_parallax.set_title("Parallax versus gravity as the source of scale information")
+    observability_figures["parallax"] = (fig_parallax, ax_parallax)
+
+    if srp_area_over_mass is not None:
+        # Estimating C_r restores the scale degeneracy when SRP dominates and is aligned
+        # with the plane-of-sky gravity.
+        fig_srp, ax_srp = plt.subplots(figsize=(10, 8), dpi=150)
+        scatter_metrics(
+            ax_srp,
+            metric_array("srp_to_gravity_ratio"),
+            metric_array("srp_gravity_alignment"),
+        )
+        ax_srp.set_xscale("log")
+        ax_srp.set_xlabel("SRP to gravity acceleration ratio [-]")
+        ax_srp.set_ylabel("Plane-of-sky SRP/gravity alignment [-]")
+        ax_srp.set_title(r"Collinearity of $C_r$ with the arc scale")
+        observability_figures["srp_degeneracy"] = (fig_srp, ax_srp)
+
+    if correlation_per_arc is not None:
+        correlations = np.array([
+            np.max(np.abs(np.asarray(correlation_per_arc[i], dtype=float)))
+            if i in correlation_per_arc else np.nan
+            for i in identifiers
+        ])
+        fig_corr, ax_corr = plt.subplots(figsize=(10, 8), dpi=150)
+        scatter_metrics(ax_corr, curvature_snr, correlations)
+        ax_corr.set_xscale("log")
+        ax_corr.set_xlabel("Gravity curvature SNR [-]")
+        ax_corr.set_ylabel("Arc correlation metric [-]")
+        ax_corr.set_title("Correlation against a priori observability")
+        observability_figures["correlation_vs_snr"] = (fig_corr, ax_corr)
+
+    return (
+        fig_pixels,
+        ax_pixels,
+        fig_orbit,
+        ax_orbit,
+        fig_angles,
+        ax_angles,
+        fig_latlon,
+        ax_latlon,
+        fig_obs_speed_pix,
+        ax_obs_speed_pix,
+        fig_speed_elev_dist,
+        ax_speed_elev_dist,
+        fig_obs_sma,
+        ax_obs_sma,
+        fig_obs_dist,
+        ax_obs_dist,
+        fig_obs_speed,
+        ax_obs_speed,
+        fig_sma_ecc,
+        ax_sma_ecc,
+        fig_dist_ecc,
+        ax_dist_ecc,
+        fig_elev_az,
+        ax_elev_az,
+        observability_figures,
+        metrics_per_arc,
+    )
