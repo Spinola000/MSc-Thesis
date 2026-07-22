@@ -819,7 +819,7 @@ for arc_id, result_data in grid_search_results.items():
         marker='o',
         linestyle='None',
         markerfacecolor='none',
-        markeredgecolor='white',
+        markeredgecolor='Red',
         markeredgewidth=2.0,
         markersize=10,
         label='True ranges',
