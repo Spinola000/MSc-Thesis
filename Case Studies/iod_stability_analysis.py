@@ -450,19 +450,25 @@ def compute_residuals_for_range_pair(
                 pos = state[:3]
                 obs_norm = np.linalg.norm(obs)
                 pos_norm = np.linalg.norm(pos)
-                if obs_norm > 0 and pos_norm > 0:
-                    cos_sep = np.dot(obs, pos) / (obs_norm * pos_norm)
-                    if cos_sep < 0:  # probe in back hemisphere
-                        d = pos - obs
-                        d_norm = np.sqrt(np.dot(d, d))
-                        if d_norm > 0:
-                            # alpha = angle between obs and d (LOS direction)
-                            # min distance from asteroid centre to LOS = obs_norm * sin(alpha)
-                            cos_alpha = np.dot(obs, d) / (obs_norm * d_norm)
-                            min_dist = obs_norm * np.sqrt(max(0.0, 1.0 - cos_alpha ** 2))
-                            clearance = min_dist - surface_radius
-                            if clearance < 0:
-                                occlusion_penalty += (clearance / surface_radius) ** 2
+
+                cos_sep = np.dot(obs, pos) / (obs_norm * pos_norm)
+                d = pos - obs
+                d_norm = np.sqrt(np.dot(d, d))
+                cos_alpha = np.dot(obs, d) / (obs_norm * d_norm)
+                min_dist = obs_norm * np.sqrt(max(0.0, 1.0 - cos_alpha ** 2))
+                clearance = min_dist - surface_radius
+                if cos_sep < 0:  # probe in back hemisphere
+                    # alpha = angle between obs and d (LOS direction)
+                    # min distance from asteroid centre to LOS = obs_norm * sin(alpha)
+                    if clearance < 0:
+                        occlusion_penalty += (clearance / surface_radius) ** 2
+                elif pos_norm < surface_radius:
+                    sin_sep = (1 - cos_sep ** 2) ** 0.5
+                    height = pos_norm * sin_sep
+                    r_height = (surface_radius**2 - height**2) ** 0.5
+                    occlusion_penalty += (clearance / surface_radius)**2 * (
+                        r_height - cos_sep * pos_norm
+                    )/r_height  # probe inside asteroid
 
             relative_position = camera_to_body_fixed.T @ body_fixed_to_inertial[i].T @ (state[:3] - observer_positions[i])
             if relative_position[2] <= 0:
