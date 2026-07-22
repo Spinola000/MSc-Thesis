@@ -29,17 +29,20 @@ from NABOO.data_processing.data_handling import (
     get_data_per_harmonic_parameter,
     get_pixel_residuals_per_probe,
     OpticalObservationCollectionManager,
+    get_arc_short_string,
 )
 from NABOO.simulation.simulation_inputs import (
     gen_rnd_surface_initial_states,
     create_single_acceleration_propagator_settings,
 )
 from NABOO.data_processing.plotting import (
-    plot_covariance_matrix, plot_pixel_coordinates, plot_pixel_coordinates_accepted_rejected_arcs,
+    plot_arc_removal_analysis_single_observer, plot_covariance_matrix, plot_pixel_coordinates, plot_pixel_coordinates_accepted_rejected_arcs,
+    plot_pixel_coordinates_grouped_arcs,
     plot_pixels_residuals_history,
     trajectory_3d,
     trajectory_3d_no_identification,
     plot_spherical_harmonics_SNR,
+    plot_spherical_harmonics_true_to_formal_error_ratio,
 )
 from NABOO.estimation.estimation_input import (
     perturb_parameter_set,
@@ -837,33 +840,110 @@ for observer in observer_initial_states.keys():
     bodies.get(observer).ephemeris = gravitational_parameter_IOD[-1][observer]
 
 # %% Formal errors and covariance matrix
-corr_per_arc = {}
-entries_per_probe = {}
-for arc_identifier, arc in optical_observations_manager.arc_dict.items():
-    probe = arc.observed_body
+# Per-arc conditioning metrics. The condition numbers and worst-direction sigmas are
+# frame-invariant, unlike the correlation entries, which depend on how the arc's weak
+# direction happens to lie relative to the J2000 axes.
+conditioning_per_arc = {}
+covariance_matrix = covariance_output.covariance
+absolute_correlations = np.abs(covariance_output.correlations)
+
+
+def state_conditioning(state_covariance: np.ndarray, velocity_timescale: float):
+    """Eigen-decomposition of a 6x6 state covariance made dimensionally consistent.
+
+    A raw 6x6 condition number mixes m with m/s and therefore changes with the time unit.
+    Multiplying the velocity block by a timescale puts every component in metres. Scaling
+    position by |r| and velocity by |v| is this same operation with |r|/|v| as timescale,
+    up to an overall factor that leaves the condition number unchanged.
+    """
+    scaling = np.concatenate([np.ones(3), np.full(3, velocity_timescale)])
+    eigenvalues, eigenvectors = np.linalg.eigh(state_covariance * np.outer(scaling, scaling))
+    return eigenvalues, eigenvectors
+
+
+for probe, arcs in optical_observations_manager.probe_arcs_dict.items():
     indices_groups = covariance_parameters_to_estimate.indices_for_parameter_type((
         parameters_setup.EstimatableParameterTypes.arc_wise_initial_body_state_type,
-        (arc.observed_body, "")
+        (probe, "")
     ))
-    corr_per_arc[arc_identifier] = []
-    if probe not in entries_per_probe:
-        entries_per_probe[probe] = 1
-    else:
-        entries_per_probe[probe] += 1
-    print(f'Probe: {probe}, {arc_identifier}, Entries: {entries_per_probe[probe]}\n')
-    print(f'Indices Groups: {indices_groups}\n')
-    i = indices_groups[0][0] + 6*(entries_per_probe[probe] - 1)
-    corr_per_arc[arc_identifier].append((
-        np.average(
-            np.abs(covariance_output.correlations)[i:i + 3, i:i + 3]
-        )*3/2 - 1/2,
-        np.average(
-            np.abs(covariance_output.correlations)[i + 3:i + 6, i + 3:i + 6]
-        )*3/2 - 1/2,
-        np.average(
-            np.abs(covariance_output.correlations)[i:i + 6, i + 3:i + 6]
-        )*6/5 - 1/5,
-    ))
+    for j, arc in enumerate(arcs):
+        arc_identifier = get_arc_short_string(
+            arc,
+            optical_observations_manager.arcs_info.index(arc) + 1
+        )
+        i = indices_groups[0][0] + j*6
+
+        position_eigenvalues, position_eigenvectors = np.linalg.eigh(
+            covariance_matrix[i:i + 3, i:i + 3]
+        )
+        velocity_eigenvalues = np.linalg.eigvalsh(covariance_matrix[i + 3:i + 6, i + 3:i + 6])
+        state_covariance = np.array(covariance_matrix[i:i + 6, i:i + 6], dtype=float)
+
+        probe_state = bodies.get(probe).ephemeris.cartesian_state(arc.arc_start_time)
+        trajectory_timescale = float(
+            np.linalg.norm(probe_state[:3]) / np.linalg.norm(probe_state[3:6])
+        )
+        arc_duration = float(arc.arc_end_time - arc.arc_start_time)
+
+        # Same metric under two different clocks: the observation window, and the
+        # trajectory's own timescale.
+        duration_eigenvalues, duration_eigenvectors = state_conditioning(
+            state_covariance, arc_duration
+        )
+        relative_eigenvalues, _ = state_conditioning(state_covariance, trajectory_timescale)
+        raw_state_eigenvalues = np.linalg.eigvalsh(state_covariance)
+
+        # Line of sight at arc start: the direction the angles-only scale degeneracy lies along.
+        observer_name = arc.observer_list[0][0]
+        relative_position = (
+            probe_state[:3]
+            - bodies.get(observer_name).ephemeris.cartesian_state(arc.arc_start_time)[:3]
+        )
+        line_of_sight = relative_position / np.linalg.norm(relative_position)
+        weakest_state_direction = duration_eigenvectors[:, -1]
+
+        conditioning_per_arc[arc_identifier] = {
+            "position_condition_number": float(
+                position_eigenvalues[-1] / position_eigenvalues[0]
+            ),
+            "velocity_condition_number": float(
+                velocity_eigenvalues[-1] / velocity_eigenvalues[0]
+            ),
+            "state_condition_number": float(
+                raw_state_eigenvalues[-1] / raw_state_eigenvalues[0]
+            ),
+            "duration_scaled_state_condition_number": float(
+                duration_eigenvalues[-1] / duration_eigenvalues[0]
+            ),
+            "relative_state_condition_number": float(
+                relative_eigenvalues[-1] / relative_eigenvalues[0]
+            ),
+            "position_worst_sigma": float(np.sqrt(position_eigenvalues[-1])),
+            "velocity_worst_sigma": float(np.sqrt(velocity_eigenvalues[-1])),
+            "trajectory_timescale": trajectory_timescale,
+            "arc_duration": arc_duration,
+            "position_los_alignment": float(
+                np.abs(np.dot(position_eigenvectors[:, -1], line_of_sight))
+            ),
+            "position_correlation": float(
+                np.average(absolute_correlations[i:i + 3, i:i + 3])*3/2 - 1/2
+            ),
+            "velocity_correlation": float(
+                np.average(absolute_correlations[i + 3:i + 6, i + 3:i + 6])*3/2 - 1/2
+            ),
+            "position_velocity_correlation": float(
+                np.average(absolute_correlations[i:i + 6, i + 3:i + 6])*6/5 - 1/5
+            ),
+        }
+
+corr_per_arc = {
+    identifier: [(
+        metrics["position_correlation"],
+        metrics["velocity_correlation"],
+        metrics["position_velocity_correlation"],
+    )]
+    for identifier, metrics in conditioning_per_arc.items()
+}
 
 formal_errors_covariance_analysis = covariance_output.formal_errors
 print(f'Formal Errors:\n{formal_errors_covariance_analysis}\n')
