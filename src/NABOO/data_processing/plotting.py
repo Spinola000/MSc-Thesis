@@ -418,12 +418,25 @@ def plot_pixel_coordinates_accepted_rejected_arcs(
     rejected_arcs: list[OpticalObservationArcInfo],
     sup_title: str = "Pixel tracks in image plane",
 ) -> tuple[plt.Figure, plt.Axes | np.ndarray]:
-    # Phase 1: Organise observations by observer → {(observed_body, is_accepted): observations}
-    # Using (observed_body, is_accepted) as key so a body that appears in both accepted and
-    # rejected arcs is stored independently and rendered with the correct colour.
-    observations_by_observer: dict[str, dict[tuple[str, bool], np.ndarray]] = {}
+    grouped_arcs = {
+        "Accepted": (accepted_arcs, "tab:green"),
+        "Rejected": (rejected_arcs, "tab:red"),
+    }
+    return plot_pixel_coordinates_grouped_arcs(grouped_arcs, sup_title=sup_title)
 
-    def _collect(arcs: list[OpticalObservationArcInfo], is_accepted: bool) -> None:
+
+def plot_pixel_coordinates_grouped_arcs(
+    grouped_arcs: dict[str, tuple[list[OpticalObservationArcInfo], str]],
+    sup_title: str = "Pixel tracks in image plane",
+) -> tuple[plt.Figure, plt.Axes | np.ndarray]:
+    # Phase 1: Organise observations by observer and group.
+    # The key includes the group name so the same observed body can appear in multiple
+    # groups while still being rendered with the requested legend entry and color.
+    observations_by_observer: dict[str, dict[str, np.ndarray]] = {}
+    group_colors: dict[str, str] = {}
+
+    for group_label, (arcs, color) in grouped_arcs.items():
+        group_colors[group_label] = color
         for arc in arcs:
             for observation_set in arc.observation_sets:
                 observations = np.array(observation_set.list_of_observations)
@@ -432,20 +445,16 @@ def plot_pixel_coordinates_accepted_rejected_arcs(
                 observer = observation_set.link_definition.link_end_id(
                     observable_models_setup.links.LinkEndType.receiver
                 ).body_name
-                key = (arc.observed_body, is_accepted)
 
                 if observer not in observations_by_observer:
                     observations_by_observer[observer] = {}
 
-                if key not in observations_by_observer[observer]:
-                    observations_by_observer[observer][key] = observations
+                if group_label not in observations_by_observer[observer]:
+                    observations_by_observer[observer][group_label] = observations
                 else:
-                    observations_by_observer[observer][key] = np.vstack(
-                        (observations_by_observer[observer][key], observations)
+                    observations_by_observer[observer][group_label] = np.vstack(
+                        (observations_by_observer[observer][group_label], observations)
                     )
-
-    _collect(accepted_arcs, True)
-    _collect(rejected_arcs, False)
 
     # Phase 2: Determine grid layout
     unique_observers = sorted(observations_by_observer.keys())
@@ -453,7 +462,7 @@ def plot_pixel_coordinates_accepted_rejected_arcs(
 
     if num_observers == 0:
         fig, ax = plt.subplots(1, 1, figsize=(8, 6), dpi=100)
-        ax.text(0.5, 0.5, 'No observations to plot', ha='center', va='center',
+        ax.text(0.5, 0.5, "No observations to plot", ha="center", va="center",
                 transform=ax.transAxes)
         return fig, ax
 
@@ -489,21 +498,17 @@ def plot_pixel_coordinates_accepted_rejected_arcs(
         col = plot_idx % ncols
         ax = axs[row, col]
 
-        first_label_added = {'Accepted': False, 'Rejected': False}
         first_obs_label_added = False
         last_obs_label_added = False
 
-        for (observed_body, is_accepted) in sorted(observations_by_observer[observer].keys()):
-            observations = observations_by_observer[observer][(observed_body, is_accepted)]
-            color = 'tab:green' if is_accepted else 'tab:red'
-            status = 'Accepted' if is_accepted else 'Rejected'
+        for group_label in sorted(observations_by_observer[observer].keys()):
+            observations = observations_by_observer[observer][group_label]
+            color = group_colors[group_label]
 
             u = observations[:, 0]
             v = observations[:, 1]
 
-            track_label = status if not first_label_added[status] else None
-            ax.scatter(u, v, s=10, color=color, label=track_label)
-            first_label_added[status] = True
+            ax.scatter(u, v, s=10, color=color, label=group_label)
 
             first_label = "First obs" if not first_obs_label_added else None
             last_label = "Last obs" if not last_obs_label_added else None
