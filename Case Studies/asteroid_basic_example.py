@@ -128,7 +128,7 @@ probe_initial_times = {
 }
 
 # %% General settings for environment. Environment can be shared between estimation and simulation.
-bodies_to_create = ["Sun", "Earth"]
+bodies_to_create = ["Sun"]
 
 global_frame_origin = small_body_name # Should be a generic small body.
 global_frame_orientation = "J2000" # We can allways use J2000 or ECLIPJ2000 should be the same,
@@ -252,7 +252,6 @@ for probe, probe_initial_state in zip(probes, gen_rnd_surface_initial_states(
 general_acceleration_settings = {
     small_body_name: [propagation_setup.acceleration.spherical_harmonic_gravity(10, 10)],
     "Sun": [propagation_setup.acceleration.point_mass_gravity()],
-    "Earth": [propagation_setup.acceleration.point_mass_gravity()],
 }
 
 optical_target_acceleration_settings = {
@@ -261,7 +260,6 @@ optical_target_acceleration_settings = {
         propagation_setup.acceleration.point_mass_gravity(),
         propagation_setup.acceleration.radiation_pressure()
     ],
-    "Earth": [propagation_setup.acceleration.point_mass_gravity()]
 }
 
 # %% integrator settings - these are shared between all arcs
@@ -385,13 +383,25 @@ number_of_observations_per_probe = {
 
 
 # %% Define propagator settings for the estimator
-estimator_body_acceleration_settings = {
+estimator_optical_target_acceleration_settings = {
+    small_body_name: [propagation_setup.acceleration.spherical_harmonic_gravity(
+        maximum_degree=maximum_degree_to_estimate,
+        maximum_order=maximum_order_to_estimate,
+        )],
+    "Sun": [propagation_setup.acceleration.point_mass_gravity()] if not consider_srp else [
+        propagation_setup.acceleration.point_mass_gravity(),
+        propagation_setup.acceleration.radiation_pressure(
+            target_type=environment_setup.radiation_pressure.RadiationPressureTargetModelType.cannonball_target,
+        ),
+    ],
+}
+
+estimator_single_arc_acceleration_settings = {
     small_body_name: [propagation_setup.acceleration.spherical_harmonic_gravity(
         maximum_degree=maximum_degree_to_estimate,
         maximum_order=maximum_order_to_estimate,
         )],
     "Sun": [propagation_setup.acceleration.point_mass_gravity()],
-    "Earth": [propagation_setup.acceleration.point_mass_gravity()]
 }
 
 # %%
@@ -627,13 +637,14 @@ estimator_propagator_settings = create_single_acceleration_propagator_settings(
         probe: probe_initial_states[probe] for probe in observed_probes
     },
     single_arc_bodies_initial_states=observer_initial_states,
-    body_acceleration_settings=estimator_body_acceleration_settings,
+    body_acceleration_settings=estimator_optical_target_acceleration_settings,
     global_initial_time=t_init,
     global_final_time=t_final,
     initial_final_times_per_body_multi_arc=probe_initial_final_times,
     integrator_settings_multi_arcs=integrator_settings_multi_arcs,
     integrator_settings_single_arc=integrator_settings_single_arc,
-    multi_arc_terminate_on_collision=False
+    multi_arc_terminate_on_collision=False,
+    single_arc_acceleration_settings = estimator_single_arc_acceleration_settings,
 )
 covariance_propagator_settings = create_single_acceleration_propagator_settings(
     bodies=bodies,
@@ -642,13 +653,14 @@ covariance_propagator_settings = create_single_acceleration_propagator_settings(
         probe: true_probe_initial_states[probe] for probe in observed_probes
     },
     single_arc_bodies_initial_states=observer_initial_states,
-    body_acceleration_settings=estimator_body_acceleration_settings,
+    body_acceleration_settings=estimator_optical_target_acceleration_settings,
     global_initial_time=t_init,
     global_final_time=t_final,
     initial_final_times_per_body_multi_arc=probe_initial_final_times,
     integrator_settings_multi_arcs=integrator_settings_multi_arcs,
     integrator_settings_single_arc=integrator_settings_single_arc,
-    multi_arc_terminate_on_collision=False
+    multi_arc_terminate_on_collision=False,
+    single_arc_acceleration_settings = estimator_single_arc_acceleration_settings,
 )
 # %% Choose parameters to estimate
 parameter_settings = parameters_setup.initial_states(estimator_propagator_settings, bodies)
