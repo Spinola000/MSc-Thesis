@@ -27,11 +27,20 @@ from NABOO.estimation.estimation_input import (
     get_kaula_rule_coefficients,
 )
 
-# Float-comparison epsilon [s] for deciding whether an arc is a probe's first detection.
-# Deliberately far below the observation cadence: observers that acquire the same probe at
-# the same epoch both count as first detection, but one acquiring a cadence step later is
-# already seeing the probe off the surface and must not be pinned to it.
-FIRST_DETECTION_TOLERANCE = 1e-6
+# Epoch-comparison epsilon [s], far below the observation cadence. Groups observations that
+# two observers take at the same instant, and deduplicates shared epochs.
+EPOCH_TOLERANCE = 1e-6
+
+# An anchor range is only clamped to the near-side surface intersection when the line of
+# sight crosses the body's disc by more than this fraction of the surface radius.
+SURFACE_DISTANCE_TOLERANCE = 0.05
+
+# Gauss-Newton stops once the accepted range step [m] falls below this.
+GOODING_RANGE_STEP_TOLERANCE = 1e-3
+
+
+class _ProbeBehindCamera(Exception):
+    """A trial trajectory places the probe behind an observer's camera (z <= 0)."""
 
 
 def estimate_gravitational_parameter_and_observer_states(
@@ -333,16 +342,54 @@ class IOD_Result:
     anchor_off_body_disc_per_probe: dict[str, list[bool]] = field(default_factory=dict)
     gooding_residuals_per_probe: dict[str, list[float]] = field(default_factory=dict)
 
+
+def pixels_to_inertial_lines_of_sight(
+    pixel_values: np.ndarray,
+    times: np.ndarray,
+    camera,
+    rotation_model,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Convert pixel coordinates to inertial line-of-sight unit vectors.
+
+    Args:
+        pixel_values: (n, 2) pixel coordinates.
+        times: (n,) observation epochs [s], one per measurement.
+        camera: Observer camera model (optical centre, focal lengths, mounting).
+        rotation_model: Rotation model of the body the camera's frame is fixed to.
+
+    Returns:
+        A tuple ``(lines_of_sight, inertial_to_camera)`` where ``lines_of_sight`` is an
+        (n, 3) array of inertial unit vectors from observer to target, and
+        ``inertial_to_camera`` is an (n, 3, 3) stack rotating the inertial frame into the
+        camera frame at each epoch, ready to project a candidate position back to pixels.
+    """
+    camera_to_body_fixed = camera.rotation_from_body_fixed_to_camera_frame.T
+    camera_lines = np.concatenate([
+        (pixel_values - camera.optical_center) @ np.linalg.inv(camera.focal_lengths),
+        np.ones((pixel_values.shape[0], 1)),
+    ], axis=1)
+    camera_lines /= np.linalg.norm(camera_lines, axis=1).reshape(-1, 1)
+
+    lines_of_sight = np.empty_like(camera_lines)
+    inertial_to_camera = np.empty((times.size, 3, 3))
+    for i, camera_line in enumerate(camera_lines):
+        body_fixed_to_inertial = rotation_model.body_fixed_to_inertial_rotation(times[i])
+        body_fixed_to_camera = body_fixed_to_inertial @ camera_to_body_fixed
+        lines_of_sight[i] = body_fixed_to_camera @ camera_line
+        inertial_to_camera[i] = body_fixed_to_camera.T
+    return lines_of_sight, inertial_to_camera
+
+
 def IOD_N_Gooding(
         observation_manager: OpticalObservationCollectionManager,
         bodies: SystemOfBodies,
         gravitational_parameter: float,
         surface_radius: float,
-        number_of_observations_to_use: int = 5,
         initial_guess_J2: float = -0.02,
         enable_occlusion_penalty: bool = False,
         occlusion_penalty_weight: float = 100.0,
         *,
+        maximum_gooding_duration: float = 3600.0,
         maximum_refinement_duration: float | None = None,
         reference_area_srp: float | None = None,
         estimate_spherical_harmonics: bool = True,
@@ -365,11 +412,10 @@ def IOD_N_Gooding(
         surface_radius: Radius of the central body's surface, used both to seed the
             initial Gooding range guesses and as the reference radius for the
             spherical harmonic gravity field in the refinement phase
-        number_of_observations_to_use: Number of observations (per arc) used in the
-            initial Gooding/Lambert fit (default 5). That phase assumes a Keplerian
-            orbit, so it is limited by the *arc length* these observations span rather
-            than by their count -- keep the span short enough for perturbations to stay
-            negligible.
+        maximum_gooding_duration: Upper bound [s] on the Gooding window, measured from the
+            arc's first observation (default 3600). The Gooding/Lambert fit assumes a
+            Keplerian orbit, so keep this short enough that perturbations stay negligible.
+            Only a cap: an arc ending before the bound keeps its own end.
         maximum_refinement_duration: Upper bound [s] on the refinement arc, measured from
             its first observation. None (default) uses the whole arc. Only a cap: an arc
             ending before the bound keeps its own end.
@@ -403,10 +449,10 @@ def IOD_N_Gooding(
             while projected on the disc must have just left the surface, so this is a
             physical root selection rather than a numerical one, and it removes a degree of
             freedom that the angles alone constrain weakly. Only the first anchor is treated
-            this way: the last one falls wherever `number_of_observations_to_use` ends, which
-            may be well above the surface. Restricting to the first detection is what keeps
-            later arcs - time-gap splits, or a second observer acquiring the probe mid-flight
-            - from being pinned to a surface they never touched.
+            this way: the last one falls wherever the Gooding window ends, which may be well
+            above the surface. Restricting to the first detection is what keeps later arcs -
+            time-gap splits, or a second observer acquiring the probe mid-flight - from being
+            pinned to a surface they never touched.
 
     Returns:
         IOD_Result object containing the results of the IOD process.
@@ -423,307 +469,393 @@ def IOD_N_Gooding(
     i_f_times_N_Good_per_probe = {}
     anchor_off_body_disc_per_probe = {}
     gooding_residuals_per_probe = {}
+    solved_arcs_per_probe = {}
 
     optical_collection = observation_manager.optical_collection
     probe_arcs = observation_manager.probe_arcs_dict
 
+    # Cache each observer's camera, rotation model and ephemeris once. The Gooding phase
+    # merges observations from every observer on an arc, so it looks these up by observer.
     list_of_observers = []
     observer_camera_names = {}
+    observer_models = {}
     for observation_set in optical_collection.get_single_observation_sets(pixel_parser):
-        observer_name = observation_set.link_definition.link_end_id(
+        receiver = observation_set.link_definition.link_end_id(
             observable_models_setup.links.LinkEndType.receiver
-        ).body_name
-        if observer_name not in list_of_observers:
-            list_of_observers.append(observer_name)
-        observer_camera_names[observer_name] = observation_set.link_definition.link_end_id(
-            observable_models_setup.links.LinkEndType.receiver
-        ).station_name
+        )
+        observer_name = receiver.body_name
+        if observer_name in observer_models:
+            continue
+        list_of_observers.append(observer_name)
+        observer_camera_names[observer_name] = receiver.station_name
+        observer_body = bodies.get(observer_name)
+        observer_models[observer_name] = {
+            "camera": observer_body.system_models.get_camera(receiver.station_name),
+            "rotation_model": observer_body.rotation_model,
+            "ephemeris": observer_body.ephemeris,
+        }
+    observer_index_by_name = {name: i for i, name in enumerate(list_of_observers)}
 
     for probe_name, arcs in probe_arcs.items():
         print(f"Performing IOD for probe: {probe_name} using N-Gooding's method")
-        # Assume surface departure only at the probe's first detection.
-        earliest_arc_start = arcs[0].arc_start_time
         probe_states = []
         probe_i_f_times = []
         probe_eclipse_percentages = []
         probe_off_disc_flags = []
         probe_gooding_residuals = []
+        probe_solved_arcs = []
 
         for arc in arcs:
-            # Cap only; the arc may end sooner.
+            # Both windows are caps measured from the arc start; the arc may end sooner.
+            gooding_cutoff = arc.arc_start_time + maximum_gooding_duration
             refinement_cutoff = (
                 np.inf if maximum_refinement_duration is None
                 else arc.arc_start_time + maximum_refinement_duration
             )
 
-            # Solve per observer set; the earliest-starting one becomes the arc's state.
-            set_states = []
-            set_refinement_ends = []
-            set_eclipse_percentages = []
-            set_off_disc_flags = []
-            set_gooding_residuals = []
-            for observation_set in sorted(
-                arc.observation_sets,
-                key=lambda s: (
-                    s.observation_times[0].to_float(),
-                    s.observation_times[-1].to_float(),
-                ),
-            ):
-                set_times = np.array([
-                    obs_time.to_float() for obs_time in observation_set.observation_times
-                ])
-                refinement_times = set_times[set_times <= refinement_cutoff]
-                if refinement_times.size == 0:
-                    continue  # Acquired entirely after the cap; the earliest set survives
-
+            # --- Merge every observer's observations on this arc into one table ---
+            merged_times = []
+            merged_pixels = []
+            merged_lines = []
+            merged_inertial_to_camera = []
+            merged_observer_positions = []
+            merged_focal_lengths = []
+            merged_optical_centers = []
+            merged_observer_indices = []
+            all_arc_times = []
+            for observation_set in arc.observation_sets:
                 observer_name = observation_set.link_definition.link_end_id(
                     observable_models_setup.links.LinkEndType.receiver
                 ).body_name
-                camera_name = observer_camera_names[observer_name]
-                camera = bodies.get(observer_name).system_models.get_camera(camera_name)
-                rotation_model = bodies.get(observer_name).rotation_model
-                ephemeris = bodies.get(observer_name).ephemeris
+                observer = observer_models[observer_name]
+                set_times = np.array([
+                    obs_time.to_float() for obs_time in observation_set.observation_times
+                ])
+                all_arc_times.append(set_times)
 
-                observations_values = np.array(
-                    observation_set.list_of_observations
-                )[:number_of_observations_to_use]
-                times = set_times[:number_of_observations_to_use]
-                optical_center = camera.optical_center
-                focal_lengths = camera.focal_lengths
-                pixel_lines = np.concatenate([
-                        (observations_values - optical_center) @ np.linalg.inv(focal_lengths),
-                        np.ones((observations_values.shape[0], 1))
-                ], axis=1)
-                pixel_lines = pixel_lines/np.linalg.norm(pixel_lines, axis=1).reshape(-1, 1)
-                body_fixed_to_inertial = []
-                for i, pixel_line in enumerate(pixel_lines):
-                    body_fixed_to_inertial += [rotation_model.body_fixed_to_inertial_rotation(
-                        times[i]
-                    )]
-                    camera_to_body_fixed = camera.rotation_from_body_fixed_to_camera_frame.T
-                    pixel_lines[i] = body_fixed_to_inertial[i] @ camera_to_body_fixed @ pixel_line
-
-                observer_positions = np.array([ephemeris.cartesian_position(time) for time in times])
-                obs_pos_norm = np.linalg.norm(observer_positions, axis=1)
-                rhos = np.empty(2)
-                limits_rho = [None, None]
-                for i in range(2):
-                    j = i * (len(times) - 1) # Use first and last observation
-                    alpha = np.arccos(np.dot(pixel_lines[j], -observer_positions[j]) / obs_pos_norm[j])
-                    rhos[i] = obs_pos_norm[j] * np.cos(alpha) - np.sqrt(max(
-                        0, surface_radius**2 - obs_pos_norm[j]**2 * np.sin(alpha)**2
-                    ))
-
-                    SURFACE_DISTANCE_TOLERANCE = 0.05
-                    if surface_radius**2 - obs_pos_norm[j]**2 * np.sin(alpha)**2 >= SURFACE_DISTANCE_TOLERANCE**2*surface_radius**2:
-                        limits_rho[i] = rhos[i]
-
-                # A probe that appears while projected on the body's disc must have just left the
-                # surface, so its first range is the near-side intersection rather than a free
-                # parameter. Only the first anchor qualifies: the last one falls wherever
-                # number_of_observations_to_use happens to end, which may be well above the surface.
-                # Restricted to the probe's first detection, since a later arc starts mid-flight and
-                # would be pinned to a surface it never touched.
-                is_first_detection = (
-                    times[0] <= earliest_arc_start + FIRST_DETECTION_TOLERANCE
+                within_window = set_times <= gooding_cutoff
+                if not within_window.any():
+                    continue
+                set_times = set_times[within_window]
+                set_pixels = np.array(observation_set.list_of_observations)[within_window]
+                camera = observer["camera"]
+                set_lines, set_inertial_to_camera = pixels_to_inertial_lines_of_sight(
+                    set_pixels, set_times, camera, observer["rotation_model"]
                 )
-                fix_initial_range = (
-                    assume_surface_departure and limits_rho[0] is not None and is_first_detection
+                set_positions = np.array([
+                    observer["ephemeris"].cartesian_position(time) for time in set_times
+                ])
+                merged_times.append(set_times)
+                merged_pixels.append(set_pixels)
+                merged_lines.append(set_lines)
+                merged_inertial_to_camera.append(set_inertial_to_camera)
+                merged_observer_positions.append(set_positions)
+                merged_focal_lengths.append(
+                    np.broadcast_to(camera.focal_lengths, (set_times.size, 2, 2))
+                )
+                merged_optical_centers.append(
+                    np.broadcast_to(camera.optical_center, (set_times.size, 2))
+                )
+                merged_observer_indices.append(
+                    np.full(set_times.size, observer_index_by_name[observer_name])
                 )
 
-                def get_lambert_states_and_residuals(
-                    initial_and_final_positions: np.ndarray,
-                    is_retrograde: bool
-                ) -> tuple[np.ndarray, np.ndarray]:
-                    lambert = LambertTargeterIzzo(
-                        departure_position = initial_and_final_positions[0],
-                        arrival_position = initial_and_final_positions[-1],
-                        time_of_flight = times[-1] - times[0],
-                        gravitational_parameter = gravitational_parameter,
-                        is_retrograde=is_retrograde,
-                        tolerance=1e-12
-                    )
-                    states = np.empty((times.size, 6))
-                    residuals = np.empty(times.size*2)
-                    for i in range(times.size):
-                        tof = times[i] - times[0]
-                        states[i] = keplerian_to_cartesian(
-                            propagate_kepler_orbit(
-                                cartesian_to_keplerian(
-                                    np.concatenate([
-                                        initial_and_final_positions[0],
-                                        lambert.get_departure_velocity()
-                                    ]),
-                                    gravitational_parameter
-                                ),
-                                tof,
+            times = np.concatenate(merged_times) if merged_times else np.empty(0)
+            if times.size < 3:
+                print(f"Skipping arc of {probe_name}: fewer than 3 observations in window")
+                continue
+
+            # Sort observations by epoch, tie-breaking on observer order so the anchors and
+            # the eclipse average are deterministic regardless of observation-set ordering.
+            observer_indices = np.concatenate(merged_observer_indices)
+            order = np.lexsort((observer_indices, times))
+            times = times[order]
+            pixel_values = np.concatenate(merged_pixels)[order]
+            lines_of_sight = np.concatenate(merged_lines)[order]
+            inertial_to_camera = np.concatenate(merged_inertial_to_camera)[order]
+            observer_positions = np.concatenate(merged_observer_positions)[order]
+            focal_lengths_per_obs = np.concatenate(merged_focal_lengths)[order]
+            optical_centers_per_obs = np.concatenate(merged_optical_centers)[order]
+
+            # Refinement/eclipse window: all observers' epochs up to the cap, deduplicated.
+            refinement_times = np.sort(np.concatenate(all_arc_times))
+            refinement_times = refinement_times[refinement_times <= refinement_cutoff]
+            keep = np.r_[True, np.diff(refinement_times) > EPOCH_TOLERANCE]
+            refinement_times = refinement_times[keep]
+
+            # Anchors are the arc's first and last observations, from whichever observer
+            # holds them; ties resolve to the lowest observer index via the sort above.
+            initial_index = 0
+            final_index = int(np.flatnonzero(times >= times[-1] - EPOCH_TOLERANCE)[0])
+            if times[final_index] <= times[initial_index]:
+                print(f"Skipping arc of {probe_name}: zero-span Gooding window")
+                continue
+            anchor_indices = [initial_index, final_index]
+
+            # Drop the two anchor observations from the residuals: their endpoints are
+            # constructed on the anchor lines of sight, so those rows are structurally zero.
+            observation_mask = np.ones(times.size, dtype=bool)
+            observation_mask[anchor_indices] = False
+            residual_row_mask = np.repeat(observation_mask, 2)
+
+            observer_positions_norm = np.linalg.norm(observer_positions, axis=1)
+            rhos = np.empty(2)
+            limits_rho = [None, None]
+            for k, j in enumerate(anchor_indices):
+                alpha = np.arccos(
+                    np.dot(lines_of_sight[j], -observer_positions[j]) / observer_positions_norm[j]
+                )
+                off_disc = surface_radius**2 - observer_positions_norm[j]**2 * np.sin(alpha)**2
+                rhos[k] = observer_positions_norm[j] * np.cos(alpha) - np.sqrt(max(0, off_disc))
+                if off_disc >= SURFACE_DISTANCE_TOLERANCE**2 * surface_radius**2:
+                    limits_rho[k] = rhos[k]
+
+            # Surface departure pins the initial range only for the probe's first detection;
+            # later arcs start mid-flight and must not be tied to a surface they never touched.
+            fix_initial_range = (
+                assume_surface_departure and limits_rho[0] is not None and arc is arcs[0]
+            )
+
+            def get_lambert_states_and_residuals(
+                initial_and_final_positions: np.ndarray,
+                is_retrograde: bool
+            ) -> tuple[np.ndarray, np.ndarray]:
+                lambert = LambertTargeterIzzo(
+                    departure_position = initial_and_final_positions[0],
+                    arrival_position = initial_and_final_positions[-1],
+                    time_of_flight = times[final_index] - times[initial_index],
+                    gravitational_parameter = gravitational_parameter,
+                    is_retrograde=is_retrograde,
+                    tolerance=1e-12
+                )
+                states = np.empty((times.size, 6))
+                residuals = np.empty(times.size*2)
+                for i in range(times.size):
+                    tof = times[i] - times[initial_index]
+                    states[i] = keplerian_to_cartesian(
+                        propagate_kepler_orbit(
+                            cartesian_to_keplerian(
+                                np.concatenate([
+                                    initial_and_final_positions[0],
+                                    lambert.get_departure_velocity()
+                                ]),
                                 gravitational_parameter
                             ),
-                            gravitational_parameter,
-                        )
-                        relative_position = camera_to_body_fixed.T @ body_fixed_to_inertial[i].T @ (states[i, :3] - observer_positions[i])
-                        if relative_position[2] <= 0:
-                            raise ValueError(f"Relative position z-component is non-positive for observation {i}.")
-                        observation = focal_lengths @ (relative_position[:2]/relative_position[2]) + optical_center
-                        occlusion_penalty = 0.0
-                        if enable_occlusion_penalty:
-                            obs = observer_positions[i]
-                            pos = states[i, :3]
-                            obs_norm = np.linalg.norm(obs)
-                            pos_norm = np.linalg.norm(pos)
-                            cos_sep = np.dot(obs, pos) / (obs_norm * pos_norm)
-                            if cos_sep < 0 or pos_norm < surface_radius:
-                                d = pos - obs
-                                d_norm = np.sqrt(np.dot(d, d))
-                                cos_alpha = np.dot(obs, d) / (obs_norm * d_norm)
-                                cos_alpha = np.clip(cos_alpha, -1.0, 1.0)
-                                min_dist = obs_norm * np.sqrt(max(0.0, 1.0 - cos_alpha ** 2))
-                                clearance = min_dist - surface_radius
-                                if clearance < 0 and cos_sep < 0:  # probe in back hemisphere
-                                    occlusion_penalty = (
-                                        occlusion_penalty_weight
-                                        * (clearance / surface_radius) ** 2
-                                    )
-                                elif pos_norm < surface_radius:  # probe inside asteroid
-                                    sin_sep = (1 - cos_sep ** 2) ** 0.5
-                                    height = pos_norm * sin_sep
-                                    r_height = (surface_radius**2 - height**2) ** 0.5
-                                    occlusion_penalty += (clearance / surface_radius)**2 * (
-                                        r_height - cos_sep * pos_norm
-                                    )/r_height  # probe inside asteroid
-                        pixel_residual = observation - observations_values[i]
-                        # Lengthen along its own direction so the norm grows by exactly the penalty
-                        occlusion_penalty = max(0.0, occlusion_penalty)
-                        residual_norm = np.linalg.norm(pixel_residual)
-                        if occlusion_penalty > 0.0 and residual_norm > 0.0:
-                            pixel_residual = pixel_residual * (
-                                1.0 + occlusion_penalty / residual_norm
-                            )
-                        residuals[i*2:(i+1)*2] = pixel_residual
-                    return states, residuals
-
-                def solve_from(initial_rhos, maximum_iterations: int = 100):
-                    """Damped Gauss-Newton on the (initial, final) range pair.
-
-                    Split out of the enclosing scope so the same solver can be restarted from
-                    different range guesses. The body is unchanged from the single-start version.
-                    """
-                    rhos = np.asarray(initial_rhos, dtype=float).copy()
-                    best_residuals_avg = np.inf
-                    final_states = np.empty((times.size, 6))
-                    best_residuals = np.inf
-                    damping_factor = 1.0
-
-                    new_rhos = rhos.copy()
-                    for i in range(maximum_iterations):
-                        final_initial_pos = observer_positions[[0, -1]] + pixel_lines[[0, -1]] * new_rhos.reshape(-1, 1)
-                        is_retrograde = np.cross(final_initial_pos[0], final_initial_pos[-1])[2] < 0
-                        states, new_residuals = get_lambert_states_and_residuals(final_initial_pos, is_retrograde)
-                        new_residuals = new_residuals[2:-2]
-                        if i == 0:
-                            residuals = new_residuals.copy()
-
-                        if i > 0 and np.linalg.norm(new_residuals) > np.linalg.norm(residuals):
-                            damping_factor *= 0.5
-                        elif np.linalg.norm(new_residuals) <= np.linalg.norm(residuals):
-                            damping_factor = min(damping_factor * 1.5, 1.0)
-                            residuals = new_residuals.copy()
-                            rhos = new_rhos.copy()
-
-                            if np.linalg.norm(residuals) < best_residuals:
-                                best_residuals = np.linalg.norm(residuals)
-                                best_residuals_avg = np.sqrt(np.mean(residuals**2))
-                                final_states = states
-
-                            delta = 0.1
-
-                            def range_partial(direction: np.ndarray) -> np.ndarray:
-                                """Central difference of the residuals along one range component."""
-                                perturbed_residuals = []
-                                for sign in (1.0, -1.0):
-                                    perturbed = rhos + sign * delta * direction
-                                    positions = (
-                                        observer_positions[[0, -1]]
-                                        + pixel_lines[[0, -1]] * perturbed.reshape(-1, 1)
-                                    )
-                                    retrograde = np.cross(positions[0], positions[-1])[2] < 0
-                                    _, difference_residuals = get_lambert_states_and_residuals(
-                                        positions, retrograde
-                                    )
-                                    perturbed_residuals.append(difference_residuals[2:-2])
-                                return (perturbed_residuals[0] - perturbed_residuals[1]) / (2 * delta)
-
-                            d_residuals_d_rhon = range_partial(np.array([0.0, 1.0]))
-                            if fix_initial_range:
-                                # Surface departure pins the first range, leaving a 1D step and
-                                # sparing the two Lambert solves the first partial would cost.
-                                drhos = np.array([0.0, np.linalg.lstsq(
-                                    d_residuals_d_rhon.reshape(-1, 1),
-                                    -residuals,
-                                    rcond=None
-                                )[0][0]])
-                            else:
-                                d_residuals_d_rho0 = range_partial(np.array([1.0, 0.0]))
-                                drhos = np.linalg.lstsq(
-                                    np.stack([d_residuals_d_rho0, d_residuals_d_rhon], axis=1),
-                                    -residuals,
-                                    rcond=None
-                                )[0]
-                        new_rhos = rhos + np.clip(drhos * damping_factor, -10, 10)
-                        if limits_rho[0] is not None:
-                            new_rhos[0] = min(new_rhos[0], limits_rho[0])
-                        if limits_rho[1] is not None:
-                            new_rhos[1] = min(new_rhos[1], limits_rho[1])
-                    return final_states, best_residuals_avg, rhos
-
-                final_states, best_residuals_avg, rhos = solve_from(rhos)
-
-                # Sampled over the refinement arc, which is what the SRP decision applies to
-                percentage_of_eclipse = 0
-                gooding_kepler_elements = cartesian_to_keplerian(final_states[0], gravitational_parameter)
-                for time in refinement_times:
-                    state = keplerian_to_cartesian(
-                        propagate_kepler_orbit(
-                            gooding_kepler_elements, time - times[0], gravitational_parameter
+                            tof,
+                            gravitational_parameter
                         ),
                         gravitational_parameter,
                     )
-                    sun_position = bodies.get("Sun").ephemeris.cartesian_position(time)
-                    if is_in_eclipse(sun_position, state[:3], surface_radius):
-                        percentage_of_eclipse += 1/len(refinement_times)
+                    relative_position = (
+                        inertial_to_camera[i] @ (states[i, :3] - observer_positions[i])
+                    )
+                    if relative_position[2] <= 0:
+                        raise _ProbeBehindCamera(
+                            f"Probe behind camera for observation {i} of {probe_name}."
+                        )
+                    observation = (
+                        focal_lengths_per_obs[i] @ (relative_position[:2]/relative_position[2])
+                        + optical_centers_per_obs[i]
+                    )
+                    occlusion_penalty = 0.0
+                    if enable_occlusion_penalty:
+                        obs = observer_positions[i]
+                        pos = states[i, :3]
+                        obs_norm = np.linalg.norm(obs)
+                        pos_norm = np.linalg.norm(pos)
+                        cos_sep = np.dot(obs, pos) / (obs_norm * pos_norm)
+                        if cos_sep < 0 or pos_norm < surface_radius:
+                            d = pos - obs
+                            d_norm = np.sqrt(np.dot(d, d))
+                            cos_alpha = np.dot(obs, d) / (obs_norm * d_norm)
+                            cos_alpha = np.clip(cos_alpha, -1.0, 1.0)
+                            min_dist = obs_norm * np.sqrt(max(0.0, 1.0 - cos_alpha ** 2))
+                            clearance = min_dist - surface_radius
+                            if clearance < 0 and cos_sep < 0:  # probe in back hemisphere
+                                occlusion_penalty = (
+                                    occlusion_penalty_weight
+                                    * (clearance / surface_radius) ** 2
+                                )
+                            elif pos_norm < surface_radius:  # probe inside asteroid
+                                sin_sep = (1 - cos_sep ** 2) ** 0.5
+                                height = pos_norm * sin_sep
+                                r_height = (surface_radius**2 - height**2) ** 0.5
+                                occlusion_penalty += (clearance / surface_radius)**2 * (
+                                    r_height - cos_sep * pos_norm
+                                )/r_height  # probe inside asteroid
+                    pixel_residual = observation - pixel_values[i]
+                    # Lengthen along its own direction so the norm grows by exactly the penalty
+                    occlusion_penalty = max(0.0, occlusion_penalty)
+                    residual_norm = np.linalg.norm(pixel_residual)
+                    if occlusion_penalty > 0.0 and residual_norm > 0.0:
+                        pixel_residual = pixel_residual * (
+                            1.0 + occlusion_penalty / residual_norm
+                        )
+                    residuals[i*2:(i+1)*2] = pixel_residual
+                return states, residuals
 
-                # Unbounded whenever either anchor line of sight missed the body, so the guess fell
-                # back to the tangent point and the iteration was never clamped by limits_rho.
-                anchor_off_body_disc = any(limit is None for limit in limits_rho)
-
-                set_states.append(final_states[0])
-                set_refinement_ends.append(refinement_times[-1])
-                set_eclipse_percentages.append(percentage_of_eclipse)
-                set_off_disc_flags.append(anchor_off_body_disc)
-                set_gooding_residuals.append(best_residuals_avg)
-                print(
-                    f"\nFinal residuals initial gooding for probe {probe_name}: "
-                    f"{best_residuals_avg:.4f} px"
+            def endpoints_from_ranges(ranges: np.ndarray) -> np.ndarray:
+                """Anchor positions for a given (initial, final) range pair."""
+                return (
+                    observer_positions[anchor_indices]
+                    + lines_of_sight[anchor_indices] * ranges.reshape(-1, 1)
                 )
 
-            # Reduce to one solution per arc: earliest state, worst-case diagnostics.
-            eclipse_percentage = set_eclipse_percentages[0]
-            for next_percentage in set_eclipse_percentages[1:]:
-                # Not 100% accurate, but good enough for the purpose of this. Ideally should
-                # depend on arc lengths.
-                eclipse_percentage = (eclipse_percentage + next_percentage) / 2
+            def clamp_to_limits(ranges: np.ndarray) -> np.ndarray:
+                clamped = ranges.copy()
+                for k in range(2):
+                    if limits_rho[k] is not None:
+                        clamped[k] = min(clamped[k], limits_rho[k])
+                return clamped
 
-            probe_states.append(set_states[0])
-            probe_i_f_times.append((arc.arc_start_time, max(set_refinement_ends)))
-            probe_eclipse_percentages.append(eclipse_percentage)
-            probe_off_disc_flags.append(any(set_off_disc_flags))
-            probe_gooding_residuals.append(max(set_gooding_residuals))
+            def solve_from(initial_rhos, maximum_iterations: int = 100):
+                """Damped Gauss-Newton on the (initial, final) range pair.
+
+                Restartable from different range guesses. Returns None if the seed itself
+                puts the probe behind a camera, so the caller can retry from another seed.
+                """
+                rhos = np.asarray(initial_rhos, dtype=float).copy()
+                best_residuals_avg = np.inf
+                final_states = np.empty((times.size, 6))
+                best_residuals = np.inf
+                damping_factor = 1.0
+                drhos = np.zeros(2)
+                residuals = None
+
+                new_rhos = rhos.copy()
+                for _ in range(maximum_iterations):
+                    endpoints = endpoints_from_ranges(new_rhos)
+                    is_retrograde = np.cross(endpoints[0], endpoints[-1])[2] < 0
+                    try:
+                        states, new_residuals = get_lambert_states_and_residuals(
+                            endpoints, is_retrograde
+                        )
+                    except _ProbeBehindCamera:
+                        if residuals is None:
+                            return None  # seed infeasible; caller retries
+                        damping_factor *= 0.5
+                        new_rhos = clamp_to_limits(rhos + np.clip(drhos * damping_factor, -10, 10))
+                        continue
+                    new_residuals = new_residuals[residual_row_mask]
+                    if residuals is None:
+                        residuals = new_residuals.copy()
+
+                    if np.linalg.norm(new_residuals) > np.linalg.norm(residuals):
+                        damping_factor *= 0.5
+                    else:
+                        damping_factor = min(damping_factor * 1.5, 1.0)
+                        residuals = new_residuals.copy()
+                        rhos = new_rhos.copy()
+
+                        if np.linalg.norm(residuals) < best_residuals:
+                            best_residuals = np.linalg.norm(residuals)
+                            best_residuals_avg = np.sqrt(np.mean(residuals**2))
+                            final_states = states
+
+                        delta = 0.1
+
+                        def range_partial(direction: np.ndarray) -> np.ndarray:
+                            """Difference of the residuals along one range component.
+
+                            Central where both perturbations are feasible, else one-sided
+                            against the current residuals, else zero (no step this axis).
+                            """
+                            perturbed = {}
+                            for sign in (1.0, -1.0):
+                                positions = endpoints_from_ranges(rhos + sign * delta * direction)
+                                retrograde = np.cross(positions[0], positions[-1])[2] < 0
+                                try:
+                                    _, diff = get_lambert_states_and_residuals(
+                                        positions, retrograde
+                                    )
+                                    perturbed[sign] = diff[residual_row_mask]
+                                except _ProbeBehindCamera:
+                                    perturbed[sign] = None
+                            if perturbed[1.0] is not None and perturbed[-1.0] is not None:
+                                return (perturbed[1.0] - perturbed[-1.0]) / (2 * delta)
+                            if perturbed[1.0] is not None:
+                                return (perturbed[1.0] - residuals) / delta
+                            if perturbed[-1.0] is not None:
+                                return (residuals - perturbed[-1.0]) / delta
+                            return np.zeros_like(residuals)
+
+                        d_residuals_d_rhon = range_partial(np.array([0.0, 1.0]))
+                        if fix_initial_range:
+                            # Surface departure pins the first range, leaving a 1D step and
+                            # sparing the two Lambert solves the first partial would cost.
+                            drhos = np.array([0.0, np.linalg.lstsq(
+                                d_residuals_d_rhon.reshape(-1, 1),
+                                -residuals,
+                                rcond=None
+                            )[0][0]])
+                        else:
+                            d_residuals_d_rho0 = range_partial(np.array([1.0, 0.0]))
+                            drhos = np.linalg.lstsq(
+                                np.stack([d_residuals_d_rho0, d_residuals_d_rhon], axis=1),
+                                -residuals,
+                                rcond=None
+                            )[0]
+
+                    step = np.clip(drhos * damping_factor, -10, 10)
+                    new_rhos = clamp_to_limits(rhos + step)
+                    if np.linalg.norm(step) < GOODING_RANGE_STEP_TOLERANCE or damping_factor < 1e-4:
+                        break
+                if residuals is None:
+                    return None
+                return final_states, best_residuals_avg, rhos
+
+            solution = solve_from(rhos)
+            for seed_scale in (0.5, 2.0):
+                if solution is not None:
+                    break
+                solution = solve_from(rhos * seed_scale)
+            if solution is None:
+                print(f"Skipping arc of {probe_name}: Gooding seed infeasible from all starts")
+                continue
+            final_states, best_residuals_avg, rhos = solution
+
+            # Sampled over the refinement arc, which is what the SRP decision applies to
+            percentage_of_eclipse = 0
+            gooding_kepler_elements = cartesian_to_keplerian(
+                final_states[initial_index], gravitational_parameter
+            )
+            for time in refinement_times:
+                state = keplerian_to_cartesian(
+                    propagate_kepler_orbit(
+                        gooding_kepler_elements,
+                        time - times[initial_index],
+                        gravitational_parameter,
+                    ),
+                    gravitational_parameter,
+                )
+                sun_position = bodies.get("Sun").ephemeris.cartesian_position(time)
+                if is_in_eclipse(sun_position, state[:3], surface_radius):
+                    percentage_of_eclipse += 1/len(refinement_times)
+
+            # Unbounded whenever either anchor line of sight missed the body, so the guess fell
+            # back to the tangent point and the iteration was never clamped by limits_rho.
+            anchor_off_body_disc = any(limit is None for limit in limits_rho)
+
+            probe_states.append(final_states[initial_index])
+            probe_i_f_times.append((times[initial_index], refinement_times[-1]))
+            probe_eclipse_percentages.append(percentage_of_eclipse)
+            probe_off_disc_flags.append(anchor_off_body_disc)
+            probe_gooding_residuals.append(best_residuals_avg)
+            probe_solved_arcs.append(arc)
+            print(
+                f"\nFinal residuals initial gooding for probe {probe_name}: "
+                f"{best_residuals_avg:.4f} px"
+            )
+
+        if not probe_solved_arcs:
+            continue  # no arc of this probe yielded a Gooding solution
 
         final_states_N_Good_per_probe[probe_name] = np.concatenate(probe_states)
         i_f_times_N_Good_per_probe[probe_name] = probe_i_f_times
         percentage_of_eclipse_per_probe[probe_name] = probe_eclipse_percentages
         anchor_off_body_disc_per_probe[probe_name] = probe_off_disc_flags
         gooding_residuals_per_probe[probe_name] = probe_gooding_residuals
+        solved_arcs_per_probe[probe_name] = probe_solved_arcs
 
     # Every arc gets the same fixed a priori: J2 from the initial guess, all other
     # coefficients zero, sigmas from Kaula's rule. Arcs are deliberately kept
@@ -785,7 +917,7 @@ def IOD_N_Gooding(
 
             # Phase - 2: Final refinement considering J2 term
             probe_observations = observation_manager.get_single_arc_observation_collection(
-                probe_arcs[probe][i]
+                solved_arcs_per_probe[probe][i]
             )
 
             eps = 1.0e-9

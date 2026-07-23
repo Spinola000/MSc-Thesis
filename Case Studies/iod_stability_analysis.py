@@ -84,7 +84,7 @@ MAX_RANGE = 4500  # meters
 
 # Optional IOD_N_Gooding overlay on stability maps
 ENABLE_IOD_N_GOODING_OVERLAY = True
-IOD_N_GOODING_OBSERVATIONS_TO_USE = 500
+IOD_N_GOODING_DURATION = 3600.0
 IOD_N_GOODING_INITIAL_GUESS_J2 = -0.019
 IOD_N_GOODING_ASSUME_SURFACE_DEPARTURE = True
 IOD_N_GOODING_MAX_DEGREE = 3
@@ -359,10 +359,10 @@ if ENABLE_IOD_N_GOODING_OVERLAY:
         bodies,
         GRAVITATIONAL_PARAMETER,
         R_SMALL_BODY,
-        IOD_N_GOODING_OBSERVATIONS_TO_USE,
         initial_guess_J2=IOD_N_GOODING_INITIAL_GUESS_J2,
         enable_occlusion_penalty=ENABLE_OCCLUSION_PENALTY,
         occlusion_penalty_weight=OCCLUSION_PENALTY_WEIGHT,
+        maximum_gooding_duration=IOD_N_GOODING_DURATION,
         reference_area_srp=PROBE_REFERENCE_AREA if CONSIDER_SRP else None,
         estimate_spherical_harmonics=True,
         maximum_degree_to_estimate=IOD_N_GOODING_MAX_DEGREE,
