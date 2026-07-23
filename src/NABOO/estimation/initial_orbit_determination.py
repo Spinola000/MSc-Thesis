@@ -380,6 +380,52 @@ def pixels_to_inertial_lines_of_sight(
     return lines_of_sight, inertial_to_camera
 
 
+def triangulate_lines_of_sight(
+    directions: np.ndarray,
+    positions: np.ndarray,
+) -> tuple[np.ndarray | None, float]:
+    """Least-squares point minimising the summed squared distance to N lines.
+
+    Solves ``A x = b`` with ``A = sum(I - d_i d_i^T)`` and ``b = sum((I - d_i d_i^T) p_i)``
+    for unit directions ``d_i`` through points ``p_i`` -- a plain linear least-squares fit,
+    since each ``I - d_i d_i^T`` projects onto the plane perpendicular to a line.
+
+    Args:
+        directions: (N, 3) unit line-of-sight vectors.
+        positions: (N, 3) a point on each line (the observer position).
+
+    Returns:
+        A tuple ``(point, min_eigenvalue)``. ``point`` is the (3,) least-squares
+        intersection, or None when ``A`` is rank-deficient (near-parallel lines).
+        ``min_eigenvalue`` is the smallest eigenvalue of ``A``; it is ``1 - cos(theta)``
+        for two rays at parallax ``theta`` and governs the depth conditioning.
+    """
+    projectors = np.eye(3) - directions[:, :, None] * directions[:, None, :]
+    normal_matrix = projectors.sum(axis=0)
+    rhs = np.einsum("nij,nj->i", projectors, positions)
+    min_eigenvalue = float(np.linalg.eigvalsh(normal_matrix)[0])
+    if min_eigenvalue <= 1e-10:
+        return None, min_eigenvalue
+    return np.linalg.solve(normal_matrix, rhs), min_eigenvalue
+
+
+def triangulation_depth_sigma(
+    point: np.ndarray,
+    positions: np.ndarray,
+    sigma_angular: float,
+    min_eigenvalue: float,
+) -> float:
+    """1-sigma position uncertainty [m] of a triangulated point on its weakest axis.
+
+    The normal-equation covariance is ``sigma_perp^2 A^-1`` with ``sigma_perp = sigma_ang
+    * range``, so the worst-constrained (depth) axis carries ``sigma_ang * range /
+    sqrt(min_eigenvalue)``. For two rays this reduces to ``sigma_ang * range /
+    sqrt(1 - cos(theta)) ~= sqrt(2) * sigma_ang * range / sin(theta)``.
+    """
+    max_range = float(np.max(np.linalg.norm(point - positions, axis=1)))
+    return sigma_angular * max_range / np.sqrt(min_eigenvalue)
+
+
 def IOD_N_Gooding(
         observation_manager: OpticalObservationCollectionManager,
         bodies: SystemOfBodies,
@@ -400,6 +446,10 @@ def IOD_N_Gooding(
         kaula_K_zonal: float = 0.084,
         kaula_alpha_zonal: float = 2.08,
         assume_surface_departure: bool = False,
+        use_triangulated_endpoints: bool = False,
+        pixel_noise: float = 0.1,
+        maximum_depth_sigma: float = 1.0,
+        surface_departure_over_triangulation: bool = False,
     ) -> IOD_Result:
     """Perform Initial Orbit Determination (IOD) using N-Gooding's method.
 
@@ -453,6 +503,20 @@ def IOD_N_Gooding(
             above the surface. Restricting to the first detection is what keeps later arcs -
             time-gap splits, or a second observer acquiring the probe mid-flight - from being
             pinned to a surface they never touched.
+        use_triangulated_endpoints: When two or more observers share the arc's first (or
+            last) epoch, fix that endpoint to the point minimising the summed squared
+            distance to their lines of sight instead of estimating a range. If both ends
+            qualify the Gauss-Newton solve is skipped entirely; if one does, only the free
+            end is optimised. Falls back to the estimated range when the geometry is too
+            weak (see maximum_depth_sigma).
+        pixel_noise: Measurement noise [px, 1-sigma] used to size the triangulation depth
+            uncertainty. Only used when use_triangulated_endpoints is True.
+        maximum_depth_sigma: Largest tolerated 1-sigma depth uncertainty [m] of a
+            triangulated endpoint. Beyond this the endpoint is estimated as a range
+            instead. Only used when use_triangulated_endpoints is True.
+        surface_departure_over_triangulation: At a first-detection start seen by several
+            observers, prefer the surface-intersection pin over triangulation. Default
+            False, i.e. triangulation (a measurement) wins over the surface assumption.
 
     Returns:
         IOD_Result object containing the results of the IOD process.
@@ -570,6 +634,7 @@ def IOD_N_Gooding(
             observer_indices = np.concatenate(merged_observer_indices)
             order = np.lexsort((observer_indices, times))
             times = times[order]
+            observer_indices = observer_indices[order]
             pixel_values = np.concatenate(merged_pixels)[order]
             lines_of_sight = np.concatenate(merged_lines)[order]
             inertial_to_camera = np.concatenate(merged_inertial_to_camera)[order]
@@ -592,12 +657,6 @@ def IOD_N_Gooding(
                 continue
             anchor_indices = [initial_index, final_index]
 
-            # Drop the two anchor observations from the residuals: their endpoints are
-            # constructed on the anchor lines of sight, so those rows are structurally zero.
-            observation_mask = np.ones(times.size, dtype=bool)
-            observation_mask[anchor_indices] = False
-            residual_row_mask = np.repeat(observation_mask, 2)
-
             observer_positions_norm = np.linalg.norm(observer_positions, axis=1)
             rhos = np.empty(2)
             limits_rho = [None, None]
@@ -615,6 +674,47 @@ def IOD_N_Gooding(
             fix_initial_range = (
                 assume_surface_departure and limits_rho[0] is not None and arc is arcs[0]
             )
+
+            # Triangulate an anchor whose epoch is shared by several observers, fixing that
+            # endpoint to their least-squares intersection instead of estimating a range.
+            fixed_initial_position = None
+            fixed_final_position = None
+            if use_triangulated_endpoints:
+                def triangulated_endpoint(anchor_epoch):
+                    """Triangulated position at an anchor epoch, or None if too weak."""
+                    group = np.flatnonzero(np.abs(times - anchor_epoch) <= EPOCH_TOLERANCE)
+                    if np.unique(observer_indices[group]).size < 2:
+                        return None
+                    point, min_eigenvalue = triangulate_lines_of_sight(
+                        lines_of_sight[group], observer_positions[group]
+                    )
+                    if point is None or np.linalg.norm(point) <= surface_radius:
+                        return None
+                    focal_px = np.min(
+                        np.diagonal(focal_lengths_per_obs[group], axis1=1, axis2=2)
+                    )
+                    depth_sigma = triangulation_depth_sigma(
+                        point, observer_positions[group], pixel_noise / focal_px, min_eigenvalue
+                    )
+                    return point if depth_sigma <= maximum_depth_sigma else None
+
+                fixed_final_position = triangulated_endpoint(times[final_index])
+                if not (fix_initial_range and surface_departure_over_triangulation):
+                    fixed_initial_position = triangulated_endpoint(times[initial_index])
+                    if fixed_initial_position is not None:
+                        fix_initial_range = False  # triangulation supersedes the surface pin
+
+            # Estimate a range for each end unless it is fixed. A fixed end is either a
+            # surface pin (still on its line of sight) or a triangulated position (off it):
+            # only the on-line anchors give structurally-zero rows to drop from residuals.
+            free_initial = fixed_initial_position is None and not fix_initial_range
+            free_final = fixed_final_position is None
+            observation_mask = np.ones(times.size, dtype=bool)
+            if fixed_initial_position is None:
+                observation_mask[initial_index] = False
+            if fixed_final_position is None:
+                observation_mask[final_index] = False
+            residual_row_mask = np.repeat(observation_mask, 2)
 
             def get_lambert_states_and_residuals(
                 initial_and_final_positions: np.ndarray,
@@ -695,11 +795,19 @@ def IOD_N_Gooding(
                 return states, residuals
 
             def endpoints_from_ranges(ranges: np.ndarray) -> np.ndarray:
-                """Anchor positions for a given (initial, final) range pair."""
-                return (
+                """Anchor positions for a given (initial, final) range pair.
+
+                Fixed (triangulated) endpoints override the range on their axis.
+                """
+                endpoints = (
                     observer_positions[anchor_indices]
                     + lines_of_sight[anchor_indices] * ranges.reshape(-1, 1)
                 )
+                if fixed_initial_position is not None:
+                    endpoints[0] = fixed_initial_position
+                if fixed_final_position is not None:
+                    endpoints[1] = fixed_final_position
+                return endpoints
 
             def clamp_to_limits(ranges: np.ndarray) -> np.ndarray:
                 clamped = ranges.copy()
@@ -779,22 +887,19 @@ def IOD_N_Gooding(
                                 return (residuals - perturbed[-1.0]) / delta
                             return np.zeros_like(residuals)
 
-                        d_residuals_d_rhon = range_partial(np.array([0.0, 1.0]))
-                        if fix_initial_range:
-                            # Surface departure pins the first range, leaving a 1D step and
-                            # sparing the two Lambert solves the first partial would cost.
-                            drhos = np.array([0.0, np.linalg.lstsq(
-                                d_residuals_d_rhon.reshape(-1, 1),
-                                -residuals,
-                                rcond=None
-                            )[0][0]])
-                        else:
-                            d_residuals_d_rho0 = range_partial(np.array([1.0, 0.0]))
-                            drhos = np.linalg.lstsq(
-                                np.stack([d_residuals_d_rho0, d_residuals_d_rhon], axis=1),
-                                -residuals,
-                                rcond=None
-                            )[0]
+                        # One Jacobian column per free range; a fixed end (surface pin or
+                        # triangulated position) takes no step and costs no Lambert solves.
+                        free_axes = [a for a, free in enumerate((free_initial, free_final)) if free]
+                        columns = []
+                        for axis in free_axes:
+                            direction = np.zeros(2)
+                            direction[axis] = 1.0
+                            columns.append(range_partial(direction))
+                        free_step = np.linalg.lstsq(
+                            np.stack(columns, axis=1), -residuals, rcond=None
+                        )[0]
+                        drhos = np.zeros(2)
+                        drhos[free_axes] = free_step
 
                     step = np.clip(drhos * damping_factor, -10, 10)
                     new_rhos = clamp_to_limits(rhos + step)
@@ -804,15 +909,36 @@ def IOD_N_Gooding(
                     return None
                 return final_states, best_residuals_avg, rhos
 
-            solution = solve_from(rhos)
-            for seed_scale in (0.5, 2.0):
-                if solution is not None:
-                    break
-                solution = solve_from(rhos * seed_scale)
-            if solution is None:
-                print(f"Skipping arc of {probe_name}: Gooding seed infeasible from all starts")
-                continue
-            final_states, best_residuals_avg, rhos = solution
+            if not free_initial and not free_final:
+                # Both endpoints fixed by triangulation: no ranges to fit, so one Lambert
+                # solve per branch. The retrograde heuristic cannot be corrected by
+                # iteration here, so try both and keep the lower-residual solution.
+                best_solution = None
+                for is_retrograde in (False, True):
+                    try:
+                        states, residuals = get_lambert_states_and_residuals(
+                            endpoints_from_ranges(rhos), is_retrograde
+                        )
+                    except _ProbeBehindCamera:
+                        continue
+                    residuals = residuals[residual_row_mask]
+                    residuals_avg = np.sqrt(np.mean(residuals**2))
+                    if best_solution is None or residuals_avg < best_solution[1]:
+                        best_solution = (states, residuals_avg)
+                if best_solution is None:
+                    print(f"Skipping arc of {probe_name}: triangulated endpoints behind camera")
+                    continue
+                final_states, best_residuals_avg = best_solution
+            else:
+                solution = solve_from(rhos)
+                for seed_scale in (0.5, 2.0):
+                    if solution is not None:
+                        break
+                    solution = solve_from(rhos * seed_scale)
+                if solution is None:
+                    print(f"Skipping arc of {probe_name}: Gooding seed infeasible from all starts")
+                    continue
+                final_states, best_residuals_avg, rhos = solution
 
             # Sampled over the refinement arc, which is what the SRP decision applies to
             percentage_of_eclipse = 0
