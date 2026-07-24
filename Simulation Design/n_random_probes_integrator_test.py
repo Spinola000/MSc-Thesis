@@ -70,7 +70,7 @@ probe_initial_states = {
         gen_rnd_surface_initial_states(
             number_of_initial_states=number_of_probes,
             surface_radius=R_small_body,
-            latitude_range= 90,
+            latitude_range= (-90, 90),
             longitude_range=(-180, 180),
             speed_mean=0.1,
             speed_std=0.02,
