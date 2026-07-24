@@ -959,7 +959,7 @@ inverse_apriori_covariance_per_type = {
     parameters_setup.EstimatableParameterTypes.gravitational_parameter_type: lambda: [((gravitational_parameter_IOD[1]*1e1)**-2)],
     parameters_setup.EstimatableParameterTypes.initial_body_state_type: lambda: ((gravitational_parameter_IOD[3][:6]*1e-3)**-2),
     parameters_setup.EstimatableParameterTypes.arc_wise_initial_body_state_type:
-        lambda: [50**-2]*3 + [0.1**-2]*3,
+        lambda: [500**-2]*3 + [1**-2]*3,
     parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type:
         lambda: (1e-0*get_kaula_rule_coefficients(
             maximum_degree=maximum_degree_to_estimate,
@@ -1056,7 +1056,7 @@ for probe, res in res_per_probe_ini.items():
     res_per_probe_ini_avg[probe] = np.average(res, axis = 0)[est_out.best_iteration]/np.sqrt(2)
 # %% Get apriori covariance matrix for the estimation.
 inverse_apriori_covariance_per_type[parameters_setup.EstimatableParameterTypes.initial_body_state_type] = lambda: ((gravitational_parameter_IOD[3][:6]*1e1)**-2)
-inverse_apriori_covariance_per_type[parameters_setup.EstimatableParameterTypes.arc_wise_initial_body_state_type] = lambda: [50**-2]*3 + [0.1**-2]*3
+inverse_apriori_covariance_per_type[parameters_setup.EstimatableParameterTypes.arc_wise_initial_body_state_type] = lambda: [500**-2]*3 + [1**-2]*3
 inverse_apriori_covariance_per_type[
     parameters_setup.EstimatableParameterTypes.gravitational_parameter_type
 ] = lambda: [((gravitational_parameter_IOD[1]*1e3)**-2)]
