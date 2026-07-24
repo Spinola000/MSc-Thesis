@@ -4,57 +4,54 @@ Test the estimation pipeline for estimating J2 of an asteroid, while helping the
 development of the NABOO tool.
 """
 # %% Imports
-import numpy as np
 from time import time
 
-from tudatpy.astro.time_representation import DateTime
+import numpy as np
 from tudatpy.astro.element_conversion import (
     cartesian_to_keplerian,
-    keplerian_to_cartesian_elementwise
+    keplerian_to_cartesian_elementwise,
 )
-from tudatpy.interface import spice
-from tudatpy.dynamics import environment_setup
-from tudatpy.dynamics import propagation_setup
-from tudatpy.dynamics import parameters_setup
+from tudatpy.astro.time_representation import DateTime
+from tudatpy.dynamics import environment_setup, parameters_setup, propagation_setup
 from tudatpy.dynamics.environment_setup.vehicle_systems import pinhole_camera
-
-from tudatpy.estimation import observable_models_setup
+from tudatpy.estimation import estimation_analysis, observable_models_setup, observations
 from tudatpy.estimation.observations import observations_processing
-from tudatpy.estimation import observations
-from tudatpy.estimation import estimation_analysis
+from tudatpy.interface import spice
 
 from NABOO import DATA_DIR
 from NABOO.data_processing.data_handling import (
-    load_all_spice_kernels,
-    get_data_per_harmonic_parameter,
-    get_pixel_residuals_per_probe,
     OpticalObservationCollectionManager,
     get_arc_short_string,
-)
-from NABOO.simulation.simulation_inputs import (
-    gen_rnd_surface_initial_states,
-    create_single_acceleration_propagator_settings,
+    get_data_per_harmonic_parameter,
+    get_pixel_residuals_per_probe,
+    load_all_spice_kernels,
 )
 from NABOO.data_processing.plotting import (
-    plot_arc_removal_analysis_single_observer, plot_covariance_matrix, plot_pixel_coordinates, plot_pixel_coordinates_accepted_rejected_arcs,
+    plot_arc_removal_analysis_single_observer,
+    plot_covariance_matrix,
+    plot_pixel_coordinates,
+    plot_pixel_coordinates_accepted_rejected_arcs,
     plot_pixel_coordinates_grouped_arcs,
     plot_pixels_residuals_history,
-    trajectory_3d,
-    trajectory_3d_no_identification,
     plot_spherical_harmonics_SNR,
     plot_spherical_harmonics_true_to_formal_error_ratio,
+    trajectory_3d,
+    trajectory_3d_no_identification,
 )
 from NABOO.estimation.estimation_input import (
-    perturb_parameter_set,
     get_inverse_apriori_covariance_matrix,
     get_kaula_rule_coefficients,
+    perturb_parameter_set,
 )
 from NABOO.estimation.initial_orbit_determination import (
-    estimate_gravitational_parameter_and_observer_states,
     IOD_N_Gooding,
+    estimate_gravitational_parameter_and_observer_states,
 )
-
 from NABOO.simulation.observation_simulators import SimpleCameraPixelsSimulator
+from NABOO.simulation.simulation_inputs import (
+    create_single_acceleration_propagator_settings,
+    gen_rnd_surface_initial_states,
+)
 
 start_time = time()
 # %% Create a random generator
