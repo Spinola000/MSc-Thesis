@@ -241,6 +241,11 @@ class OpticalObservationArcInfo:
             )
         return None
 
+    @property
+    def length(self) -> float:
+        """Return the length of the arc in seconds."""
+        return self.arc_end_time - self.arc_start_time
+
 @dataclass(slots=True)
 class OpticalObservationCollectionManager:
     """Class to manage a collection of optical observation arcs."""
