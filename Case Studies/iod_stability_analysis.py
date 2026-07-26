@@ -33,6 +33,7 @@ from NABOO.data_processing.data_handling import (
     load_all_spice_kernels,
     OpticalObservationCollectionManager,
 )
+from NABOO.data_processing.plotting import plot_IOD_errors_per_arc_length
 from NABOO.simulation.simulation_inputs import (
     gen_rnd_surface_initial_states,
 )
@@ -84,7 +85,7 @@ MAX_RANGE = 4500  # meters
 
 # Optional IOD_N_Gooding overlay on stability maps
 ENABLE_IOD_N_GOODING_OVERLAY = True
-IOD_N_GOODING_DURATION = 3600.0
+IOD_N_GOODING_DURATION = 10000
 IOD_N_GOODING_INITIAL_GUESS_J2 = -0.019
 IOD_N_GOODING_ASSUME_SURFACE_DEPARTURE = True
 IOD_N_GOODING_MAX_DEGREE = 3
@@ -913,6 +914,13 @@ if ENABLE_IOD_N_GOODING_OVERLAY:
     print("=" * 80)
     for probe_name, arc_errors in IOD_errors_per_probe_mags.items():
         print(f"{probe_name}: {arc_errors}")
+
+    fig, ax, IOD_errors_per_arc = plot_IOD_errors_per_arc_length(
+        iod_gooding_output,
+        optical_observations_manager,
+        bodies,
+    )
+    fig.show()
 
 # %% ==============================================================================
 # SUMMARY
