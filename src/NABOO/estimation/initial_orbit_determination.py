@@ -324,13 +324,13 @@ def is_in_eclipse(source_position: np.ndarray, target_position: np.ndarray, cent
 @dataclass(slots = True)
 class IOD_Result:
     """Data class to hold the results of the IOD process."""
-    initial_times_per_probe: dict[str, list[float]] = field(default_factory=dict)
-    initial_states_per_probe: dict[str, np.ndarray] = field(default_factory=dict)
-    final_states_N_Good_per_probe: dict[str, np.ndarray] = field(default_factory=dict)
-    residuals_std_per_probe: dict[str, float] = field(default_factory=dict)
-    state_std_per_probe: dict[str, np.ndarray] = field(default_factory=dict)
-    percentage_of_eclipse_per_probe: dict[str, list[float]] = field(default_factory=dict)
-    gooding_residuals_per_probe: dict[str, list[float]] = field(default_factory=dict)
+    initial_times_per_arc: dict[str, float] = field(default_factory=dict)
+    initial_states_per_arc: dict[str, np.ndarray] = field(default_factory=dict)
+    final_states_N_Good_per_arc: dict[str, np.ndarray] = field(default_factory=dict)
+    residuals_std_per_arc: dict[str, float] = field(default_factory=dict)
+    state_std_per_arc: dict[str, np.ndarray] = field(default_factory=dict)
+    percentage_of_eclipse_per_arc: dict[str, float] = field(default_factory=dict)
+    gooding_residuals_per_arc: dict[str, float] = field(default_factory=dict)
 
 
 def pixels_to_inertial_lines_of_sight(
@@ -512,14 +512,14 @@ def IOD_N_Gooding(
     Returns:
         IOD_Result object containing the results of the IOD process.
     """
-    initial_states_per_probe = {}
-    state_std_per_probe = {}
-    residuals_std_per_probe = {}
-    initial_times_per_probe = {}
+    initial_states_per_arc = {}
+    state_std_per_arc = {}
+    residuals_std_per_arc = {}
+    initial_times_per_arc = {}
 
-    final_states_N_Good_per_probe = {}
-    percentage_of_eclipse_per_probe = {}
-    gooding_residuals_per_probe = {}
+    final_states_N_Good_per_arc = {}
+    percentage_of_eclipse_per_arc = {}
+    gooding_residuals_per_arc = {}
 
     optical_collection = observation_manager.optical_collection
 
@@ -592,8 +592,7 @@ def IOD_N_Gooding(
             for name, entry in observations_per_observer.items()
         }
         if sum(e["times"].size for e in observations_per_observer.values()) < 3:
-            print(f"Skipping arc of {probe_name}: fewer than 3 observations in window")
-            continue
+            raise RuntimeError(f"Not enough observations for probe {probe_name} in arc {arc_label}")
 
         # Refinement/eclipse window: all observers' epochs up to the cap, deduplicated.
         refinement_times = np.sort(np.concatenate(all_arc_times))
@@ -618,8 +617,7 @@ def IOD_N_Gooding(
          initial_position, initial_line) = anchor(all_times.min())
         final_name, final_k, final_time, final_position, final_line = anchor(all_times.max())
         if final_time <= initial_time:
-            print(f"Skipping arc of {probe_name}: zero-span Gooding window")
-            continue
+            raise RuntimeError(f"Probe {probe_name} arc {arc_label} has non-positive duration")
 
         rhos = np.empty(2)
         limits_rho = [None, None]
@@ -879,8 +877,10 @@ def IOD_N_Gooding(
                 if best_solution is None or residuals_avg < best_solution[1]:
                     best_solution = (state, residuals_avg)
             if best_solution is None:
-                print(f"Skipping arc of {probe_name}: triangulated endpoints behind camera")
-                continue
+                raise RuntimeError(
+                    f"Failed to converge Gooding for probe {probe_name} arc {arc_label}."
+                    " All arcs put the probe behind a camera at one end or the other."
+                )
             gooding_initial_state, best_residuals_avg = best_solution
         else:
             solution = solve_from(rhos)
@@ -889,8 +889,7 @@ def IOD_N_Gooding(
                     break
                 solution = solve_from(rhos * seed_scale)
             if solution is None:
-                print(f"Skipping arc of {probe_name}: Gooding seed infeasible from all starts")
-                continue
+                raise RuntimeError(f"Failed to converge Gooding for probe {probe_name} arc {arc_label}")
             gooding_initial_state, best_residuals_avg, rhos = solution
 
         # Sampled over the refinement arc, which is what the SRP decision applies to
@@ -915,16 +914,9 @@ def IOD_N_Gooding(
         # the same per-probe entries, keeping each probe's arrays ordered by arc.
         i_time = initial_time
         f_time = refinement_times[-1]
-        if probe_name in final_states_N_Good_per_probe:
-            final_states_N_Good_per_probe[probe_name] = np.append(
-                final_states_N_Good_per_probe[probe_name], gooding_initial_state
-            )
-            percentage_of_eclipse_per_probe[probe_name].append(percentage_of_eclipse)
-            gooding_residuals_per_probe[probe_name].append(best_residuals_avg)
-        else:
-            final_states_N_Good_per_probe[probe_name] = gooding_initial_state
-            percentage_of_eclipse_per_probe[probe_name] = [percentage_of_eclipse]
-            gooding_residuals_per_probe[probe_name] = [best_residuals_avg]
+        final_states_N_Good_per_arc[arc_label] = gooding_initial_state
+        percentage_of_eclipse_per_arc[arc_label] = percentage_of_eclipse
+        gooding_residuals_per_arc[arc_label] = best_residuals_avg
         print(
             f"Final residuals initial gooding for probe {probe_name}: "
             f"{best_residuals_avg:.4f} px"
@@ -1162,16 +1154,11 @@ def IOD_N_Gooding(
             estimation_output = estimator.perform_estimation(estimation_input)
         except RuntimeError as e:
             print(f"Refined estimation failed for probe {probe_name} at time {i_time}: {e}")
-            if probe_name in initial_states_per_probe:
-                initial_states_per_probe[probe_name] = np.append(initial_states_per_probe[probe_name], gooding_initial_state)
-                initial_times_per_probe[probe_name] += [i_time]
-                residuals_std_per_probe[probe_name] += [np.nan]
-                state_std_per_probe[probe_name] = np.append(state_std_per_probe[probe_name], np.full(6, np.nan))
-            else:
-                initial_states_per_probe[probe_name] = gooding_initial_state
-                initial_times_per_probe[probe_name] = [i_time]
-                residuals_std_per_probe[probe_name] = [np.nan]
-                state_std_per_probe[probe_name] = np.full(6, np.nan)
+            initial_states_per_arc[arc_label] = gooding_initial_state
+            initial_times_per_arc[arc_label] = i_time
+            residuals_std_per_arc[arc_label] = np.nan
+            state_std_per_arc[arc_label] = np.full(6, np.nan)
+            print(f"!!!Using results from Gooding directly!!!")
             continue
 
         # Debug check: flag states where the line of sight from an observer to the
@@ -1210,7 +1197,7 @@ def IOD_N_Gooding(
             for time, state in refined_state_history.items()
         ]
         if eclipse_flags:
-            percentage_of_eclipse_per_probe[probe_name][-1] = float(np.mean(eclipse_flags))
+            percentage_of_eclipse_per_arc[arc_label] = float(np.mean(eclipse_flags))
 
         if estimate_cosine_block:
             cosine_start, cosine_size = parameters_to_estimate.indices_for_parameter_type((
@@ -1232,23 +1219,18 @@ def IOD_N_Gooding(
                 f"Sine coefficient estimates for probe {probe_name}: "
                 f"{estimation_output.final_parameters[sine_start:sine_start + sine_size]}\n"
             )
-        if probe_name in initial_states_per_probe:
-            initial_states_per_probe[probe_name] = np.append(initial_states_per_probe[probe_name], estimation_output.final_parameters[:6])
-            initial_times_per_probe[probe_name] += [i_time]
-            residuals_std_per_probe[probe_name] += [np.std(estimation_output.final_residuals)]
-            state_std_per_probe[probe_name] = np.append(state_std_per_probe[probe_name], estimation_output.formal_errors[:6])
-        else:
-            initial_states_per_probe[probe_name] = estimation_output.final_parameters[:6]
-            initial_times_per_probe[probe_name] = [i_time]
-            residuals_std_per_probe[probe_name] = [np.std(estimation_output.final_residuals)]
-            state_std_per_probe[probe_name] = estimation_output.formal_errors[:6]
+
+        initial_states_per_arc[arc_label] = estimation_output.final_parameters[:6]
+        initial_times_per_arc[arc_label] = i_time
+        residuals_std_per_arc[arc_label] = np.std(estimation_output.final_residuals)
+        state_std_per_arc[arc_label] = estimation_output.formal_errors[:6]
 
     return IOD_Result(
-        initial_times_per_probe=initial_times_per_probe,
-        initial_states_per_probe=initial_states_per_probe,
-        final_states_N_Good_per_probe=final_states_N_Good_per_probe,
-        residuals_std_per_probe=residuals_std_per_probe,
-        state_std_per_probe=state_std_per_probe,
-        percentage_of_eclipse_per_probe=percentage_of_eclipse_per_probe,
-        gooding_residuals_per_probe=gooding_residuals_per_probe,
+        initial_states_per_arc=initial_states_per_arc,
+        initial_times_per_arc=initial_times_per_arc,
+        residuals_std_per_arc=residuals_std_per_arc,
+        state_std_per_arc=state_std_per_arc,
+        final_states_N_Good_per_arc=final_states_N_Good_per_arc,
+        percentage_of_eclipse_per_arc=percentage_of_eclipse_per_arc,
+        gooding_residuals_per_arc=gooding_residuals_per_arc
     )

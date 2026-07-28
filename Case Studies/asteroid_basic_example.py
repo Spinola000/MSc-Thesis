@@ -28,9 +28,9 @@ from NABOO.data_processing.data_handling import (
 )
 from NABOO.data_processing.plotting import (
     plot_arc_removal_analysis_single_observer,
+    plot_covariance_matrix,
     plot_IOD_errors_per_arc_length,
     plot_kepler_deviation_per_arc,
-    plot_covariance_matrix,
     plot_pixel_coordinates,
     plot_pixel_coordinates_accepted_rejected_arcs,
     plot_pixel_coordinates_grouped_arcs,
@@ -74,7 +74,7 @@ optical_center = (1296.0, 1096.0) # px
 
 # Settings for PROBES/Optical targets.
 number_of_random_hopping_targets = 100
-n_observers = 2
+n_observers = 1
 time_separation_between_probes = 150.1111111 # seconds
 time_until_first_launch = 10 # seconds, due to interpolation errors
 minimum_number_of_observations = 50
@@ -563,24 +563,6 @@ for arc in optical_observations_manager:
         )
 
 # %%
-# Merge overlapping arcs from different observers:
-for probe, arc_times in probe_initial_final_times.items():
-    probe_initial_final_times[probe] = sorted(arc_times, key=lambda x: x[0])
-    new_times = []
-    for i in range(len(probe_initial_final_times[probe])):
-        if i == 0:
-            new_times.append(probe_initial_final_times[probe][i])
-        else:
-            if probe_initial_final_times[probe][i][0] <= new_times[-1][1]:
-                new_times[-1] = (
-                    new_times[-1][0],
-                    max(new_times[-1][1], probe_initial_final_times[probe][i][1])
-                )
-            else:
-                new_times.append(probe_initial_final_times[probe][i])
-    probe_initial_final_times[probe] = new_times
-
-# %%
 # Save true initial states and IOD N Gooding
 true_probe_initial_states = {}
 for probe, arc_times in probe_initial_final_times.items():
@@ -602,46 +584,43 @@ results_N_Gooding_IOD = IOD_N_Gooding(
     maximum_degree_to_estimate=3,
     maximum_order_to_estimate=3,
     assume_surface_departure=True,
+    use_triangulated_endpoints=True,
 )
 
 probe_initial_states = {}
-for probe, i_f_times in probe_initial_final_times.items():
-    probe_initial_states[probe] = np.empty(len(i_f_times)*6)
-    for i, (initial_time, _) in enumerate(i_f_times):
-        IOD_initial_times = np.array(results_N_Gooding_IOD.initial_times_per_probe[probe])
-        closest_time_index = np.argmin(np.abs(IOD_initial_times - initial_time))
-        probe_initial_states[probe][i*6:(i+1)*6] = results_N_Gooding_IOD.initial_states_per_probe[probe][
-            closest_time_index*6:(closest_time_index+1)*6
-        ]
-
-IOD_errors_per_probe = {}
-IOD_N_Gooding_pure_errors_per_probe = {}
-for probe, state in true_probe_initial_states.items():
-    IOD_errors_per_probe[probe] = probe_initial_states[probe] - true_probe_initial_states[probe]
-    IOD_N_Gooding_pure_errors_per_probe[probe] = (
-        results_N_Gooding_IOD.final_states_N_Good_per_probe[probe] - true_probe_initial_states[probe]
+for arc_label, arc in optical_observations_manager.arc_dict.items():
+    probe = arc.observed_body
+    if probe not in probe_initial_states:
+        probe_initial_states[probe] = np.empty(len(probe_initial_final_times[probe])*6)
+    i = optical_observations_manager.probe_arcs_dict[probe].index(arc)
+    probe_initial_states[probe][i*6:(i+1)*6] = (
+        results_N_Gooding_IOD.initial_states_per_arc[arc_label]
     )
 
-IOD_errors_per_probe_mags = {}
-IOD_N_Gooding_pure_errors_per_probe_mags = {}
-for probe, error in IOD_errors_per_probe.items():
-    number_of_arcs = len(probe_initial_final_times[probe])
-    IOD_errors_per_probe_mags[probe] = []
-    IOD_N_Gooding_pure_errors_per_probe_mags[probe] = []
-    for i in range(number_of_arcs):
-        IOD_errors_per_probe_mags[probe].append(
-            (
-                np.linalg.norm(error[i*6:i*6+3]),
-                np.linalg.norm(error[i*6+3:i*6+6])
-            )
-        )
-        IOD_N_Gooding_pure_errors_per_probe_mags[probe].append(
-            (
-                np.linalg.norm(IOD_N_Gooding_pure_errors_per_probe[probe][i*6:i*6+3]),
-                np.linalg.norm(IOD_N_Gooding_pure_errors_per_probe[probe][i*6+3:i*6+6])
-            )
-        )
-fig, ax, IOD_errors_per_arc = plot_IOD_errors_per_arc_length(
+IOD_errors_per_arc = {}
+IOD_N_Gooding_errors_per_arc = {}
+for arc_label, arc in optical_observations_manager.arc_dict.items():
+    probe = arc.observed_body
+    i = optical_observations_manager.probe_arcs_dict[probe].index(arc)
+    IOD_errors_per_arc[arc_label] = (
+        results_N_Gooding_IOD.initial_states_per_arc[arc_label]
+        - true_probe_initial_states[probe][i*6:(i+1)*6]
+    )
+    IOD_N_Gooding_errors_per_arc[arc_label] = (
+        results_N_Gooding_IOD.final_states_N_Good_per_arc[arc_label]
+        - true_probe_initial_states[probe][i*6:(i+1)*6]
+    )
+
+IOD_errors_per_arc_mags = {
+    arc_label: (np.linalg.norm(error[:3]), np.linalg.norm(error[3:]))
+    for arc_label, error in IOD_errors_per_arc.items()
+}
+IOD_N_Gooding_errors_per_arc_mags = {
+    arc_label: (np.linalg.norm(error[:3]), np.linalg.norm(error[3:]))
+    for arc_label, error in IOD_N_Gooding_errors_per_arc.items()
+}
+
+fig, ax, IOD_errors_and_lengths_per_arc = plot_IOD_errors_per_arc_length(
     results_N_Gooding_IOD,
     optical_observations_manager,
     bodies,
@@ -702,11 +681,14 @@ if maximum_degree_to_estimate >= 2 and maximum_order_to_estimate >= 1:
         maximum_order=maximum_order_to_estimate,
     )]
 
-eclipse_percentage_per_probe = results_N_Gooding_IOD.percentage_of_eclipse_per_probe
+eclipse_percentage_per_arc = results_N_Gooding_IOD.percentage_of_eclipse_per_arc
+probes_to_estimate_srp = set()
 if consider_srp:
-    for probe in observed_probes:
-        if np.any(np.array(eclipse_percentage_per_probe[probe]) < discard_eclipse_percentage):
-            parameter_settings += [parameters_setup.radiation_pressure_coefficient(probe)]
+    for arc_label, arc in optical_observations_manager.arc_dict.items():
+        if eclipse_percentage_per_arc[arc_label] < discard_eclipse_percentage:
+            probes_to_estimate_srp.add(arc.observed_body)
+for probe in probes_to_estimate_srp:
+    parameter_settings += [parameters_setup.radiation_pressure_coefficient(probe)]
 
 parameters_to_estimate = parameters_setup.create_parameter_set(
     parameter_settings,
@@ -732,10 +714,8 @@ if maximum_degree_to_estimate >= 2 and maximum_order_to_estimate >= 1:
         maximum_order=maximum_order_to_estimate,
     )]
 
-if consider_srp:
-    for probe in observed_probes:
-        if np.any(np.array(eclipse_percentage_per_probe[probe]) < discard_eclipse_percentage):
-            covariance_parameter_settings += [parameters_setup.radiation_pressure_coefficient(probe)]
+for probe in probes_to_estimate_srp:
+    covariance_parameter_settings += [parameters_setup.radiation_pressure_coefficient(probe)]
 
 covariance_parameters_to_estimate = parameters_setup.create_parameter_set(
     covariance_parameter_settings,

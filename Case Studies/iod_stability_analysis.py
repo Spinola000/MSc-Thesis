@@ -487,7 +487,7 @@ def compute_residuals_for_range_pair(
 
 def get_iod_overlay_data_for_arc(
     iod_output,
-    probe_name,
+    arc_id,
     arc_start_time,
     arc_end_time,
     observer_ephemeris,
@@ -496,15 +496,10 @@ def get_iod_overlay_data_for_arc(
     """Get IOD-based rho pair and error magnitudes for a given arc."""
     if iod_output is None:
         return None
-    if probe_name not in iod_output.initial_times_per_probe:
+    if arc_id not in iod_output.initial_states_per_arc:
         return None
 
-    iod_initial_times = np.array(iod_output.initial_times_per_probe[probe_name])
-    if iod_initial_times.size == 0:
-        return None
-
-    closest_idx = int(np.argmin(np.abs(iod_initial_times - arc_start_time)))
-    iod_initial_state = iod_output.initial_states_per_probe[probe_name][closest_idx*6:(closest_idx+1)*6]
+    iod_initial_state = iod_output.initial_states_per_arc[arc_id]
 
     observer_initial_position = observer_ephemeris.cartesian_position(arc_start_time)
     observer_final_position = observer_ephemeris.cartesian_position(arc_end_time)
@@ -524,7 +519,7 @@ def get_iod_overlay_data_for_arc(
 
     return {
         "iod_initial_state": iod_initial_state,
-        "matched_iod_initial_time": iod_initial_times[closest_idx],
+        "matched_iod_initial_time": iod_output.initial_times_per_arc[arc_id],
         "iod_initial_rho": iod_initial_rho,
         "iod_final_rho": iod_final_rho,
     }
@@ -671,7 +666,7 @@ for arc_id, arc in optical_observations_manager.arc_dict.items():
 
     iod_overlay_data = get_iod_overlay_data_for_arc(
         iod_gooding_output,
-        probe_name,
+        arc_id,
         arc_start_time,
         arc_end_time,
         observer_ephemeris,

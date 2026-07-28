@@ -229,29 +229,18 @@ def plot_IOD_errors_per_arc_length(
     """
     errors_per_arc = {}
     arc_dict = optical_observations_manager.arc_dict
-    for probe, initial_times in iod_result.initial_times_per_probe.items():
-        probe_arcs = {
-            identifier: arc for identifier, arc in arc_dict.items() if arc.observed_body == probe
-        }
-        for i, initial_time in enumerate(initial_times):
-            # Arc start times carry a small light-time offset, so match on the closest one.
-            identifier = min(
-                probe_arcs, key=lambda k: abs(probe_arcs[k].arc_start_time - initial_time)
-            )
-            true_state = bodies.get(probe).ephemeris.cartesian_state(initial_time)
-            gooding_error = (
-                iod_result.final_states_N_Good_per_probe[probe][i*6:(i + 1)*6] - true_state
-            )
-            refined_error = (
-                iod_result.initial_states_per_probe[probe][i*6:(i + 1)*6] - true_state
-            )
-            errors_per_arc[identifier] = (
-                probe_arcs[identifier].length,
-                float(np.linalg.norm(gooding_error[:3])),
-                float(np.linalg.norm(gooding_error[3:])),
-                float(np.linalg.norm(refined_error[:3])),
-                float(np.linalg.norm(refined_error[3:])),
-            )
+    for identifier, initial_time in iod_result.initial_times_per_arc.items():
+        arc = arc_dict[identifier]
+        true_state = bodies.get(arc.observed_body).ephemeris.cartesian_state(initial_time)
+        gooding_error = iod_result.final_states_N_Good_per_arc[identifier] - true_state
+        refined_error = iod_result.initial_states_per_arc[identifier] - true_state
+        errors_per_arc[identifier] = (
+            arc.length,
+            float(np.linalg.norm(gooding_error[:3])),
+            float(np.linalg.norm(gooding_error[3:])),
+            float(np.linalg.norm(refined_error[:3])),
+            float(np.linalg.norm(refined_error[3:])),
+        )
 
     errors = np.array(list(errors_per_arc.values()))
 
