@@ -2,25 +2,22 @@
 
 This module contains functions for performing initial orbit determination (IOD)
 """
-import numpy as np
 from dataclasses import dataclass, field
 
+import numpy as np
+from tudatpy.astro.element_conversion import cartesian_to_keplerian, keplerian_to_cartesian
+from tudatpy.astro.two_body_dynamics import LambertTargeterIzzo, propagate_kepler_orbit
 from tudatpy.dynamics import (
-    environment_setup,
-    propagation_setup,
-    parameters_setup,
     environment,
+    environment_setup,
+    parameters_setup,
+    propagation_setup,
     simulator,
 )
 from tudatpy.dynamics.environment import SystemOfBodies
-from tudatpy.estimation import observable_models_setup
-from tudatpy.estimation.observations import observations_processing
-from tudatpy.estimation import observations
-from tudatpy.estimation import estimation_analysis
-from tudatpy.estimation.observations import ObservationCollection
+from tudatpy.estimation import estimation_analysis, observable_models_setup, observations
+from tudatpy.estimation.observations import ObservationCollection, observations_processing
 
-from tudatpy.astro.two_body_dynamics import LambertTargeterIzzo, propagate_kepler_orbit
-from tudatpy.astro.element_conversion import cartesian_to_keplerian, keplerian_to_cartesian
 from NABOO.data_processing.data_handling import OpticalObservationCollectionManager
 from NABOO.estimation.estimation_input import (
     get_inverse_apriori_covariance_matrix,
