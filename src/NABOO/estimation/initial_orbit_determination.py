@@ -539,11 +539,8 @@ def IOD_N_Gooding(
             "ephemeris": observer_body.ephemeris,
         }
 
-    probes_seen = set()
     for arc_label, arc in observation_manager.arc_dict.items():
         probe_name = arc.observed_body
-        is_first_arc_of_probe = probe_name not in probes_seen
-        probes_seen.add(probe_name)
         print(f"Performing IOD for probe arc {arc_label})")
 
         # Both windows are caps measured from the arc start; the arc may end sooner.
@@ -635,7 +632,7 @@ def IOD_N_Gooding(
         # Surface departure pins the initial range only for the probe's first detection;
         # later arcs start mid-flight and must not be tied to a surface they never touched.
         fix_initial_range = (
-            assume_surface_departure and limits_rho[0] is not None and is_first_arc_of_probe
+            assume_surface_departure and limits_rho[0] is not None
         )
 
         # Triangulate an anchor shared by several observers, fixing that endpoint to their
