@@ -241,6 +241,11 @@ class OpticalObservationArcInfo:
             )
         return None
 
+    @property
+    def length(self) -> float:
+        """Return the length of the arc in seconds."""
+        return self.arc_end_time - self.arc_start_time
+
 @dataclass(slots=True)
 class OpticalObservationCollectionManager:
     """Class to manage a collection of optical observation arcs."""
@@ -350,12 +355,15 @@ class OpticalObservationCollectionManager:
             observation_splitter,
             observation_parser = pixels_parser
         )
+
+        self.observation_collection.remove_empty_observation_sets()
         
         if split_original:
             self.original_observation_collection.split_observation_sets(
                 observation_splitter,
                 observation_parser = pixels_parser
             )
+            self.original_observation_collection.remove_empty_observation_sets()
 
         self._initialize_arcs_info() # Reinitialize arcs_info after splitting the observation sets
 
@@ -365,17 +373,7 @@ class OpticalObservationCollectionManager:
         for arc_info in self.arcs_info:
             if arc_info.to_remove:
                 self.removed_arcs_info.append(arc_info)
-                link_ends_to_remove = arc_info.link_ends_list
-                link_ends_parser = observations_processing.observation_parser(
-                    link_ends_vector = link_ends_to_remove,
-                )
-                time_bounds_parser = observations_processing.observation_parser(
-                    time_bounds = (arc_info.arc_start_time, arc_info.arc_end_time),
-                )
-                removed_arcs_parsers.append(observations_processing.observation_parser(
-                    observation_parsers = [link_ends_parser, time_bounds_parser],
-                    combine_conditions = True # Use logical AND
-                ))
+                removed_arcs_parsers.append(get_arc_parser(arc_info))
         combined_parser = observations_processing.observation_parser(
             observation_parsers = removed_arcs_parsers,
             combine_conditions = False # Use logical OR
@@ -384,6 +382,15 @@ class OpticalObservationCollectionManager:
             observation_parser = combined_parser
         )
         self._initialize_arcs_info() # Reinitialize arcs_info after removing the observation sets
+
+    def get_single_arc_observation_collection(
+        self, arc_info: OpticalObservationArcInfo
+    ) -> ObservationCollection:
+        """Return a new ObservationCollection with only the observations from the specified arc."""
+        return observations.create_new_observation_collection(
+            self.observation_collection,
+            get_arc_parser(arc_info),
+        )
 
     def copy(self) -> "OpticalObservationCollectionManager":
         """Create a copy of the OpticalObservationCollectionManager instance."""
@@ -477,6 +484,21 @@ class OpticalObservationCollectionManager:
             probe_arcs[probe_name].append(arc_info)
         return probe_arcs
     
+def get_arc_parser(
+    arc_info: OpticalObservationArcInfo
+) -> observations_processing.ObservationCollectionParser:
+    """Return a parser matching the observation sets belonging to the given arc."""
+    link_ends_parser = observations_processing.observation_parser(
+        link_ends_vector = arc_info.link_ends_list,
+    )
+    time_bounds_parser = observations_processing.observation_parser(
+        time_bounds = (arc_info.arc_start_time, arc_info.arc_end_time),
+    )
+    return observations_processing.observation_parser(
+        observation_parsers = [link_ends_parser, time_bounds_parser],
+        combine_conditions = True # Use logical AND
+    )
+
 def get_arc_full_string(arc_info: OpticalObservationArcInfo) -> str:
     """Return a string representation of the arc information."""
     return (

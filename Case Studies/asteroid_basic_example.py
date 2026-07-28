@@ -4,57 +4,56 @@ Test the estimation pipeline for estimating J2 of an asteroid, while helping the
 development of the NABOO tool.
 """
 # %% Imports
-import numpy as np
 from time import time
 
-from tudatpy.astro.time_representation import DateTime
+import numpy as np
 from tudatpy.astro.element_conversion import (
     cartesian_to_keplerian,
-    keplerian_to_cartesian_elementwise
+    keplerian_to_cartesian_elementwise,
 )
-from tudatpy.interface import spice
-from tudatpy.dynamics import environment_setup
-from tudatpy.dynamics import propagation_setup
-from tudatpy.dynamics import parameters_setup
+from tudatpy.astro.time_representation import DateTime
+from tudatpy.dynamics import environment_setup, parameters_setup, propagation_setup
 from tudatpy.dynamics.environment_setup.vehicle_systems import pinhole_camera
-
-from tudatpy.estimation import observable_models_setup
+from tudatpy.estimation import estimation_analysis, observable_models_setup, observations
 from tudatpy.estimation.observations import observations_processing
-from tudatpy.estimation import observations
-from tudatpy.estimation import estimation_analysis
+from tudatpy.interface import spice
 
 from NABOO import DATA_DIR
 from NABOO.data_processing.data_handling import (
-    load_all_spice_kernels,
-    get_data_per_harmonic_parameter,
-    get_pixel_residuals_per_probe,
     OpticalObservationCollectionManager,
     get_arc_short_string,
-)
-from NABOO.simulation.simulation_inputs import (
-    gen_rnd_surface_initial_states,
-    create_single_acceleration_propagator_settings,
+    get_data_per_harmonic_parameter,
+    get_pixel_residuals_per_probe,
+    load_all_spice_kernels,
 )
 from NABOO.data_processing.plotting import (
-    plot_arc_removal_analysis_single_observer, plot_covariance_matrix, plot_pixel_coordinates, plot_pixel_coordinates_accepted_rejected_arcs,
+    plot_arc_removal_analysis_single_observer,
+    plot_covariance_matrix,
+    plot_IOD_errors_per_arc_length,
+    plot_kepler_deviation_per_arc,
+    plot_pixel_coordinates,
+    plot_pixel_coordinates_accepted_rejected_arcs,
     plot_pixel_coordinates_grouped_arcs,
     plot_pixels_residuals_history,
-    trajectory_3d,
-    trajectory_3d_no_identification,
     plot_spherical_harmonics_SNR,
     plot_spherical_harmonics_true_to_formal_error_ratio,
+    trajectory_3d,
+    trajectory_3d_no_identification,
 )
 from NABOO.estimation.estimation_input import (
-    perturb_parameter_set,
     get_inverse_apriori_covariance_matrix,
     get_kaula_rule_coefficients,
+    perturb_parameter_set,
 )
 from NABOO.estimation.initial_orbit_determination import (
-    estimate_gravitational_parameter_and_observer_states,
     IOD_N_Gooding,
+    estimate_gravitational_parameter_and_observer_states,
 )
-
 from NABOO.simulation.observation_simulators import SimpleCameraPixelsSimulator
+from NABOO.simulation.simulation_inputs import (
+    create_single_acceleration_propagator_settings,
+    gen_rnd_surface_initial_states,
+)
 
 start_time = time()
 # %% Create a random generator
@@ -345,6 +344,15 @@ optical_observations_manager = OpticalObservationCollectionManager(
     observation_collection=original_simulated_observations
 )
 
+# %% Departure from two-body motion over each observed arc
+fig, ax, kepler_deviations_per_arc = plot_kepler_deviation_per_arc(
+    state_history_per_body,
+    optical_observations_manager,
+    bodies,
+    central_body_name=small_body_name,
+)
+fig.show()
+
 # %% Add weights to the observations, for the estimation.
 pixels_parser = observations_processing.observation_parser(
     observable_models_setup.model_settings.pixel_coordinates_type)
@@ -423,35 +431,35 @@ probes_to_remove = [
 arcs_to_remove_higher_res = [
 ]
 arcs_to_remove_corr = [
-    'Arc 15: (Probe-015 -> Observer-1 (Camera))',
-    'Arc 16: (Probe-016 -> Observer-1 (Camera))',
-    'Arc 18: (Probe-018 -> Observer-1 (Camera))',
-    'Arc 21: (Probe-021 -> Observer-1 (Camera))',
-    'Arc 31: (Probe-032 -> Observer-1 (Camera))',
+    #'Arc 15: (Probe-015 -> Observer-1 (Camera))',
+    #'Arc 16: (Probe-016 -> Observer-1 (Camera))',
+    #'Arc 18: (Probe-018 -> Observer-1 (Camera))',
+    #'Arc 21: (Probe-021 -> Observer-1 (Camera))',
+    #'Arc 31: (Probe-032 -> Observer-1 (Camera))',
     'Arc 33: (Probe-034 -> Observer-1 (Camera))',
     #'Arc 35: (Probe-016 -> Observer-1 (Camera))',
-    'Arc 36: (Probe-036 -> Observer-1 (Camera))',
+    #'Arc 36: (Probe-036 -> Observer-1 (Camera))',
     'Arc 42: (Probe-042 -> Observer-1 (Camera))',
-    'Arc 52: (Probe-052 -> Observer-1 (Camera))',
-    'Arc 53: (Probe-054 -> Observer-1 (Camera))'
-    'Arc 54: (Probe-055 -> Observer-1 (Camera))',
-    'Arc 56: (Probe-057 -> Observer-1 (Camera))',
-    'Arc 57: (Probe-058 -> Observer-1 (Camera))',
-    'Arc 63: (Probe-064 -> Observer-1 (Camera))',
-    'Arc 69: (Probe-070 -> Observer-1 (Camera))',
-    'Arc 70: (Probe-071 -> Observer-1 (Camera))',
-    'Arc 78: (Probe-081 -> Observer-1 (Camera))',
+    #'Arc 52: (Probe-052 -> Observer-1 (Camera))',
+    'Arc 53: (Probe-054 -> Observer-1 (Camera))',
+    #'Arc 54: (Probe-055 -> Observer-1 (Camera))',
+    #'Arc 56: (Probe-057 -> Observer-1 (Camera))',
+    #'Arc 57: (Probe-058 -> Observer-1 (Camera))',
+    #'Arc 63: (Probe-064 -> Observer-1 (Camera))',
+    #'Arc 69: (Probe-070 -> Observer-1 (Camera))',
+    #'Arc 70: (Probe-071 -> Observer-1 (Camera))',
+    #'Arc 78: (Probe-081 -> Observer-1 (Camera))',
     'Arc 80: (Probe-083 -> Observer-1 (Camera))',
-    'Arc 81: (Probe-084 -> Observer-1 (Camera))',
+    #'Arc 81: (Probe-084 -> Observer-1 (Camera))',
     #'Arc 82: (Probe-085 -> Observer-1 (Camera))',
     'Arc 84: (Probe-087 -> Observer-1 (Camera))',
-    'Arc 88: (Probe-091 -> Observer-1 (Camera))',
-    'Arc 89: (Probe-092 -> Observer-1 (Camera))',
-    'Arc 91: (Probe-093 -> Observer-1 (Camera))',
-    'Arc 95: (Probe-096 -> Observer-1 (Camera))',
-    'Arc 96: (Probe-097 -> Observer-1 (Camera))',
+    #'Arc 88: (Probe-091 -> Observer-1 (Camera))',
+    #'Arc 89: (Probe-092 -> Observer-1 (Camera))',
+    #'Arc 91: (Probe-093 -> Observer-1 (Camera))',
+    #'Arc 95: (Probe-096 -> Observer-1 (Camera))',
+    #'Arc 96: (Probe-097 -> Observer-1 (Camera))',
     'Arc 97: (Probe-098 -> Observer-1 (Camera))',
-    'Arc 100: (Probe-001 -> Observer-1 (Camera))',
+    #'Arc 100: (Probe-001 -> Observer-1 (Camera))',
     'Arc 102: (Probe-065 -> Observer-1 (Camera))',
     #'Arc 103: (Probe-100 -> Observer-1 (Camera))',
 ]
@@ -555,24 +563,6 @@ for arc in optical_observations_manager:
         )
 
 # %%
-# Merge overlapping arcs from different observers:
-for probe, arc_times in probe_initial_final_times.items():
-    probe_initial_final_times[probe] = sorted(arc_times, key=lambda x: x[0])
-    new_times = []
-    for i in range(len(probe_initial_final_times[probe])):
-        if i == 0:
-            new_times.append(probe_initial_final_times[probe][i])
-        else:
-            if probe_initial_final_times[probe][i][0] <= new_times[-1][1]:
-                new_times[-1] = (
-                    new_times[-1][0],
-                    max(new_times[-1][1], probe_initial_final_times[probe][i][1])
-                )
-            else:
-                new_times.append(probe_initial_final_times[probe][i])
-    probe_initial_final_times[probe] = new_times
-
-# %%
 # Save true initial states and IOD N Gooding
 true_probe_initial_states = {}
 for probe, arc_times in probe_initial_final_times.items():
@@ -582,58 +572,62 @@ for probe, arc_times in probe_initial_final_times.items():
     ])
 
 results_N_Gooding_IOD = IOD_N_Gooding(
-    pixel_observations,
+    optical_observations_manager,
     bodies,
     gravitational_parameter,
     R_small_body,
-    500,
-    number_of_observations_refinement = 1000,
     enable_occlusion_penalty=True,
+    maximum_gooding_duration=10000.0,
     reference_area_srp=reference_area,
     initial_guess_J2=-0.019,
     estimate_spherical_harmonics=True,
     maximum_degree_to_estimate=3,
     maximum_order_to_estimate=3,
     assume_surface_departure=True,
+    use_triangulated_endpoints=True,
 )
 
 probe_initial_states = {}
-for probe, i_f_times in probe_initial_final_times.items():
-    probe_initial_states[probe] = np.empty(len(i_f_times)*6)
-    for i, (initial_time, _) in enumerate(i_f_times):
-        IOD_initial_times = np.array(results_N_Gooding_IOD.initial_times_per_probe[probe])
-        closest_time_index = np.argmin(np.abs(IOD_initial_times - initial_time))
-        probe_initial_states[probe][i*6:(i+1)*6] = results_N_Gooding_IOD.initial_states_per_probe[probe][
-            closest_time_index*6:(closest_time_index+1)*6
-        ]
-
-IOD_errors_per_probe = {}
-IOD_N_Gooding_pure_errors_per_probe = {}
-for probe, state in true_probe_initial_states.items():
-    IOD_errors_per_probe[probe] = probe_initial_states[probe] - true_probe_initial_states[probe]
-    IOD_N_Gooding_pure_errors_per_probe[probe] = (
-        results_N_Gooding_IOD.final_states_N_Good_per_probe[probe] - true_probe_initial_states[probe]
+for arc_label, arc in optical_observations_manager.arc_dict.items():
+    probe = arc.observed_body
+    if probe not in probe_initial_states:
+        probe_initial_states[probe] = np.empty(len(probe_initial_final_times[probe])*6)
+    i = optical_observations_manager.probe_arcs_dict[probe].index(arc)
+    probe_initial_states[probe][i*6:(i+1)*6] = (
+        results_N_Gooding_IOD.initial_states_per_arc[arc_label]
     )
 
-IOD_errors_per_probe_mags = {}
-IOD_N_Gooding_pure_errors_per_probe_mags = {}
-for probe, error in IOD_errors_per_probe.items():
-    number_of_arcs = len(probe_initial_final_times[probe])
-    IOD_errors_per_probe_mags[probe] = []
-    IOD_N_Gooding_pure_errors_per_probe_mags[probe] = []
-    for i in range(number_of_arcs):
-        IOD_errors_per_probe_mags[probe].append(
-            (
-                np.linalg.norm(error[i*6:i*6+3]),
-                np.linalg.norm(error[i*6+3:i*6+6])
-            )
-        )
-        IOD_N_Gooding_pure_errors_per_probe_mags[probe].append(
-            (
-                np.linalg.norm(IOD_N_Gooding_pure_errors_per_probe[probe][i*6:i*6+3]),
-                np.linalg.norm(IOD_N_Gooding_pure_errors_per_probe[probe][i*6+3:i*6+6])
-            )
-        )
+IOD_errors_per_arc = {}
+IOD_N_Gooding_errors_per_arc = {}
+for arc_label, arc in optical_observations_manager.arc_dict.items():
+    probe = arc.observed_body
+    i = optical_observations_manager.probe_arcs_dict[probe].index(arc)
+    IOD_errors_per_arc[arc_label] = (
+        results_N_Gooding_IOD.initial_states_per_arc[arc_label]
+        - true_probe_initial_states[probe][i*6:(i+1)*6]
+    )
+    IOD_N_Gooding_errors_per_arc[arc_label] = (
+        results_N_Gooding_IOD.final_states_N_Good_per_arc[arc_label]
+        - true_probe_initial_states[probe][i*6:(i+1)*6]
+    )
+
+IOD_errors_per_arc_mags = {
+    arc_label: (np.linalg.norm(error[:3]), np.linalg.norm(error[3:]))
+    for arc_label, error in IOD_errors_per_arc.items()
+}
+IOD_N_Gooding_errors_per_arc_mags = {
+    arc_label: (np.linalg.norm(error[:3]), np.linalg.norm(error[3:]))
+    for arc_label, error in IOD_N_Gooding_errors_per_arc.items()
+}
+
+fig, ax, IOD_errors_and_lengths_per_arc = plot_IOD_errors_per_arc_length(
+    results_N_Gooding_IOD,
+    optical_observations_manager,
+    bodies,
+)
+fig.show()
+
+# %% Define propagator settings for the estimator and covariance analysis
 
 estimator_propagator_settings = create_single_acceleration_propagator_settings(
     bodies=bodies,
@@ -687,11 +681,14 @@ if maximum_degree_to_estimate >= 2 and maximum_order_to_estimate >= 1:
         maximum_order=maximum_order_to_estimate,
     )]
 
-eclipse_percentage_per_probe = results_N_Gooding_IOD.percentage_of_eclipse_per_probe
+eclipse_percentage_per_arc = results_N_Gooding_IOD.percentage_of_eclipse_per_arc
+probes_to_estimate_srp = set()
 if consider_srp:
-    for probe in observed_probes:
-        if np.any(np.array(eclipse_percentage_per_probe[probe]) < discard_eclipse_percentage):
-            parameter_settings += [parameters_setup.radiation_pressure_coefficient(probe)]
+    for arc_label, arc in optical_observations_manager.arc_dict.items():
+        if eclipse_percentage_per_arc[arc_label] < discard_eclipse_percentage:
+            probes_to_estimate_srp.add(arc.observed_body)
+for probe in probes_to_estimate_srp:
+    parameter_settings += [parameters_setup.radiation_pressure_coefficient(probe)]
 
 parameters_to_estimate = parameters_setup.create_parameter_set(
     parameter_settings,
@@ -717,10 +714,8 @@ if maximum_degree_to_estimate >= 2 and maximum_order_to_estimate >= 1:
         maximum_order=maximum_order_to_estimate,
     )]
 
-if consider_srp:
-    for probe in observed_probes:
-        if np.any(np.array(eclipse_percentage_per_probe[probe]) < discard_eclipse_percentage):
-            covariance_parameter_settings += [parameters_setup.radiation_pressure_coefficient(probe)]
+for probe in probes_to_estimate_srp:
+    covariance_parameter_settings += [parameters_setup.radiation_pressure_coefficient(probe)]
 
 covariance_parameters_to_estimate = parameters_setup.create_parameter_set(
     covariance_parameter_settings,
@@ -960,7 +955,7 @@ inverse_apriori_covariance_per_type = {
     parameters_setup.EstimatableParameterTypes.gravitational_parameter_type: lambda: [((gravitational_parameter_IOD[1]*1e1)**-2)],
     parameters_setup.EstimatableParameterTypes.initial_body_state_type: lambda: ((gravitational_parameter_IOD[3][:6]*1e-3)**-2),
     parameters_setup.EstimatableParameterTypes.arc_wise_initial_body_state_type:
-        lambda: [500**-2]*3 + [0.2**-2]*3,
+        lambda: [100**-2]*3 + [0.1**-2]*3,
     parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type:
         lambda: (1e-0*get_kaula_rule_coefficients(
             maximum_degree=maximum_degree_to_estimate,
@@ -1057,7 +1052,7 @@ for probe, res in res_per_probe_ini.items():
     res_per_probe_ini_avg[probe] = np.average(res, axis = 0)[est_out.best_iteration]/np.sqrt(2)
 # %% Get apriori covariance matrix for the estimation.
 inverse_apriori_covariance_per_type[parameters_setup.EstimatableParameterTypes.initial_body_state_type] = lambda: ((gravitational_parameter_IOD[3][:6]*1e1)**-2)
-inverse_apriori_covariance_per_type[parameters_setup.EstimatableParameterTypes.arc_wise_initial_body_state_type] = lambda: [500**-2]*3 + [1**-2]*3
+inverse_apriori_covariance_per_type[parameters_setup.EstimatableParameterTypes.arc_wise_initial_body_state_type] = lambda: [100**-2]*3 + [0.1**-2]*3
 inverse_apriori_covariance_per_type[
     parameters_setup.EstimatableParameterTypes.gravitational_parameter_type
 ] = lambda: [((gravitational_parameter_IOD[1]*1e3)**-2)]

@@ -33,6 +33,7 @@ from NABOO.data_processing.data_handling import (
     load_all_spice_kernels,
     OpticalObservationCollectionManager,
 )
+from NABOO.data_processing.plotting import plot_IOD_errors_per_arc_length
 from NABOO.simulation.simulation_inputs import (
     gen_rnd_surface_initial_states,
 )
@@ -84,8 +85,7 @@ MAX_RANGE = 4500  # meters
 
 # Optional IOD_N_Gooding overlay on stability maps
 ENABLE_IOD_N_GOODING_OVERLAY = True
-IOD_N_GOODING_OBSERVATIONS_TO_USE = 500
-IOD_N_GOODING_OBSERVATIONS_REFINEMENT = 1000
+IOD_N_GOODING_DURATION = 10000
 IOD_N_GOODING_INITIAL_GUESS_J2 = -0.019
 IOD_N_GOODING_ASSUME_SURFACE_DEPARTURE = True
 IOD_N_GOODING_MAX_DEGREE = 3
@@ -356,15 +356,14 @@ iod_gooding_output = None
 if ENABLE_IOD_N_GOODING_OVERLAY:
     print("Running IOD_N_Gooding for overlay diagnostics...")
     iod_gooding_output = IOD_N_Gooding(
-        optical_observations_manager.optical_collection,
+        optical_observations_manager,
         bodies,
         GRAVITATIONAL_PARAMETER,
         R_SMALL_BODY,
-        IOD_N_GOODING_OBSERVATIONS_TO_USE,
         initial_guess_J2=IOD_N_GOODING_INITIAL_GUESS_J2,
         enable_occlusion_penalty=ENABLE_OCCLUSION_PENALTY,
         occlusion_penalty_weight=OCCLUSION_PENALTY_WEIGHT,
-        number_of_observations_refinement=IOD_N_GOODING_OBSERVATIONS_REFINEMENT,
+        maximum_gooding_duration=IOD_N_GOODING_DURATION,
         reference_area_srp=PROBE_REFERENCE_AREA if CONSIDER_SRP else None,
         estimate_spherical_harmonics=True,
         maximum_degree_to_estimate=IOD_N_GOODING_MAX_DEGREE,
@@ -488,7 +487,7 @@ def compute_residuals_for_range_pair(
 
 def get_iod_overlay_data_for_arc(
     iod_output,
-    probe_name,
+    arc_id,
     arc_start_time,
     arc_end_time,
     observer_ephemeris,
@@ -497,15 +496,10 @@ def get_iod_overlay_data_for_arc(
     """Get IOD-based rho pair and error magnitudes for a given arc."""
     if iod_output is None:
         return None
-    if probe_name not in iod_output.initial_times_per_probe:
+    if arc_id not in iod_output.initial_states_per_arc:
         return None
 
-    iod_initial_times = np.array(iod_output.initial_times_per_probe[probe_name])
-    if iod_initial_times.size == 0:
-        return None
-
-    closest_idx = int(np.argmin(np.abs(iod_initial_times - arc_start_time)))
-    iod_initial_state = iod_output.initial_states_per_probe[probe_name][closest_idx*6:(closest_idx+1)*6]
+    iod_initial_state = iod_output.initial_states_per_arc[arc_id]
 
     observer_initial_position = observer_ephemeris.cartesian_position(arc_start_time)
     observer_final_position = observer_ephemeris.cartesian_position(arc_end_time)
@@ -525,7 +519,7 @@ def get_iod_overlay_data_for_arc(
 
     return {
         "iod_initial_state": iod_initial_state,
-        "matched_iod_initial_time": iod_initial_times[closest_idx],
+        "matched_iod_initial_time": iod_output.initial_times_per_arc[arc_id],
         "iod_initial_rho": iod_initial_rho,
         "iod_final_rho": iod_final_rho,
     }
@@ -672,7 +666,7 @@ for arc_id, arc in optical_observations_manager.arc_dict.items():
 
     iod_overlay_data = get_iod_overlay_data_for_arc(
         iod_gooding_output,
-        probe_name,
+        arc_id,
         arc_start_time,
         arc_end_time,
         observer_ephemeris,
@@ -915,6 +909,13 @@ if ENABLE_IOD_N_GOODING_OVERLAY:
     print("=" * 80)
     for probe_name, arc_errors in IOD_errors_per_probe_mags.items():
         print(f"{probe_name}: {arc_errors}")
+
+    fig, ax, IOD_errors_per_arc = plot_IOD_errors_per_arc_length(
+        iod_gooding_output,
+        optical_observations_manager,
+        bodies,
+    )
+    fig.show()
 
 # %% ==============================================================================
 # SUMMARY

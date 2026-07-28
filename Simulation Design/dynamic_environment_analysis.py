@@ -18,7 +18,7 @@ from NABOO.simulation.simulation_inputs import gen_rnd_surface_initial_states
 # EASILY MODIFIABLE PARAMETERS
 # ============================================================================
 
-IGNORE_EARTH_GRAVITY_PLOTS = True
+IGNORE_EARTH_GRAVITY_PLOTS = False
 
 small_body_name = "Bennu"
 global_frame_origin = small_body_name
@@ -110,6 +110,8 @@ acceleration_settings = {
     ],
     "Sun": [propagation_setup.acceleration.point_mass_gravity()],
     "Earth": [propagation_setup.acceleration.point_mass_gravity()],
+    "Mars": [propagation_setup.acceleration.point_mass_gravity()],
+    "Jupiter": [propagation_setup.acceleration.point_mass_gravity()],
 }
 
 acceleration_settings_srp = {
@@ -124,10 +126,12 @@ acceleration_settings_srp = {
         propagation_setup.acceleration.radiation_pressure(),
     ],
     "Earth": [propagation_setup.acceleration.point_mass_gravity()],
+    "Mars": [propagation_setup.acceleration.point_mass_gravity()],
+    "Jupiter": [propagation_setup.acceleration.point_mass_gravity()],
 }
 
 body_settings = environment_setup.get_default_body_settings(
-    ["Sun", "Earth"],
+    ["Sun", "Earth", "Mars", "Jupiter"],
     global_frame_origin,
     global_frame_orientation,
 )
@@ -239,6 +243,16 @@ def create_single_arc_simulator(
             propagation_setup.acceleration.point_mass_gravity_type,
             body_name,
             "Earth",
+        ),
+        propagation_setup.dependent_variable.single_acceleration(
+            propagation_setup.acceleration.point_mass_gravity_type,
+            body_name,
+            "Mars",
+        ),
+        propagation_setup.dependent_variable.single_acceleration(
+            propagation_setup.acceleration.point_mass_gravity_type,
+            body_name,
+            "Jupiter",
         ),
     ]
     if include_radiation_pressure:
@@ -386,6 +400,10 @@ def get_accelerations_dict(
     acceleration_history["Sun"] = accelerations[:, i * 3 : (i + 1) * 3]
     i += 1
     acceleration_history["Earth"] = accelerations[:, i * 3 : (i + 1) * 3]
+    i += 1
+    acceleration_history["Mars"] = accelerations[:, i * 3 : (i + 1) * 3]
+    i += 1
+    acceleration_history["Jupiter"] = accelerations[:, i * 3 : (i + 1) * 3]
     i += 1
     if accelerations.shape[1] > i * 3:
         acceleration_history["Radiation pressure"] = accelerations[:, i * 3 : (i + 1) * 3]
