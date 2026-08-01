@@ -913,10 +913,10 @@ def IOD_N_Gooding(
         gooding_residuals_per_arc[arc_label] = best_residuals_avg
         print(
             f"Final residuals initial gooding for probe {probe_name}: "
-            f"{best_residuals_avg:.4f} px"
+            f"{best_residuals_avg:.4f} px\n"
         )
 
-        print(f"\nPerforming final refinement for probe {probe_name} using N-Gooding's method")
+        print(f"Performing final refinement for probe {probe_name}")
         eclipse_percentage = percentage_of_eclipse
         MAXIMUM_ECLIPSE_PERCENTAGE = 0.8
         consider_srp = len(bodies.get(probe_name).radiation_pressure_target_models) > 0 and \
@@ -943,7 +943,7 @@ def IOD_N_Gooding(
 
         central_body_name = bodies.get(next(iter(observer_models.keys()))).ephemeris.frame_origin
         body_settings = environment_setup.get_default_body_settings(
-            ["Sun", "Earth"],
+            ["Sun"],
             central_body_name,
             "J2000",
         )
@@ -1025,7 +1025,7 @@ def IOD_N_Gooding(
             else float(f_time - i_time)
         )
         integrator_settings = propagation_setup.integrator.runge_kutta_fixed_step(
-            time_step_refinement, propagation_setup.integrator.rkf_56
+            time_step_refinement, propagation_setup.integrator.rkf_45
         )
 
         propagator_settings = propagation_setup.propagator.translational(
@@ -1033,7 +1033,7 @@ def IOD_N_Gooding(
             acceleration_models=acceleration_models,
             bodies_to_integrate=[probe_name],
             initial_states= gooding_initial_state,
-            initial_time=i_time - 0.1, # Light-time: observations are at reception time
+            initial_time=i_time - 1e-4, # Light-time: observations are at reception time
             integrator_settings=integrator_settings,
             termination_settings=propagation_setup.propagator.time_termination(f_time),
             propagator=propagation_setup.propagator.cowell,
@@ -1092,7 +1092,7 @@ def IOD_N_Gooding(
 
         # Same fixed a priori for every arc (J2 guess, other coefficients zero, Kaula sigmas)
     
-        apriori_cosine_sigmas = 1e-1 * get_kaula_rule_coefficients(
+        apriori_cosine_sigmas = 1e-0 * get_kaula_rule_coefficients(
             maximum_degree=maximum_degree_to_estimate,
             maximum_order=maximum_order_to_estimate,
             K_rms=kaula_K_rms,
@@ -1104,7 +1104,7 @@ def IOD_N_Gooding(
         ) if estimate_cosine_block else np.zeros(0)
     
         if estimate_sine_block:
-            apriori_sine_sigmas = 1e-1 * get_kaula_rule_coefficients(
+            apriori_sine_sigmas = 1e-0 * get_kaula_rule_coefficients(
                 maximum_degree=maximum_degree_to_estimate,
                 maximum_order=maximum_order_to_estimate,
                 K_rms=kaula_K_rms,
@@ -1118,8 +1118,8 @@ def IOD_N_Gooding(
             apriori_sine_sigmas = np.zeros(0)
 
         inverse_apriori_covariance_per_type = {
-            #parameters_setup.EstimatableParameterTypes.initial_body_state_type:
-            #    lambda: np.array([250.0]*3 + [0.2]*3)**-2,  # m and m/s
+            parameters_setup.EstimatableParameterTypes.initial_body_state_type:
+                lambda: np.array([250.0]*3 + [0.2]*3)**-2,  # m and m/s
             parameters_setup.EstimatableParameterTypes.radiation_pressure_coefficient_type:
                 lambda: [0.2**-2],
             parameters_setup.EstimatableParameterTypes
@@ -1218,6 +1218,7 @@ def IOD_N_Gooding(
         initial_times_per_arc[arc_label] = i_time
         residuals_std_per_arc[arc_label] = np.std(estimation_output.final_residuals)
         state_std_per_arc[arc_label] = estimation_output.formal_errors[:6]
+        print("\n")
 
     return IOD_Result(
         initial_states_per_arc=initial_states_per_arc,
