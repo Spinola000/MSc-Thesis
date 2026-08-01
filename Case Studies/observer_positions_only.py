@@ -151,8 +151,8 @@ variational_equations_solver = create_variational_equations_solver(
 
 fig, axs = trajectory_3d(
     variational_equations_solver.state_history,
-    ["Observer"],
     small_body_name,
+    full_body_list=["Observer"]
 )
 
 true_states = np.array(list(variational_equations_solver.state_history.values()))

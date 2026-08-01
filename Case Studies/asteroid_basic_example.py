@@ -296,12 +296,10 @@ camera_pixels_simulator = SimpleCameraPixelsSimulator(
 )
 
 # %% Plot all trajectories in 3D, to check if everything went ok with the propagation.
-full_body_list = list(observer_initial_states.keys()) + probes
 state_history_per_body = camera_pixels_simulator.state_history_per_body
 
 fig, ax = trajectory_3d(
     state_history_per_body,
-    full_body_list,
     central_body_name=small_body_name,
     mark_size=25
 )
@@ -317,7 +315,6 @@ fig.show()
 
 fig, ax = trajectory_3d_no_identification(
     state_history_per_body,
-    full_body_list,
     bodies_to_identify=list(observer_initial_states.keys()),
     central_body_name=small_body_name,
     mark_size=25

@@ -52,10 +52,10 @@ def _plot_bodies_on_3d_ax(
 
 def trajectory_3d(
     state_history: dict[str, np.ndarray] | dict[str, dict[float, np.ndarray]],
-    names_bodies: list[str],
     central_body_name: str,
     mark_size: int = 50,
     *,
+    full_body_list: list[str] | None = None,
     bodies_to_plot: list[str] | None = None,
 ) -> tuple[plt.Figure, plt.Axes]:
     # Convert combined format to per-body if needed
@@ -63,7 +63,7 @@ def trajectory_3d(
     if isinstance(first_value, dict):
         state_history_per_body = state_history
     else:
-        state_history_per_body = get_state_history_per_body(state_history, names_bodies)
+        state_history_per_body = get_state_history_per_body(state_history, full_body_list)
 
     bodies = bodies_to_plot if bodies_to_plot is not None else list(state_history_per_body.keys())
 
@@ -83,17 +83,17 @@ def trajectory_3d(
 
 def trajectory_3d_no_identification(
     state_history: dict[str, np.ndarray] | dict[str, dict[float, np.ndarray]],
-    name_bodies: list[str],
     bodies_to_identify: list[str],
     central_body_name: str,
     mark_size: int = 50,
+    full_body_list: list[str] | None = None,
 ) -> tuple[plt.Figure, plt.Axes]:
     # Convert combined format to per-body if needed
     first_value = next(iter(state_history.values()))
     if isinstance(first_value, dict):
         state_history_per_body = state_history
     else:
-        state_history_per_body = get_state_history_per_body(state_history, name_bodies)
+        state_history_per_body = get_state_history_per_body(state_history, full_body_list)
 
     all_bodies = list(state_history_per_body.keys())
     identified_bodies = [b for b in all_bodies if b in bodies_to_identify]
@@ -128,12 +128,12 @@ def _kepler_deviation_over_arc(
     arc_start_time: float,
     arc_end_time: float,
     mu: float,
-) -> tuple[float, float, float] | None:
-    """Arc length, position deviation from a pure Keplerian orbit, and true distance
-    to the central body.
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Elapsed times since the arc start, position deviations from a pure Keplerian orbit,
+    and true distances to the central body, for every state history epoch inside the arc.
 
-    The Keplerian orbit is initialized on the first state history epoch inside the arc and
-    propagated to the last one, so the deviation is the one accumulated over the full arc.
+    The Keplerian orbit is initialized on the first state history epoch inside the arc, so the
+    last entry is the deviation accumulated over the full arc.
     """
     times = np.array([float(epoch) for epoch in body_history])
     states = np.array(list(body_history.values()))
@@ -146,14 +146,18 @@ def _kepler_deviation_over_arc(
     times = times[in_arc]
     states = states[in_arc]
 
-    arc_length = times[-1] - times[0]
-    kepler_position = keplerian_to_cartesian(
-        propagate_kepler_orbit(cartesian_to_keplerian(states[0], mu), arc_length, mu), mu
-    )[:3]
+    elapsed_times = times - times[0]
+    initial_kepler_elements = cartesian_to_keplerian(states[0], mu)
+    kepler_positions = np.array([
+        keplerian_to_cartesian(
+            propagate_kepler_orbit(initial_kepler_elements, elapsed_time, mu), mu
+        )[:3]
+        for elapsed_time in elapsed_times
+    ])
     return (
-        float(arc_length),
-        float(np.linalg.norm(states[-1, :3] - kepler_position)),
-        float(np.linalg.norm(states[-1, :3])),
+        elapsed_times,
+        np.linalg.norm(states[:, :3] - kepler_positions, axis=1),
+        np.linalg.norm(states[:, :3], axis=1),
     )
 
 

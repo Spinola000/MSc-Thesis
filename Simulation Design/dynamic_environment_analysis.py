@@ -444,7 +444,6 @@ full_body_list = [observer_name, *probe_names]
 
 fig, ax = trajectory_3d(
     state_history_per_body,
-    full_body_list,
     central_body_name=small_body_name,
     mark_size=25,
 )
@@ -457,7 +456,6 @@ ax.plot_wireframe(x, y, z, color="gray", alpha=0.3, linewidth=0.5)
 
 fig, ax = trajectory_3d_no_identification(
     state_history_per_body,
-    full_body_list,
     bodies_to_identify=[observer_name],
     central_body_name=small_body_name,
     mark_size=25,
