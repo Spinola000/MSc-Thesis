@@ -30,6 +30,7 @@ def gen_rnd_surface_initial_states(
     speed_mean: float = 0.1,
     speed_std: float = 0.02,
     speed_min: float = 0.01,
+    speed_max: float|None = None,
     flight_path_angle_range: tuple[float, float] = (10, 30),
     heading_angle_range: tuple[float, float] = (0, 360),
     seed: int|None = None,
@@ -57,7 +58,7 @@ def gen_rnd_surface_initial_states(
                 radial_distance=surface_radius,
                 latitude=latitude,
                 longitude=np.deg2rad(rand_gen.uniform(*longitude_range)),
-                speed=np.clip(rand_gen.normal(speed_mean, speed_std), speed_min, None),
+                speed=np.clip(rand_gen.normal(speed_mean, speed_std), speed_min, speed_max),
                 flight_path_angle=np.arcsin(rand_gen.uniform(
                     np.sin(np.deg2rad(flight_path_angle_range[0])),
                     np.sin(np.deg2rad(flight_path_angle_range[1]))
