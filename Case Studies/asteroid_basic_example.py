@@ -24,6 +24,7 @@ from NABOO.data_processing.data_handling import (
     OpticalObservationCollectionManager,
     get_arc_short_string,
     get_data_per_harmonic_parameter,
+    get_pixel_residual_components_per_probe,
     get_pixel_residuals_per_probe,
     load_all_spice_kernels,
 )
@@ -38,6 +39,7 @@ from NABOO.data_processing.plotting import (
     plot_pixels_residuals_history,
     plot_spherical_harmonics_SNR,
     plot_spherical_harmonics_true_to_formal_error_ratio,
+    plot_zonal_coefficients_per_iteration,
     trajectory_3d,
     trajectory_3d_no_identification,
 )
