@@ -113,10 +113,20 @@ def get_initial_final_epochs_per_arc(
     if isinstance(simulation_results, HybridArcSimulationResults):
         epochs_per_arc.append(simulation_results.single_arc_results.initial_and_final_times)
         for arc_results in simulation_results.multi_arc_results.single_arc_results:
-            epochs_per_arc.append(arc_results.initial_and_final_times)
+            epochs_per_arc.append(
+                (
+                    list(arc_results.state_history.keys())[0],
+                    list(arc_results.state_history.keys())[-1]
+                )
+            )
     else:
         for arc_results in simulation_results.single_arc_results:
-            epochs_per_arc.append(arc_results.initial_and_final_times)
+            epochs_per_arc.append(
+                (
+                    list(arc_results.state_history.keys())[0],
+                    list(arc_results.state_history.keys())[-1]
+                )
+            )
 
     return epochs_per_arc
 
