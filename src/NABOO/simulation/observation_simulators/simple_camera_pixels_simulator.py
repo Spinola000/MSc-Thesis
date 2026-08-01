@@ -168,8 +168,14 @@ class SimpleCameraPixelsSimulator:
         arc_initial_final_epochs = get_initial_final_epochs_per_arc(
             self.dynamics_simulator.propagation_results
         )
+
+        observers_initial_epoch, observers_final_epoch = arc_initial_final_epochs[0]
         observation_times = [
-            np.arange(if_times[0]+buffer, if_times[1]-buffer, time_between_observations)
+            np.arange(
+                max(if_times[0], observers_initial_epoch)+buffer,
+                min(if_times[1], observers_final_epoch),
+                time_between_observations
+            )
             for if_times in arc_initial_final_epochs[1:]
             # skip single arc, which contains only observers.
         ]
@@ -188,7 +194,7 @@ class SimpleCameraPixelsSimulator:
                 observations_setup.observations_simulation_settings.tabulated_simulation_settings(
                     observable_models_setup.model_settings.position_observable_type,
                     self.link_defenitions[len(self.optical_targets)*len(self.observers) + i],
-                    np.arange(*(arc_initial_final_epochs[i]),
+                    np.arange(observers_initial_epoch, observers_final_epoch,
                         time_between_position_observations or time_between_observations),
                     observable_models_setup.links.LinkEndType.observed_body
                 )
