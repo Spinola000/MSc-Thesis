@@ -168,6 +168,7 @@ def plot_kepler_deviation_per_arc(
     central_body_name: str,
     *,
     relative_to_radius: bool = False,
+    show_full_history: bool = True,
 ) -> tuple[plt.Figure, plt.Axes, dict[str, tuple[float, float]]]:
     """Plot how far each observed arc drifts from a pure Keplerian orbit, versus arc length.
 
@@ -180,6 +181,8 @@ def plot_kepler_deviation_per_arc(
         bodies: System of bodies, used for the central body gravitational parameter.
         central_body_name: Name of the central body.
         relative_to_radius: Normalize each deviation by the true distance to the central body.
+        show_full_history: Also draw, per arc, the deviation as a function of the time elapsed
+            since the start of the arc, ending on the dot.
 
     Returns:
         The figure, the axes, and the (arc length, deviation) of each arc.
@@ -187,24 +190,29 @@ def plot_kepler_deviation_per_arc(
     mu = bodies.get_body(central_body_name).gravitational_parameter
 
     deviation_per_arc = {}
+    history_per_arc = {}
     for i, arc in enumerate(optical_observations_manager):
         body_history = state_history_per_body[arc.observed_body]
-        result = _kepler_deviation_over_arc(
+        elapsed_times, deviations, radii = _kepler_deviation_over_arc(
             body_history, arc.arc_start_time, arc.arc_end_time, mu
         )
-        arc_length, deviation, radius = result
-        deviation_per_arc[get_arc_short_string(arc, i + 1)] = (
-            arc_length, deviation / radius if relative_to_radius else deviation
-        )
+        if relative_to_radius:
+            deviations = deviations / radii
+        identifier = get_arc_short_string(arc, i + 1)
+        history_per_arc[identifier] = (elapsed_times, deviations)
+        deviation_per_arc[identifier] = (float(elapsed_times[-1]), float(deviations[-1]))
 
     arc_lengths = np.array([values[0] for values in deviation_per_arc.values()])
     deviations = np.array([values[1] for values in deviation_per_arc.values()])
 
     fig, ax = plt.subplots(figsize=(10, 8), dpi=150)
+    if show_full_history:
+        for elapsed_times, arc_deviations in history_per_arc.values():
+            ax.plot(elapsed_times[1:], arc_deviations[1:], color="tab:blue", linewidth=0.7, alpha=0.4)
     ax.scatter(arc_lengths, deviations, color="tab:blue", s=25, alpha=0.8)
     ax.set_xscale("log")
     ax.set_yscale("log")
-    ax.set_xlabel("Arc length [s]")
+    ax.set_xlabel("Time since start of arc [s]" if show_full_history else "Arc length [s]")
     ax.set_ylabel(
         "Deviation from Keplerian orbit [-]" if relative_to_radius
         else "Deviation from Keplerian orbit [m]"
@@ -212,7 +220,7 @@ def plot_kepler_deviation_per_arc(
     ax.set_title(f"Departure from two-body motion around {central_body_name} over each arc")
     ax.grid(True, which="both", alpha=0.3)
 
-    return fig, ax, deviation_per_arc
+    return fig, ax
 
 
 def plot_IOD_errors_per_arc_length(

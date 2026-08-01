@@ -343,7 +343,7 @@ optical_observations_manager = OpticalObservationCollectionManager(
 )
 
 # %% Departure from two-body motion over each observed arc
-fig, ax, kepler_deviations_per_arc = plot_kepler_deviation_per_arc(
+fig, ax = plot_kepler_deviation_per_arc(
     state_history_per_body,
     optical_observations_manager,
     bodies,
