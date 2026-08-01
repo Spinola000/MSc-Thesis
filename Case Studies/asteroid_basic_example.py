@@ -1359,6 +1359,18 @@ fig.suptitle(
     f"True-to-formal error ratio for {optical_observations_manager.number_of_arcs} arcs"
 )
 
+# %% Plot the convergence of the zonal coefficients over the estimation iterations
+fig, ax = plot_zonal_coefficients_per_iteration(
+    estimation_output,
+    parameters_to_estimate,
+    truth_parameters,
+    small_body_name,
+    maximum_degree_to_estimate,
+    maximum_order_to_estimate,
+    symlog=True,
+)
+fig.show()
+
 print("Probes with residuals greater than 1 at the end of the estimation:")
 for probe, res in max_res_per_probe_per_iter.items():
     if res[estimation_output.best_iteration] > 1:

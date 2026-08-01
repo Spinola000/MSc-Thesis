@@ -976,6 +976,123 @@ def plot_spherical_harmonics_true_to_formal_error_ratio(
 
     return fig, ax
 
+def plot_zonal_coefficients_per_iteration(
+    estimation_output: estimation_analysis.EstimationOutput,
+    estimated_parameters: EstimatableParameterSet,
+    thruth_parameters: np.ndarray,
+    central_body_name: str,
+    maximum_degree: int,
+    maximum_order: int,
+    *,
+    symlog: bool = False,
+    show_formal_errors: bool = True,
+) -> tuple[plt.Figure, plt.Axes]:
+    """Plot the zonal coefficients (C_n0) per degree, one line per estimation iteration.
+
+    Args:
+        estimation_output: Output of the least-squares estimation; its `parameter_history` holds
+            the pre-estimation vector in column 0 and iteration i in column i + 1.
+        estimated_parameters: Parameter set the estimation was run with, used to locate the
+            spherical-harmonic block in the parameter vector.
+        thruth_parameters: True parameter vector, drawn as a reference line.
+        central_body_name: Name of the body whose gravity field is estimated.
+        maximum_degree: Maximum estimated degree.
+        maximum_order: Maximum estimated order.
+        symlog: Use a symmetric log y-axis, useful when C20 dwarfs the higher degrees.
+        show_formal_errors: Draw the 1-sigma formal-error band around the truth.
+
+    Returns:
+        The figure and the axes.
+    """
+    parameter_history = np.asarray(estimation_output.parameter_history)
+    parameter_count = len(estimated_parameters.parameter_vector)
+    _check_case_vector_length(
+        "parameter history", "each column", parameter_history[:, 0], parameter_count
+    )
+    _check_case_vector_length(
+        "parameter history", "thruth_parameters", thruth_parameters, parameter_count
+    )
+
+    cosine_start, _ = _spherical_harmonic_block_starts(
+        estimated_parameters, central_body_name, maximum_degree, maximum_order
+    )
+    degrees = np.arange(2, maximum_degree + 1)
+    indices = np.array([
+        cosine_start + sum(min(k, maximum_order) + 1 for k in range(2, degree))
+        for degree in degrees
+    ])
+
+    fig, ax = plt.subplots(figsize=(10, 6), dpi=200, constrained_layout=True)
+    number_of_columns = parameter_history.shape[1]
+    colors = plt.cm.viridis(np.linspace(0.0, 0.9, number_of_columns))
+    for column in range(number_of_columns):
+        ax.plot(
+            degrees,
+            parameter_history[indices, column],
+            marker="o",
+            markersize=4,
+            linewidth=1,
+            color=colors[column],
+            label="Pre-estimation" if column == 0 else f"Iteration {column}",
+        )
+
+    best_iteration = int(estimation_output.best_iteration)
+    ax.plot(
+        degrees,
+        parameter_history[indices, best_iteration],
+        marker="D",
+        markersize=6,
+        linewidth=2.5,
+        color="darkorange",
+        zorder=5,
+        label=f"Best iteration ({best_iteration})",
+    )
+
+    ax.plot(
+        degrees,
+        thruth_parameters[indices],
+        marker="s",
+        markersize=5,
+        linewidth=1.5,
+        color="black",
+        linestyle="--",
+        label="Truth",
+    )
+
+    if show_formal_errors:
+        formal_errors = np.asarray(estimation_output.formal_errors)
+        _check_case_vector_length(
+            "parameter history", "formal error vector", formal_errors, parameter_count
+        )
+        truth = thruth_parameters[indices]
+        one_sigma = formal_errors[indices]
+        ax.plot(
+            degrees,
+            truth + one_sigma,
+            color="crimson",
+            linestyle=":",
+            linewidth=1.5,
+            label=r"Truth $\pm 1\sigma$ (formal)",
+        )
+        ax.plot(degrees, truth - one_sigma, color="crimson", linestyle=":", linewidth=1.5)
+        ax.fill_between(degrees, truth - one_sigma, truth + one_sigma, color="crimson", alpha=0.12)
+
+    if symlog:
+        nonzero_truth = np.abs(thruth_parameters[indices])
+        nonzero_truth = nonzero_truth[nonzero_truth > 0.0]
+        ax.set_yscale("symlog", linthresh=float(nonzero_truth.min()))
+
+    ax.set_xticks(degrees)
+    ax.set_xticklabels([f"$C_{{{degree},0}}$" for degree in degrees])
+    ax.set_xlabel("Degree")
+    ax.set_ylabel("Coefficient value [-]")
+    ax.set_title(f"Zonal coefficients of {central_body_name} per estimation iteration")
+    ax.grid(True, alpha=0.3)
+    ax.legend(fontsize="small", loc="center left", bbox_to_anchor=(1.02, 0.5))
+
+    return fig, ax
+
+
 SOLAR_IRRADIANCE_1AU = 1361.0  # W/m^2
 SPEED_OF_LIGHT = 299792458.0  # m/s
 ASTRONOMICAL_UNIT = 1.495978707e11  # m
