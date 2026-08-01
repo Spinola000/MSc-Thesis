@@ -159,47 +159,82 @@ def get_data_per_harmonic_parameter(
                 data_per_harmonic_parameter[("sine", degree, order)] = parameter_data[sine_index]
     return data_per_harmonic_parameter
 
+def get_pixel_residual_components_per_probe(
+        estimation_output: estimation_analysis.EstimationOutput,
+        simulated_observations: ObservationCollection
+        ) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Return the signed pixel residuals per observed body, per estimation iteration.
+
+    The signed components are what carry the information the magnitude destroys: a non-zero
+    mean (systematic offset), skewness, and sign structure in time. Keeping the observation
+    times alongside them allows a residual block to be matched back to an observation arc.
+
+    The offset of the pixel block inside the concatenated residual vector is taken from the
+    collection itself rather than assumed, so a different mix of observable types cannot
+    silently misalign the slices.
+
+    Args:
+        estimation_output: Output of the estimation; its `residual_history` is shaped
+            (number of residuals, number of iterations).
+        simulated_observations: The collection the estimation was run on.
+
+    Returns:
+        Per label ("<observer> -> <observed body>", suffixed for repeat visits), a tuple of
+        the horizontal residuals, the vertical residuals - both shaped (number of
+        observations, number of iterations) - and the observation times.
+    """
+    residuals_history = np.asarray(estimation_output.residual_history)
+    pixel_coordinates_type = observable_models_setup.model_settings.pixel_coordinates_type
+    pixel_coordinates_parser = observations_processing.observation_parser(
+        pixel_coordinates_type
+    )
+    start_index_and_size_per_observable_type = (
+        simulated_observations.observable_type_start_index_and_size
+    )
+    if pixel_coordinates_type not in start_index_and_size_per_observable_type:
+        return {}
+    residual_index = start_index_and_size_per_observable_type[pixel_coordinates_type][0]
+
+    components_per_probe = {}
+    for observation_set in simulated_observations.get_single_observation_sets(
+        pixel_coordinates_parser
+    ):
+        number_of_observations = len(observation_set.computed_observations)
+        if number_of_observations == 0:
+            continue
+        observed_body = observation_set.link_definition.link_end_id(
+            observable_models_setup.links.LinkEndType.transmitter
+        ).body_name
+        observer = observation_set.link_definition.link_end_id(
+            observable_models_setup.links.LinkEndType.receiver
+        ).body_name
+        label = f"{observer} -> {observed_body}"
+        number_of_earlier_visits = 0
+        while label in components_per_probe:
+            number_of_earlier_visits += 1
+            label = f"{observer} -> {observed_body} ({number_of_earlier_visits})"
+
+        last_residual_index = residual_index + 2 * number_of_observations
+        components_per_probe[label] = (
+            residuals_history[residual_index:last_residual_index:2, :],
+            residuals_history[residual_index + 1:last_residual_index:2, :],
+            np.array([time.to_float() for time in observation_set.observation_times]),
+        )
+        residual_index = last_residual_index
+    return components_per_probe
+
 def get_pixel_residuals_per_probe(
         estimation_output: estimation_analysis.EstimationOutput,
         simulated_observations: ObservationCollection
         ) -> dict[str, np.ndarray]:
-    residuals_history = estimation_output.residual_history
-
-    pixels_parser = observations_processing.observation_parser(
-        observable_models_setup.model_settings.pixel_coordinates_type
-    )
-    residuals_per_probe = {}
-    first_observation_time = np.inf
-    first_index = 0
-    for observation_set in simulated_observations.get_single_observation_sets():
-        if observation_set not in simulated_observations.get_single_observation_sets(pixels_parser):
-            first_index += observation_set.computed_observations[0].size * len(
-                observation_set.computed_observations
-            )
-
-    for observation_set in simulated_observations.get_single_observation_sets(pixels_parser):
-        if len(observation_set.computed_observations) != 0:
-            observed_body = observation_set.link_definition.link_end_id(
-                observable_models_setup.links.LinkEndType.transmitter
-            ).body_name
-            observer = observation_set.link_definition.link_end_id(
-                observable_models_setup.links.LinkEndType.receiver
-            ).body_name
-            label = f"{observer} -> {observed_body}"
-            i = 0
-            while label in residuals_per_probe:
-                i += 1
-                label = f"{observer} -> {observed_body} ({i})"
-            
-            if observation_set.observation_times[0].to_float() < first_observation_time:
-                first_observation_time = observation_set.observation_times[0].to_float()
-            
-            residuals_u = residuals_history[first_index:first_index+2*len(observation_set.computed_observations):2, :]
-            residuals_v = residuals_history[first_index+1:first_index+2*len(observation_set.computed_observations):2, :]
-            residuals = np.sqrt(residuals_u**2 + residuals_v**2)
-            residuals_per_probe[label] = residuals
-            first_index += 2*len(observation_set.computed_observations)
-    return residuals_per_probe
+    """Return the pixel residual magnitudes per observed body, per estimation iteration."""
+    return {
+        label: np.hypot(horizontal_residuals, vertical_residuals)
+        for label, (horizontal_residuals, vertical_residuals, observation_times) in
+        get_pixel_residual_components_per_probe(
+            estimation_output, simulated_observations
+        ).items()
+    }
 
 @dataclass(slots=True)
 class OpticalObservationArcInfo:

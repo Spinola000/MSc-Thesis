@@ -7,6 +7,7 @@ development of the NABOO tool.
 from time import time
 
 import numpy as np
+from scipy.stats import shapiro  # type: ignore[import-untyped]
 from tudatpy.astro.element_conversion import (
     cartesian_to_keplerian,
     keplerian_to_cartesian_elementwise,
@@ -1128,6 +1129,44 @@ for probe, res in res_per_probe.items():
 max_res_per_probe_per_iter = {}
 for probe, res_history in res_per_probe.items():
     max_res_per_probe_per_iter[probe] = np.max(res_history, axis=0)
+
+# %% Are the residuals normally distributed? One Shapiro-Wilk p-value per observed arc.
+# A small p-value means the residuals of that arc are not drawn from a normal distribution,
+# which is what an unmodelled systematic looks like.
+residual_components_per_probe = get_pixel_residual_components_per_probe(
+    estimation_output,
+    optical_observations_manager.observation_collection,
+)
+
+best_iteration = estimation_output.best_iteration
+residual_normality_p_value_per_probe = {}
+for probe, (
+    horizontal_residuals_per_iteration,
+    vertical_residuals_per_iteration,
+    observation_times,
+) in residual_components_per_probe.items():
+    residual_normality_p_value_per_probe[probe] = min(
+        shapiro(horizontal_residuals_per_iteration[:, best_iteration]).pvalue,
+        shapiro(vertical_residuals_per_iteration[:, best_iteration]).pvalue,
+    )
+
+# %% Are the residuals independent? Lag-one autocorrelation, as a z-score, per observed arc.
+# For white noise the lag-one autocorrelation is distributed as N(0, 1/sqrt(n)), so scaling
+# by sqrt(n) gives a z-score directly. A large value means each residual predicts the next,
+# which is what a slow unmodelled drift through the arc looks like.
+residual_serial_correlation_z_score_per_probe = {}
+for probe, (
+    horizontal_residuals_per_iteration,
+    vertical_residuals_per_iteration,
+    observation_times,
+) in residual_components_per_probe.items():
+    residual_serial_correlation_z_score_per_probe[probe] = max(
+        np.corrcoef(residuals[:-1], residuals[1:])[0, 1] * np.sqrt(residuals.size)
+        for residuals in (
+            horizontal_residuals_per_iteration[:, best_iteration],
+            vertical_residuals_per_iteration[:, best_iteration],
+        )
+    )
 
 parameter_vector = estimation_output.final_parameters
 parameters_to_estimate.parameter_vector = parameter_vector
