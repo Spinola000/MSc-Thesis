@@ -249,11 +249,11 @@ class SimpleCameraPixelsSimulator:
         )
 
     @property
-    def state_history_per_body(self) -> dict[str, np.ndarray]:
+    def state_history_per_body(self) -> dict[str, dict[str, np.ndarray]]:
         """State history of all bodies in the simulation.
 
         Returns:
-            dict[str, np.ndarray]: State history of all bodies in the simulation.
+            dict[str, dict[str, np.ndarray]]: State history of all bodies in the simulation.
         """
         if not self._propagation_was_run:
             self._run_propagation()
