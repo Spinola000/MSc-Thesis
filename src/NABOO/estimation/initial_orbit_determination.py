@@ -35,6 +35,14 @@ GOODING_RANGE_STEP_TOLERANCE = 1e-3
 class _ProbeBehindCamera(Exception):
     """A trial trajectory places the probe behind an observer's camera (z <= 0)."""
 
+@dataclass
+class ObserverIODResult:
+    """Data class to hold the results of the gravitational parameter IOD process."""
+    estimated_gravitational_parameter: float
+    formal_error_gravitational_parameter: float
+    initial_state_estimate: np.ndarray
+    initial_state_formal_errors: np.ndarray
+    observers_ephemeris: dict[str, environment.Ephemeris]
 
 def estimate_gravitational_parameter_and_observer_states(
     simulated_observations: ObservationCollection,
@@ -47,7 +55,7 @@ def estimate_gravitational_parameter_and_observer_states(
     time_step: float = 100,
     central_body_ephemeris: environment.Ephemeris = None,
     central_body_name: str = "CentralBody"
-) -> tuple[float, float, np.ndarray, np.ndarray]:
+) -> ObserverIODResult:
     """Estimate the gravitational parameter of a central body from observations.
 
     Args:
@@ -62,7 +70,8 @@ def estimate_gravitational_parameter_and_observer_states(
         central_body_ephemeris: Ephemeris of the central body. If None, a default ephemeris is used.
 
     Returns:
-        Tuple of (estimated_gravitational_parameter, formal_error)
+        ObserverIODResult with the estimated gravitational parameter, its formal
+        error, the observers' initial state estimates and formal errors, and their ephemerides.
     """
     cartesian_parser = observations_processing.observation_parser(
         observable_models_setup.model_settings.position_observable_type
@@ -211,7 +220,13 @@ def estimate_gravitational_parameter_and_observer_states(
         for observer_name in observer_names
     }
 
-    return estimated_grav_param, formal_error_grav, initial_state_estimate, initial_state_formal_errors, observers_ephemeris
+    return ObserverIODResult(
+        estimated_gravitational_parameter=estimated_grav_param,
+        formal_error_gravitational_parameter=formal_error_grav,
+        initial_state_estimate=initial_state_estimate,
+        initial_state_formal_errors=initial_state_formal_errors,
+        observers_ephemeris=observers_ephemeris,
+    )
 
 def IOD_laplace(
         simulated_observations: ObservationCollection,
@@ -425,6 +440,7 @@ def IOD_N_Gooding(
         maximum_gooding_duration: float = 3600.0,
         maximum_refinement_duration: float | None = None,
         reference_area_srp: float | None = None,
+        srp_coeff: float = 1.0,
         estimate_spherical_harmonics: bool = True,
         maximum_degree_to_estimate: int = 2,
         maximum_order_to_estimate: int = 0,
@@ -900,7 +916,8 @@ def IOD_N_Gooding(
                 ),
                 gravitational_parameter,
             )
-            sun_position = bodies.get("Sun").ephemeris.cartesian_position(time)
+            # Base frame, not the Sun's own ephemeris frame: the latter is SSB-centred
+            sun_position = bodies.get("Sun").state_in_base_frame_from_ephemeris(time)[:3]
             if is_in_eclipse(sun_position, state[:3], surface_radius):
                 percentage_of_eclipse += 1/len(refinement_times)
 
@@ -917,10 +934,8 @@ def IOD_N_Gooding(
         )
 
         print(f"Performing final refinement for probe {probe_name}")
-        eclipse_percentage = percentage_of_eclipse
-        MAXIMUM_ECLIPSE_PERCENTAGE = 0.8
         consider_srp = len(bodies.get(probe_name).radiation_pressure_target_models) > 0 and \
-            reference_area_srp is not None and eclipse_percentage < MAXIMUM_ECLIPSE_PERCENTAGE
+            reference_area_srp is not None
 
         # Phase - 2: Final refinement considering J2 term
         probe_observations = observation_manager.get_single_arc_observation_collection(
@@ -978,7 +993,7 @@ def IOD_N_Gooding(
             body_settings.get(probe_name).radiation_pressure_target_settings = (
                 environment_setup.radiation_pressure.cannonball_radiation_target(
                     reference_area=reference_area_srp,
-                    radiation_pressure_coefficient=1.0,
+                    radiation_pressure_coefficient=srp_coeff,
                     per_source_occulting_bodies={
                         "Sun": [central_body_name]
                     }
@@ -1184,7 +1199,7 @@ def IOD_N_Gooding(
         ).propagation_results.state_history
         eclipse_flags = [
             is_in_eclipse(
-                bodies_estimation.get("Sun").ephemeris.cartesian_position(time),
+                bodies_estimation.get("Sun").state_in_base_frame_from_ephemeris(time)[:3],
                 state[:3],
                 surface_radius,
             )
