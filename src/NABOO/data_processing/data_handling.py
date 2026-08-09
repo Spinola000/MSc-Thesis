@@ -680,6 +680,52 @@ class OpticalObservationCollectionManager:
         """Iterate over the arcs_info list."""
         return iter(self.arcs_info)
 
+    def get_arc_probe_index(self, arc: OpticalObservationArcInfo) -> int:
+        """Return the index of the arc in the arcs_info list."""
+        return self.probe_arcs_dict[arc.observed_body].index(arc)
+
+    def get_residual_reduced_observation_collection(
+        self,
+        max_residual: float,
+        min_number_of_observations: int,
+        observations_simulators: Sequence[ObservationSimulator],
+        bodies: environment.SystemOfBodies,
+    ) -> ObservationCollection:
+        observation_collection = self.collection_copy
+        observations.compute_residuals_and_dependent_variables(
+            observation_collection,
+            observations_simulators,
+            bodies,
+        )
+
+        residual_filter = observations_processing.observation_filter(
+            filter_type=observations_processing.ObservationFilterType.residual_filtering,
+            filter_value=max_residual,
+        )
+        obs_splitter = observations_processing.observation_set_splitter(
+            splitter_type=observations_processing.ObservationSetSplitterType.time_interval_splitter,
+            splitter_value=np.inf,
+            min_number_observations=min_number_of_observations
+        )
+
+        pixels_parser = observations_processing.observation_parser(
+            observable_type = observable_models_setup.model_settings.pixel_coordinates_type
+        )
+
+        observation_collection.filter_observations(
+            observation_filters=residual_filter,
+            observation_parser=pixels_parser,
+            save_filtered_observations=False
+        )
+        observation_collection.split_observation_sets(
+            observation_set_splitter=obs_splitter,
+            observation_parser=pixels_parser,
+        )
+
+        return observation_collection
+
+
+
     @property
     def number_of_arcs(self) -> int:
         """Return the number of arcs in the collection."""
