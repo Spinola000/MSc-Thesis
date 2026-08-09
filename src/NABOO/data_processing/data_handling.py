@@ -815,6 +815,43 @@ class OpticalObservationCollectionManager:
                 probe_arcs[probe_name] = []
             probe_arcs[probe_name].append(arc_info)
         return probe_arcs
+
+    @property
+    def all_observers(self) -> set[str]:
+        """Return a set of all unique observers in the collection."""
+        return {observer[0] for arc_info in self.arcs_info for observer in arc_info.observer_list}
+
+    @property
+    def all_observed_bodies(self) -> set[str]:
+        """Return a set of all unique observed bodies in the collection."""
+        return {arc_info.observed_body for arc_info in self.arcs_info}
+
+    @property
+    def global_initial_time(self) -> float:
+        """Return the earliest start time of any collection observation."""
+        global_initial_time = self.arcs_info[0].arc_start_time
+        non_optical_parser = observations_processing.observation_parser(
+            observable_models_setup.model_settings.pixel_coordinates_type,
+            use_opposite_condition=True,
+        )
+        for observation_set in self.observation_collection.get_single_observation_sets(
+            non_optical_parser
+        ):
+            if len(observation_set.computed_observations) != 0:
+                obs_set_start_time = observation_set.observation_times[0].to_float()
+                global_initial_time = min(global_initial_time, obs_set_start_time)
+        return global_initial_time
+
+    @property
+    def global_final_time(self) -> float:
+        """Return the latest end time of any collection observation."""
+        global_final_time = -np.inf
+        for observation_set in self.observation_collection.get_single_observation_sets():
+            if len(observation_set.computed_observations) != 0:
+                obs_set_final_time = observation_set.observation_times[-1].to_float()
+                global_final_time = max(global_final_time, obs_set_final_time)
+            
+        return global_final_time
     
 def get_arc_parser(
     arc_info: OpticalObservationArcInfo
