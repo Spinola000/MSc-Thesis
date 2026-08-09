@@ -11,7 +11,6 @@ from tudatpy.astro.element_conversion import (
     keplerian_to_cartesian,
 )
 from tudatpy.astro.two_body_dynamics import propagate_kepler_orbit
-from tudatpy.dynamics import parameters_setup
 from tudatpy.dynamics.environment import SystemOfBodies
 from tudatpy.dynamics.parameters import EstimatableParameterSet
 from tudatpy.estimation import estimation_analysis, observable_models_setup
@@ -20,9 +19,14 @@ from tudatpy.estimation.observations import ObservationCollection, observations_
 from tudatpy.plotting import trajectory_3d as tudat_trajectory_3d  # noqa: F401
 
 from NABOO.data_processing.data_handling import (
+    CovarianceRecord,
+    EstimationRecord,
+    HarmonicBlockIndices,
     OpticalObservationArcInfo,
     OpticalObservationCollectionManager,
+    ParameterIndices,
     get_arc_short_string,
+    get_pixel_residual_components_per_arc,
     get_state_history_per_body,
 )
 from NABOO.estimation.initial_orbit_determination import IOD_Result
@@ -699,7 +703,7 @@ def plot_pixel_coordinates_grouped_arcs(
 
 
 def plot_covariance_matrix(
-    covariance_output: CovarianceAnalysisOutput,
+    covariance_output: CovarianceAnalysisOutput | CovarianceRecord,
     *,
     index_start: int = 0,
     size: int | None = None
@@ -812,6 +816,90 @@ def plot_pixels_residuals_history(
     
     return fig, axs
 
+def plot_pixels_residuals_history_per_arc(
+    estimation_output: estimation_analysis.EstimationOutput,
+    observation_manager: OpticalObservationCollectionManager,
+    *,
+    show_legend: bool | None = None,
+    maximum_legend_entries: int = 20,
+) -> tuple[plt.Figure, np.ndarray]:
+    """Plot the pixel residual magnitudes over time, one subplot per estimation iteration.
+
+    Arc-wise counterpart of `plot_pixels_residuals_history`: series are the arcs of
+    `observation_manager` rather than the observer -> body links, so a probe seen several times
+    is split over its visits and the observers watching one arc share a series. Arcs are colored
+    in chronological order, with a legend when there are few enough of them and a colorbar
+    otherwise.
+
+    The residual rows are taken from `get_pixel_residual_components_per_arc`, which reads tudat's
+    own observation set start indices, so the estimation must have been run on
+    `observation_manager.observation_collection` as it stands now.
+    """
+    components_per_arc = get_pixel_residual_components_per_arc(
+        estimation_output, observation_manager
+    )
+    if not components_per_arc:
+        raise ValueError("None of the arcs of the given manager have pixel residuals.")
+
+    number_of_iterations = next(iter(components_per_arc.values()))[0].shape[1]
+    first_observation_time = min(times[0] for _, _, times in components_per_arc.values())
+    colors = plt.cm.viridis(np.linspace(0, 1, len(components_per_arc)))
+
+    fig, axs = plt.subplots(
+        (number_of_iterations + 1)//2, 2,
+        figsize=(14, 5 * ((number_of_iterations + 1)//2)),
+        dpi=300,
+        constrained_layout=True
+        )
+    axs = np.atleast_1d(axs).flatten()
+
+    # Hide the last subplot if there's an odd number of iterations
+    if number_of_iterations % 2 == 1:
+        axs[-1].set_visible(False)
+
+    for i in range(number_of_iterations):
+        for color, (arc_id, (residuals_u, residuals_v, times)) in zip(
+            colors, components_per_arc.items()
+        ):
+            axs[i].scatter(
+                times - first_observation_time,
+                np.hypot(residuals_u[:, i], residuals_v[:, i]),
+                s=10,
+                color=color,
+                label=arc_id,
+            )
+        axs[i].set_title(f"Residuals at iteration {i+1}")
+        axs[i].set_xlabel("Time since first observation [s]")
+        axs[i].set_ylabel("Residual Value")
+        axs[i].grid(True)
+        axs[i].set_yscale("log")
+
+    if show_legend is None:
+        show_legend = len(components_per_arc) <= maximum_legend_entries
+
+    if show_legend:
+        handles, labels = axs[0].get_legend_handles_labels()
+        fig.legend(
+            handles,
+            labels,
+            loc='upper left',
+            bbox_to_anchor=(1.0, 1),
+            fontsize="medium",
+            title="Arcs"
+        )
+    else:
+        arc_numbering = plt.cm.ScalarMappable(
+            cmap="viridis",
+            norm=plt.Normalize(1, len(components_per_arc)),
+        )
+        fig.colorbar(
+            arc_numbering,
+            ax=axs.tolist(),
+            label="Arc, in chronological order",
+        )
+
+    return fig, axs
+
 def _check_case_vector_length(
     case: str, vector_name: str, vector: np.ndarray, parameter_count: int
 ) -> None:
@@ -823,31 +911,52 @@ def _check_case_vector_length(
         )
 
 
-def _spherical_harmonic_block_starts(
-    estimated_parameters: EstimatableParameterSet,
+def _harmonic_block(
+    parameters: EstimatableParameterSet | ParameterIndices,
     central_body_name: str,
-    maximum_degree: int,
-    maximum_order: int,
-) -> tuple[int, int | None]:
-    cosine_start = estimated_parameters.indices_for_parameter_type((
-        parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type
-        , (central_body_name, "")))[0][0]
-    sine_start = None
-    if maximum_order >= 1 and maximum_degree >= 2:
-        sine_start = estimated_parameters.indices_for_parameter_type((
-            parameters_setup.EstimatableParameterTypes.spherical_harmonics_sine_coefficient_block_type
-            , (central_body_name, "")))[0][0]
-    return cosine_start, sine_start
+    maximum_degree: int | None,
+    maximum_order: int | None,
+) -> HarmonicBlockIndices:
+    """Harmonic block of a body, taken from either a live parameter set or stored indices."""
+    if isinstance(parameters, ParameterIndices):
+        block = parameters.harmonic_blocks.get(central_body_name)
+        if block is None:
+            raise ValueError(
+                f"The parameter indices hold no harmonic block for {central_body_name}."
+            )
+        if (
+            (maximum_degree is not None and maximum_degree != block.maximum_degree)
+            or (maximum_order is not None and maximum_order != block.maximum_order)
+        ):
+            raise ValueError(
+                f"The stored harmonic block of {central_body_name} covers degree "
+                f"{block.maximum_degree} and order {block.maximum_order}, not the requested "
+                f"degree {maximum_degree} and order {maximum_order}."
+            )
+        return block
+    if maximum_degree is None or maximum_order is None:
+        raise ValueError(
+            "maximum_degree and maximum_order are required when a parameter set is given."
+        )
+    block = HarmonicBlockIndices.from_parameter_set(
+        parameters, central_body_name, maximum_degree, maximum_order
+    )
+    if block is None:
+        raise ValueError(
+            f"The parameter set holds no harmonic coefficients for {central_body_name}."
+        )
+    return block
 
 
 def _spherical_harmonics_magnitudes_per_degree(
     values: np.ndarray,
-    cosine_start: int,
-    sine_start: int | None,
-    maximum_degree: int,
-    maximum_order: int,
+    harmonic_block: HarmonicBlockIndices,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Per-degree zonal magnitude and tesseral/sectoral RMS of a flat parameter vector."""
+    cosine_start = harmonic_block.cosine_start
+    sine_start = harmonic_block.sine_start
+    maximum_degree = harmonic_block.maximum_degree
+    maximum_order = harmonic_block.maximum_order
     zonal = np.full(maximum_degree - 1, np.nan)
     tesseral_sectoral = np.full(maximum_degree - 1, np.nan)
     for degree in range(2, maximum_degree + 1):
@@ -870,34 +979,47 @@ def _spherical_harmonics_magnitudes_per_degree(
 
 
 def plot_spherical_harmonics_SNR(
-    estimated_parameters_set_per_case: dict[str, EstimatableParameterSet],
+    estimated_parameters_set_per_case: dict[str, EstimatableParameterSet | ParameterIndices],
     noise_per_case: dict[str, np.ndarray],
-    thruth_parameters: np.ndarray,
+    truth_parameters: np.ndarray | dict[str, np.ndarray],
     central_body_name: str,
-    maximum_degree: int,
-    maximum_order: int,
+    maximum_degree: int | None = None,
+    maximum_order: int | None = None,
 ) -> tuple[plt.Figure, np.ndarray]:
+    """`truth_parameters` is either shared by all cases or given per case."""
     if set(estimated_parameters_set_per_case.keys()) != set(noise_per_case.keys()):
         raise ValueError(
             "The keys of estimated_parameters_set_per_case and noise_per_case must be the same."
         )
+    if isinstance(truth_parameters, dict) and set(truth_parameters.keys()) != set(
+        estimated_parameters_set_per_case.keys()
+    ):
+        raise ValueError(
+            "The keys of truth_parameters and estimated_parameters_set_per_case must be the same."
+        )
     fig, ax = plt.subplots(1, 2, figsize=(10, 6), dpi=300, constrained_layout=True)
     for case, estimated_parameters in estimated_parameters_set_per_case.items():
-        parameter_count = len(estimated_parameters.parameter_vector)
+        parameter_count = estimated_parameters.parameter_set_size
+        case_truth = (
+            truth_parameters[case]
+            if isinstance(truth_parameters, dict)
+            else truth_parameters
+        )
         _check_case_vector_length(case, "noise vector", noise_per_case[case], parameter_count)
-        _check_case_vector_length(case, "thruth_parameters", thruth_parameters, parameter_count)
+        _check_case_vector_length(case, "truth_parameters", case_truth, parameter_count)
 
-        cosine_start, sine_start = _spherical_harmonic_block_starts(
+        harmonic_block = _harmonic_block(
             estimated_parameters, central_body_name, maximum_degree, maximum_order
         )
+        degrees = range(harmonic_block.minimum_degree, harmonic_block.maximum_degree + 1)
         signal_zonal, signal_tess_sect = _spherical_harmonics_magnitudes_per_degree(
-            thruth_parameters, cosine_start, sine_start, maximum_degree, maximum_order
+            case_truth, harmonic_block
         )
         noise_zonal, noise_tess_sect = _spherical_harmonics_magnitudes_per_degree(
-            noise_per_case[case], cosine_start, sine_start, maximum_degree, maximum_order
+            noise_per_case[case], harmonic_block
         )
-        ax[0].plot(range(2, maximum_degree + 1), signal_zonal / noise_zonal, label=case, marker="o")
-        ax[1].plot(range(2, maximum_degree + 1), signal_tess_sect / noise_tess_sect, label=case, marker="o")
+        ax[0].plot(degrees, signal_zonal / noise_zonal, label=case, marker="o")
+        ax[1].plot(degrees, signal_tess_sect / noise_tess_sect, label=case, marker="o")
 
     ax[0].set_title("SNR of zonal coefficients")
     ax[0].set_xlabel("Degree")
@@ -916,13 +1038,176 @@ def plot_spherical_harmonics_SNR(
     return fig, ax
 
 
+def plot_coefficient_SNR_per_number_of_observers(
+    estimated_parameters_set_per_case: dict[
+        tuple[int, str], EstimatableParameterSet | ParameterIndices
+    ],
+    noise_per_case: dict[tuple[int, str], np.ndarray],
+    truth_parameters: np.ndarray | dict[tuple[int, str], np.ndarray],
+    central_body_name: str,
+    coefficient: tuple[str, int, int] = ("cosine", 2, 0),
+    maximum_degree: int | None = None,
+    maximum_order: int | None = None,
+) -> tuple[plt.Figure, plt.Axes]:
+    """Plot the SNR of a single harmonic coefficient against the number of observers.
+
+    Cases are keyed by `(number of observers, series)`, one line being drawn per series. The
+    number of observed bodies moves the SNR on its own, so it belongs in the series rather than
+    on a single line, where it would be confounded with the effect of adding observers; anything
+    else varying between cases belongs there too.
+
+    Args:
+        estimated_parameters_set_per_case: Parameter set, or stored indices, per case key.
+        noise_per_case: Error vector (formal errors or true errors) per case key.
+        truth_parameters: Truth vector, either shared by all cases or given per case.
+        central_body_name: Body whose harmonic block is read.
+        coefficient: The ("cosine"/"sine", degree, order) coefficient to follow, C(2,0) by default.
+        maximum_degree: Maximum degree of the harmonic block, required for a live parameter set.
+        maximum_order: Maximum order of the harmonic block, required for a live parameter set.
+
+    Returns:
+        The figure and the axes.
+    """
+    if set(estimated_parameters_set_per_case.keys()) != set(noise_per_case.keys()):
+        raise ValueError(
+            "The keys of estimated_parameters_set_per_case and noise_per_case must be the same."
+        )
+    if isinstance(truth_parameters, dict) and set(truth_parameters.keys()) != set(
+        estimated_parameters_set_per_case.keys()
+    ):
+        raise ValueError(
+            "The keys of truth_parameters and estimated_parameters_set_per_case must be the same."
+        )
+
+    snr_per_series: dict[str, dict[int, float]] = {}
+    for (
+        number_of_observers,
+        series,
+    ), estimated_parameters in estimated_parameters_set_per_case.items():
+        case = f"{number_of_observers} observers - {series}"
+        case_key = (number_of_observers, series)
+        case_truth = (
+            truth_parameters[case_key]
+            if isinstance(truth_parameters, dict)
+            else truth_parameters
+        )
+        parameter_count = estimated_parameters.parameter_set_size
+        _check_case_vector_length(case, "noise vector", noise_per_case[case_key], parameter_count)
+        _check_case_vector_length(case, "truth_parameters", case_truth, parameter_count)
+
+        harmonic_block = _harmonic_block(
+            estimated_parameters, central_body_name, maximum_degree, maximum_order
+        )
+        index = harmonic_block.index_per_coefficient.get(coefficient)
+        if index is None:
+            raise ValueError(
+                f"Case '{case}': the harmonic block of {central_body_name} holds no "
+                f"{coefficient} coefficient."
+            )
+        snr_per_series.setdefault(series, {})[number_of_observers] = (
+            np.abs(case_truth[index]) / np.abs(noise_per_case[case_key][index])
+        )
+
+    coefficient_type, degree, order = coefficient
+    coefficient_label = f"{'C' if coefficient_type == 'cosine' else 'S'}$_{{{degree},{order}}}$"
+
+    fig, ax = plt.subplots(figsize=(8, 6), dpi=300, constrained_layout=True)
+    for series in sorted(snr_per_series):
+        snr_per_observer_count = snr_per_series[series]
+        observer_counts = sorted(snr_per_observer_count)
+        ax.plot(
+            observer_counts,
+            [snr_per_observer_count[count] for count in observer_counts],
+            marker="o",
+            label=series,
+        )
+
+    ax.set_title(f"SNR of {coefficient_label} against the number of observers")
+    ax.set_xlabel("Number of observers")
+    ax.set_ylabel("SNR")
+    ax.set_yscale("log")
+    ax.set_xticks(sorted({observers for observers, _ in estimated_parameters_set_per_case}))
+    ax.grid(True)
+    ax.legend()
+
+    return fig, ax
+
+
+def plot_information_gain_per_degree(
+    observation_manager: OpticalObservationCollectionManager,
+    information_gain_per_arc: dict[str, dict[int, float]],
+    *,
+    log_scale: bool = False,
+) -> tuple[plt.Figure, plt.Axes]:
+    """Plot the information gain per harmonic degree of each arc, kept arcs against removed ones.
+
+    Args:
+        observation_manager: Manager holding the arcs, tagged or already stripped of removed arcs.
+        information_gain_per_arc: Gain per degree per arc id, as returned by
+            get_information_gain_ratio_per_degree_per_arc.
+        log_scale: Use a logarithmic gain axis, natural for a multiplicative ratio.
+
+    Returns:
+        The figure and the axes.
+    """
+    # arc ids are re-enumerated on removal, the original manager keeps the ids the gains were
+    # computed with; the to_remove flag lives on the tagged arc objects themselves
+    removed_arcs = {
+        (arc.observed_body, arc.arc_start_time)
+        for arc in observation_manager.all_arcs_info if arc.to_remove
+    }
+    arc_per_id = observation_manager.original_manager.arc_dict
+    unknown_ids = set(information_gain_per_arc) - set(arc_per_id)
+    if unknown_ids:
+        raise ValueError(
+            f"Arc ids {sorted(unknown_ids)} are absent from the original manager. The gains must "
+            "come from the same manager, split with split_original=True."
+        )
+
+    degrees = sorted({
+        degree for gain_per_degree in information_gain_per_arc.values()
+        for degree in gain_per_degree
+    })
+
+    fig, ax = plt.subplots(figsize=(10, 8), dpi=150)
+    labelled = set()
+    for arc_id, gain_per_degree in information_gain_per_arc.items():
+        arc = arc_per_id[arc_id]
+        is_removed = (arc.observed_body, arc.arc_start_time) in removed_arcs
+        label = "Removed arcs" if is_removed else "Kept arcs"
+        ax.plot(
+            degrees,
+            [gain_per_degree[degree] for degree in degrees],
+            color="tab:red" if is_removed else "tab:blue",
+            alpha=0.6,
+            linewidth=1.0,
+            marker="o",
+            markersize=3,
+            label=label if label not in labelled else None,
+        )
+        labelled.add(label)
+
+    ax.axhline(1.0, color="k", linewidth=0.8, linestyle="--", label="No contribution")
+    if log_scale:
+        ax.set_yscale("log")
+    ax.set_xticks(degrees)
+    ax.set_xlabel("Degree")
+    ax.set_ylabel("Variance inflation without the arc [-]")
+    ax.set_title("Information gain per arc and harmonic degree")
+    ax.grid(True, alpha=0.3)
+    if labelled:
+        ax.legend()
+
+    return fig, ax
+
+
 def plot_spherical_harmonics_true_to_formal_error_ratio(
-    estimated_parameters_set_per_case: dict[str, EstimatableParameterSet],
+    estimated_parameters_set_per_case: dict[str, EstimatableParameterSet | ParameterIndices],
     true_errors_per_case: dict[str, np.ndarray],
     formal_errors_per_case: dict[str, np.ndarray],
     central_body_name: str,
-    maximum_degree: int,
-    maximum_order: int,
+    maximum_degree: int | None = None,
+    maximum_order: int | None = None,
 ) -> tuple[plt.Figure, np.ndarray]:
     """True-to-formal error ratio per degree, zonal and tesseral/sectoral.
 
@@ -940,7 +1225,7 @@ def plot_spherical_harmonics_true_to_formal_error_ratio(
         )
     fig, ax = plt.subplots(1, 2, figsize=(10, 6), dpi=300, constrained_layout=True)
     for case, estimated_parameters in estimated_parameters_set_per_case.items():
-        parameter_count = len(estimated_parameters.parameter_vector)
+        parameter_count = estimated_parameters.parameter_set_size
         _check_case_vector_length(
             case, "true error vector", true_errors_per_case[case], parameter_count
         )
@@ -948,19 +1233,18 @@ def plot_spherical_harmonics_true_to_formal_error_ratio(
             case, "formal error vector", formal_errors_per_case[case], parameter_count
         )
 
-        cosine_start, sine_start = _spherical_harmonic_block_starts(
+        harmonic_block = _harmonic_block(
             estimated_parameters, central_body_name, maximum_degree, maximum_order
         )
+        degrees = range(harmonic_block.minimum_degree, harmonic_block.maximum_degree + 1)
         true_zonal, true_tess_sect = _spherical_harmonics_magnitudes_per_degree(
-            true_errors_per_case[case], cosine_start, sine_start, maximum_degree, maximum_order
+            true_errors_per_case[case], harmonic_block
         )
         formal_zonal, formal_tess_sect = _spherical_harmonics_magnitudes_per_degree(
-            formal_errors_per_case[case], cosine_start, sine_start, maximum_degree, maximum_order
+            formal_errors_per_case[case], harmonic_block
         )
-        ax[0].plot(range(2, maximum_degree + 1), true_zonal / formal_zonal, label=case, marker="o")
-        ax[1].plot(
-            range(2, maximum_degree + 1), true_tess_sect / formal_tess_sect, label=case, marker="o"
-        )
+        ax[0].plot(degrees, true_zonal / formal_zonal, label=case, marker="o")
+        ax[1].plot(degrees, true_tess_sect / formal_tess_sect, label=case, marker="o")
 
     for axis, title in (
         (ax[0], "True-to-formal error ratio of zonal coefficients"),
@@ -977,12 +1261,12 @@ def plot_spherical_harmonics_true_to_formal_error_ratio(
     return fig, ax
 
 def plot_zonal_coefficients_per_iteration(
-    estimation_output: estimation_analysis.EstimationOutput,
-    estimated_parameters: EstimatableParameterSet,
-    thruth_parameters: np.ndarray,
+    estimation_output: estimation_analysis.EstimationOutput | EstimationRecord,
+    estimated_parameters: EstimatableParameterSet | ParameterIndices,
+    truth_parameters: np.ndarray,
     central_body_name: str,
-    maximum_degree: int,
-    maximum_order: int,
+    maximum_degree: int | None = None,
+    maximum_order: int | None = None,
     *,
     symlog: bool = False,
     show_formal_errors: bool = True,
@@ -994,7 +1278,7 @@ def plot_zonal_coefficients_per_iteration(
             the pre-estimation vector in column 0 and iteration i in column i + 1.
         estimated_parameters: Parameter set the estimation was run with, used to locate the
             spherical-harmonic block in the parameter vector.
-        thruth_parameters: True parameter vector, drawn as a reference line.
+        truth_parameters: True parameter vector, drawn as a reference line.
         central_body_name: Name of the body whose gravity field is estimated.
         maximum_degree: Maximum estimated degree.
         maximum_order: Maximum estimated order.
@@ -1005,22 +1289,20 @@ def plot_zonal_coefficients_per_iteration(
         The figure and the axes.
     """
     parameter_history = np.asarray(estimation_output.parameter_history)
-    parameter_count = len(estimated_parameters.parameter_vector)
+    parameter_count = estimated_parameters.parameter_set_size
     _check_case_vector_length(
         "parameter history", "each column", parameter_history[:, 0], parameter_count
     )
     _check_case_vector_length(
-        "parameter history", "thruth_parameters", thruth_parameters, parameter_count
+        "parameter history", "truth_parameters", truth_parameters, parameter_count
     )
 
-    cosine_start, _ = _spherical_harmonic_block_starts(
+    harmonic_block = _harmonic_block(
         estimated_parameters, central_body_name, maximum_degree, maximum_order
     )
-    degrees = np.arange(2, maximum_degree + 1)
-    indices = np.array([
-        cosine_start + sum(min(k, maximum_order) + 1 for k in range(2, degree))
-        for degree in degrees
-    ])
+    index_per_coefficient = harmonic_block.index_per_coefficient
+    degrees = np.arange(harmonic_block.minimum_degree, harmonic_block.maximum_degree + 1)
+    indices = np.array([index_per_coefficient[("cosine", degree, 0)] for degree in degrees])
 
     fig, ax = plt.subplots(figsize=(10, 6), dpi=200, constrained_layout=True)
     number_of_columns = parameter_history.shape[1]
@@ -1050,7 +1332,7 @@ def plot_zonal_coefficients_per_iteration(
 
     ax.plot(
         degrees,
-        thruth_parameters[indices],
+        truth_parameters[indices],
         marker="s",
         markersize=5,
         linewidth=1.5,
@@ -1064,7 +1346,7 @@ def plot_zonal_coefficients_per_iteration(
         _check_case_vector_length(
             "parameter history", "formal error vector", formal_errors, parameter_count
         )
-        truth = thruth_parameters[indices]
+        truth = truth_parameters[indices]
         one_sigma = formal_errors[indices]
         ax.plot(
             degrees,
@@ -1078,7 +1360,7 @@ def plot_zonal_coefficients_per_iteration(
         ax.fill_between(degrees, truth - one_sigma, truth + one_sigma, color="crimson", alpha=0.12)
 
     if symlog:
-        nonzero_truth = np.abs(thruth_parameters[indices])
+        nonzero_truth = np.abs(truth_parameters[indices])
         nonzero_truth = nonzero_truth[nonzero_truth > 0.0]
         ax.set_yscale("symlog", linthresh=float(nonzero_truth.min()))
 
