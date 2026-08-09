@@ -2,18 +2,18 @@
 
 This module contains tools for creation or handling data involved in the NABOO tool.
 """
-import numpy as np
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from tudatpy.interface import spice
-from tudatpy.dynamics.propagation import MultiArcSimulationResults, HybridArcSimulationResults
+import numpy as np
 from tudatpy.astro.time_representation import Time
+from tudatpy.dynamics import environment, parameters_setup
 from tudatpy.dynamics.parameters import EstimatableParameterSet
-from tudatpy.dynamics import parameters_setup
-from tudatpy.estimation import estimation_analysis
-from tudatpy.estimation.observations import observations_processing, ObservationCollection
-from tudatpy.estimation import observable_models_setup
-from tudatpy.estimation import observations
+from tudatpy.dynamics.propagation import HybridArcSimulationResults, MultiArcSimulationResults
+from tudatpy.estimation import estimation_analysis, observable_models_setup, observations
+from tudatpy.estimation.observable_models.observables_simulation import ObservationSimulator
+from tudatpy.estimation.observations import ObservationCollection, observations_processing
+from tudatpy.interface import spice
 
 from NABOO import DATA_DIR
 
