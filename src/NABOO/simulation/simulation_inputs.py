@@ -8,18 +8,17 @@ Currently available functions:
 """
 import numpy as np
 import numpy.random as rnd
-
 from tudatpy.astro import element_conversion
-from tudatpy.dynamics.environment import SystemOfBodies
+from tudatpy.dynamics import propagation_setup
+from tudatpy.dynamics.environment import Body, SystemOfBodies
+from tudatpy.dynamics.propagation_setup.acceleration import AccelerationSettings
+from tudatpy.dynamics.propagation_setup.integrator import IntegratorSettings
 from tudatpy.dynamics.propagation_setup.propagator import (
     PropagatorSettings,
 )
-from tudatpy.dynamics.propagation_setup.integrator import IntegratorSettings
-from tudatpy.dynamics.propagation_setup.acceleration import (
-    AccelerationSettings
-    )
-import tudatpy.dynamics.propagation_setup as propagation_setup
-from tudatpy.dynamics.environment import Body
+
+from NABOO.data_processing.data_handling import OpticalObservationCollectionManager
+
 
 def gen_rnd_surface_initial_states(
     number_of_initial_states: int,
@@ -233,5 +232,93 @@ def create_single_acceleration_propagator_settings(
         multi_arc_settings=multi_arc_propagator_settings,
     )
 
+    hybrid_arc_propagator_settings.processing_settings.set_integrated_result = True
+    return hybrid_arc_propagator_settings
+
+def create_optical_arcs_propagator(
+    optical_observations_manager: OpticalObservationCollectionManager,
+    bodies: SystemOfBodies,
+    central_body: str,
+    acceleration_settings: dict[str, list[AccelerationSettings]],
+    targets_initial_states: dict[str, np.ndarray],
+    observers_initial_states: dict[str, np.ndarray],
+    integrator_settings_multi_arcs: IntegratorSettings,
+    integrator_settings_single_arc: IntegratorSettings,
+    *,
+    acceleration_settings_targets: dict[str, list[AccelerationSettings]]|None = None,
+    acceleration_settings_observers: dict[str, list[AccelerationSettings]]|None = None,
+    light_time_buffer: float = 1e-4,
+) -> PropagatorSettings:
+    """Creates a hybrid arc propagator for optical arcs.
+
+    Only considers non-removed arcs from the optical observations manager.
+    Observer are all set into a single arc, while targets are set into multi-arcs.
+
+    Returns:
+        HybridArcPropagator: The hybrid arc propagator for optical arcs.
+    """
+    if acceleration_settings_targets is None:
+        acceleration_settings_targets = acceleration_settings
+    if acceleration_settings_observers is None:
+        acceleration_settings_observers = acceleration_settings
+
+    multi_arc_propagator_settings_list = []
+    for arc_id, arc in optical_observations_manager.arc_dict.items():
+        body = arc.observed_body
+        acceleration_models = propagation_setup.create_acceleration_models(
+            bodies,
+            {body: acceleration_settings_targets},
+            bodies_to_propagate=[body],
+            central_bodies=[central_body]
+        )
+        termination_settings = propagation_setup.propagator.time_termination(
+            arc.arc_end_time
+        )
+        multi_arc_propagator_settings_list.append(
+            propagation_setup.propagator.translational(
+                central_bodies=[central_body],
+                acceleration_models=acceleration_models,
+                bodies_to_integrate=[body],
+                initial_states=targets_initial_states[arc_id],
+                initial_time=arc.arc_start_time - light_time_buffer,
+                integrator_settings=integrator_settings_multi_arcs,
+                termination_settings=termination_settings,
+                propagator=propagation_setup.propagator.cowell,
+            )
+        )
+
+    multi_arc_propagator_settings = propagation_setup.propagator.multi_arc(
+        multi_arc_propagator_settings_list
+    )
+
+    # Sorted, not set order: set iteration depends on Python's per-process string hashing, which
+    # would otherwise permute the observer states in the parameter vector from one run to the next.
+    all_observers = sorted(optical_observations_manager.all_observers)
+    single_arc_acceleration_models = propagation_setup.create_acceleration_models(
+        bodies,
+        {body: acceleration_settings_observers for body in all_observers},
+        bodies_to_propagate=list(all_observers),
+        central_bodies=[central_body]*len(all_observers)
+    )
+
+    single_arc_propagator_settings = propagation_setup.propagator.translational(
+        central_bodies=[central_body]*len(all_observers),
+        acceleration_models=single_arc_acceleration_models,
+        bodies_to_integrate=list(all_observers),
+        initial_states=np.concatenate(
+            [observers_initial_states[body] for body in all_observers]
+        ),
+        initial_time=optical_observations_manager.global_initial_time,
+        integrator_settings=integrator_settings_single_arc,
+        termination_settings=propagation_setup.propagator.time_termination(
+            optical_observations_manager.global_final_time
+        ),
+        propagator=propagation_setup.propagator.cowell,
+    )
+
+    hybrid_arc_propagator_settings = propagation_setup.propagator.hybrid_arc(
+        single_arc_settings=single_arc_propagator_settings,
+        multi_arc_settings=multi_arc_propagator_settings,
+    )
     hybrid_arc_propagator_settings.processing_settings.set_integrated_result = True
     return hybrid_arc_propagator_settings
