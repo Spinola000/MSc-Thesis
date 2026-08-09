@@ -410,7 +410,7 @@ fig, ax = plot_spherical_harmonics_SNR(
     noise_per_case={
         f"Observer only": true_errors
     },
-    thruth_parameters=truth_parameters,
+    truth_parameters=truth_parameters,
     central_body_name=small_body_name,
     maximum_degree=maximum_degree_to_estimate,
     maximum_order=maximum_order_to_estimate
