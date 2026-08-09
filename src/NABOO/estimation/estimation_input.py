@@ -2,13 +2,103 @@
 
 Contains functions to deal with estimation inputs.
 """
-import numpy as np
 from collections.abc import Callable
 
+import numpy as np
+from tudatpy.dynamics import parameters_setup
 from tudatpy.dynamics.parameters import EstimatableParameterSet
 from tudatpy.dynamics.parameters_setup import EstimatableParameterTypes
 
+from NABOO.data_processing.data_handling import OpticalObservationCollectionManager
+
 RealScalar = float | int
+
+def set_arc_initial_states_to_IOD_values(
+        parameter_set: EstimatableParameterSet,
+        optical_observations_manager: OpticalObservationCollectionManager,
+        IOD_results: dict[str, np.ndarray],
+) -> None:
+    """Set arc initial states to IOD values.
+
+    Args:
+        parameter_set: The parameter set containing the arc initial states.
+        IOD_results: The IOD results containing the estimated initial states.
+    """
+    parameter_vector = parameter_set.parameter_vector
+    for arc_id, arc in optical_observations_manager.arc_dict.items():
+        target = arc.observed_body
+        arc_initial_state_indices = parameter_set.indices_for_parameter_type((
+            parameters_setup.EstimatableParameterTypes.arc_wise_initial_body_state_type,
+            (target, "")
+        ))
+        try:
+            start_index, full_block_size = arc_initial_state_indices[0]
+            i = (optical_observations_manager.get_arc_probe_index(arc))
+            if i*6 >= full_block_size:
+                raise ValueError(
+                    f"More arcs than initial state for {target}: "
+                    f"expected {full_block_size//6}, already at {i}."
+                )
+            parameter_vector[start_index + i*6:start_index + i*6 + 6] = IOD_results[arc_id]
+        except (IndexError, KeyError):
+            raise ValueError(
+                f"No arc initial state found for target {target} in parameter set."
+            )
+    parameter_set.parameter_vector = parameter_vector
+
+def set_gravitational_parameter_to_value(
+    parameter_set: EstimatableParameterSet,
+    body_name: str,
+    value: RealScalar,
+) -> None:
+    """Set gravitational parameter to a given value.
+
+    Args:
+        parameter_set: The parameter set containing the gravitational parameter.
+        body_name: The name of the body for which the gravitational parameter is to be set.
+        value: The value to which the gravitational parameter is to be set.
+    """
+    parameter_vector = parameter_set.parameter_vector
+    gravitational_parameter_indices = parameter_set.indices_for_parameter_type((
+        parameters_setup.EstimatableParameterTypes.gravitational_parameter_type,
+        (body_name, "")
+    ))
+    if not gravitational_parameter_indices:
+        raise ValueError(f"No gravitational parameter found for body {body_name} in parameter set.")
+    grav_index, _ = gravitational_parameter_indices[0]
+
+    parameter_vector[grav_index] = value
+    parameter_set.parameter_vector = parameter_vector
+
+def set_spherical_harmonic_coefficients_to_zero(
+        parameter_set: EstimatableParameterSet,
+        body_name: str,
+) -> None:
+    """Set spherical harmonic coefficients to zero for a given parameter type.
+
+    Args:
+        parameter_set: The parameter set containing the spherical harmonic coefficients.
+        parameter_type: The type of the spherical harmonic coefficients to be set to zero.
+    """
+    parameter_vector = parameter_set.parameter_vector
+
+    cosine_indices = parameter_set.indices_for_parameter_type((
+        parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type,
+        (body_name, "")
+    ))
+    if cosine_indices:
+        for start_index, block_size in cosine_indices:
+            parameter_vector[start_index:start_index + block_size] = 0.0
+
+    sine_indices = parameter_set.indices_for_parameter_type((
+        parameters_setup.EstimatableParameterTypes.spherical_harmonics_sine_coefficient_block_type,
+        (body_name, "")
+    ))
+    if sine_indices:
+        for start_index, block_size in sine_indices:
+            parameter_vector[start_index:start_index + block_size] = 0.0
+
+    parameter_set.parameter_vector = parameter_vector
 
 def perturb_parameter_set(
         parameter_set: EstimatableParameterSet,
