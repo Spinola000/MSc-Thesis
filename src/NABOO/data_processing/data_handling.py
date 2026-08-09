@@ -130,6 +130,247 @@ def get_initial_final_epochs_per_arc(
 
     return epochs_per_arc
 
+@dataclass(frozen=True, slots=True)
+class HarmonicBlockIndices:
+    """Where a body's spherical-harmonic coefficients sit in a parameter vector.
+
+    Carries the degree/order range the block was built with, so the coefficient-to-index
+    arithmetic lives here alone instead of being repeated by every consumer. Follows the
+    convention used throughout this codebase: cosine coefficients start at order 0 and sine
+    coefficients at order 1.
+    """
+    cosine_start: int
+    sine_start: int | None
+    maximum_degree: int
+    maximum_order: int
+    minimum_degree: int = 2
+
+    @property
+    def cosine_size(self) -> int:
+        return sum(
+            min(degree, self.maximum_order) + 1
+            for degree in range(self.minimum_degree, self.maximum_degree + 1)
+        )
+
+    @property
+    def sine_size(self) -> int:
+        return sum(
+            min(degree, self.maximum_order)
+            for degree in range(self.minimum_degree, self.maximum_degree + 1)
+        )
+
+    @property
+    def index_per_coefficient(self) -> dict[tuple[str, int, int], int]:
+        """Index in the parameter vector of every ("cosine"/"sine", degree, order) coefficient."""
+        indices = {}
+        for degree in range(self.minimum_degree, self.maximum_degree + 1):
+            offset = sum(
+                min(k, self.maximum_order) + 1
+                for k in range(self.minimum_degree, degree)
+            )
+            for order in range(0, min(degree, self.maximum_order) + 1):
+                indices[("cosine", degree, order)] = self.cosine_start + offset + order
+        if self.sine_start is not None:
+            for degree in range(self.minimum_degree, self.maximum_degree + 1):
+                offset = sum(
+                    min(k, self.maximum_order)
+                    for k in range(self.minimum_degree, degree)
+                )
+                for order in range(1, min(degree, self.maximum_order) + 1):
+                    indices[("sine", degree, order)] = self.sine_start + offset + order - 1
+        return indices
+
+    @classmethod
+    def from_parameter_set(
+        cls,
+        parameter_set: EstimatableParameterSet,
+        body_name: str,
+        maximum_degree: int,
+        maximum_order: int,
+        minimum_degree: int = 2,
+    ) -> "HarmonicBlockIndices | None":
+        """Locate a body's harmonic blocks, or None if the set holds none for it.
+
+        The block sizes reported by the parameter set are checked against the given degree and
+        order, which is the only guard against a set built with different limits than the ones
+        the caller assumes.
+        """
+        if maximum_degree < minimum_degree:
+            return None
+        types = parameters_setup.EstimatableParameterTypes
+        cosine_blocks = parameter_set.indices_for_parameter_type(
+            (types.spherical_harmonics_cosine_coefficient_block_type, (body_name, ""))
+        )
+        if not cosine_blocks:
+            return None
+        sine_blocks = parameter_set.indices_for_parameter_type(
+            (types.spherical_harmonics_sine_coefficient_block_type, (body_name, ""))
+        )
+        indices = cls(
+            cosine_start=int(cosine_blocks[0][0]),
+            sine_start=int(sine_blocks[0][0]) if sine_blocks else None,
+            maximum_degree=maximum_degree,
+            maximum_order=maximum_order,
+            minimum_degree=minimum_degree,
+        )
+        if cosine_blocks[0][1] != indices.cosine_size:
+            raise ValueError(
+                f"The cosine block of {body_name} holds {cosine_blocks[0][1]} coefficients, but "
+                f"degrees {minimum_degree}-{maximum_degree} and orders 0-{maximum_order} need "
+                f"{indices.cosine_size}."
+            )
+        if sine_blocks and sine_blocks[0][1] != indices.sine_size:
+            raise ValueError(
+                f"The sine block of {body_name} holds {sine_blocks[0][1]} coefficients, but "
+                f"degrees {minimum_degree}-{maximum_degree} and orders 1-{maximum_order} need "
+                f"{indices.sine_size}."
+            )
+        return indices
+
+
+@dataclass(frozen=True, slots=True)
+class ParameterIndices:
+    """Positions of the estimated parameters inside a parameter vector.
+
+    Holds only plain data, so a parameter vector paired with one of these survives pickling
+    where an `EstimatableParameterSet` does not. The layout is not reproducible across runs -
+    parameters are added per body from unordered collections - so a vector is only meaningful
+    next to the indices taken from the same set.
+    """
+    parameter_set_size: int
+    arc_initial_state_indices: dict[str, int] = field(default_factory=dict)
+    gravitational_parameter_indices: dict[str, int] = field(default_factory=dict)
+    harmonic_blocks: dict[str, HarmonicBlockIndices] = field(default_factory=dict)
+    radiation_pressure_indices: dict[str, int] = field(default_factory=dict)
+
+    @classmethod
+    def from_parameter_set(
+        cls,
+        parameter_set: EstimatableParameterSet,
+        optical_observations_manager: "OpticalObservationCollectionManager | None" = None,
+        *,
+        harmonic_limits: dict[str, tuple[int, int]] | None = None,
+        minimum_degree: int = 2,
+    ) -> "ParameterIndices":
+        """Extract every index this codebase needs from a parameter set.
+
+        Args:
+            parameter_set: The set the indices are read from.
+            optical_observations_manager: Manager whose arcs are mapped to their initial state
+                indices; without it the arc indices are left empty.
+            harmonic_limits: Per body, the (maximum degree, maximum order) the harmonic blocks
+                were created with. Bodies absent from it get no harmonic block.
+            minimum_degree: Minimum degree of the harmonic blocks.
+        """
+        types = parameters_setup.EstimatableParameterTypes
+        gravitational_parameter_indices = {}
+        radiation_pressure_indices = {}
+        for parameter_type, identifier in parameter_set.get_parameter_identifiers():
+            body_name = identifier[0]
+            if parameter_type == types.gravitational_parameter_type:
+                target = gravitational_parameter_indices
+            elif parameter_type == types.radiation_pressure_coefficient_type:
+                target = radiation_pressure_indices
+            else:
+                continue
+            blocks = parameter_set.indices_for_parameter_type((parameter_type, (body_name, "")))
+            if blocks:
+                target[body_name] = int(blocks[0][0])
+
+        harmonic_blocks = {}
+        for body_name, (maximum_degree, maximum_order) in (harmonic_limits or {}).items():
+            block = HarmonicBlockIndices.from_parameter_set(
+                parameter_set,
+                body_name,
+                maximum_degree=maximum_degree,
+                maximum_order=maximum_order,
+                minimum_degree=minimum_degree,
+            )
+            if block is not None:
+                harmonic_blocks[body_name] = block
+
+        arc_initial_state_indices = (
+            get_arc_index_from_parameter_set(parameter_set, optical_observations_manager)
+            if optical_observations_manager is not None else {}
+        )
+        return cls(
+            parameter_set_size=int(parameter_set.parameter_set_size),
+            arc_initial_state_indices=arc_initial_state_indices,
+            gravitational_parameter_indices=gravitational_parameter_indices,
+            harmonic_blocks=harmonic_blocks,
+            radiation_pressure_indices=radiation_pressure_indices,
+        )
+
+
+@dataclass(slots=True)
+class CovarianceRecord:
+    """Picklable stand-in for tudat's `CovarianceAnalysisOutput`.
+
+    Keeps the attribute names of the original so the plotting helpers accept either. The
+    design matrix is deliberately absent: it is large, and everything derived from it
+    (conditioning, information gain) must be computed while the real output is still alive.
+    """
+    formal_errors: np.ndarray
+    correlations: np.ndarray | None = field(default=None, repr=False)
+
+    @classmethod
+    def from_covariance_output(
+        cls,
+        covariance_output: estimation_analysis.CovarianceAnalysisOutput,
+        *,
+        keep_correlations: bool = True,
+    ) -> "CovarianceRecord":
+        return cls(
+            formal_errors=np.asarray(covariance_output.formal_errors).copy(),
+            correlations=(
+                np.asarray(covariance_output.correlations).copy() if keep_correlations else None
+            ),
+        )
+
+
+@dataclass(slots=True)
+class EstimationRecord:
+    """Picklable stand-in for tudat's `EstimationOutput`.
+
+    Keeps the attribute names of the original so the plotting helpers accept either. The
+    per-iteration simulation results are dropped; residuals are kept only if asked for, as
+    the per-arc residuals are usually the useful reduction of them.
+    """
+    final_parameters: np.ndarray
+    parameter_history: np.ndarray
+    formal_errors: np.ndarray
+    best_iteration: int
+    residual_history: np.ndarray | None = field(default=None, repr=False)
+
+    @classmethod
+    def from_estimation_output(
+        cls,
+        estimation_output: estimation_analysis.EstimationOutput,
+        *,
+        keep_residual_history: bool = False,
+    ) -> "EstimationRecord":
+        return cls(
+            final_parameters=np.asarray(estimation_output.final_parameters).copy(),
+            parameter_history=np.asarray(estimation_output.parameter_history).copy(),
+            formal_errors=np.asarray(estimation_output.formal_errors).copy(),
+            best_iteration=int(estimation_output.best_iteration),
+            residual_history=(
+                np.asarray(estimation_output.residual_history).copy()
+                if keep_residual_history else None
+            ),
+        )
+
+
+def get_data_per_harmonic_parameter_from_indices(
+    harmonic_indices: HarmonicBlockIndices,
+    parameter_data: np.ndarray,
+) -> dict[tuple, float]:
+    """Value held by `parameter_data` at each harmonic coefficient of the block."""
+    return {
+        coefficient: parameter_data[index]
+        for coefficient, index in harmonic_indices.index_per_coefficient.items()
+    }
+
 def get_data_per_harmonic_parameter(
     estimated_parameters: EstimatableParameterSet,
     parameter_data: np.ndarray,
@@ -137,27 +378,15 @@ def get_data_per_harmonic_parameter(
     maximum_degree: int,
     maximum_order: int
 )-> dict[tuple, list]:
-    data_per_harmonic_parameter = {}
-    if maximum_degree >= 2:
-        cosine_indices =estimated_parameters.indices_for_parameter_type((
-            parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type
-            , (body_name, "")))[0]
-        for degree in range(2,maximum_degree + 1):
-            offset_cosine = sum(min(k, maximum_order) + 1 for k in range(2, degree))
-            for order in range(0, min(degree, maximum_order) + 1):
-                cosine_index = cosine_indices[0] + offset_cosine + order
-                data_per_harmonic_parameter[("cosine",degree, order)] = parameter_data[cosine_index]
-
-    if maximum_order >= 1 and maximum_degree >= 2:
-        sine_indices = estimated_parameters.indices_for_parameter_type((
-            parameters_setup.EstimatableParameterTypes.spherical_harmonics_sine_coefficient_block_type
-            , (body_name, "")))[0]
-        for degree in range(2, maximum_degree + 1):
-            offset_sine = sum(min(k, maximum_order) for k in range(2, degree))
-            for order in range(1, min(degree, maximum_order) + 1):
-                sine_index = sine_indices[0] + offset_sine + (order - 1)
-                data_per_harmonic_parameter[("sine", degree, order)] = parameter_data[sine_index]
-    return data_per_harmonic_parameter
+    harmonic_indices = HarmonicBlockIndices.from_parameter_set(
+        estimated_parameters,
+        body_name,
+        maximum_degree=maximum_degree,
+        maximum_order=maximum_order,
+    )
+    if harmonic_indices is None:
+        return {}
+    return get_data_per_harmonic_parameter_from_indices(harmonic_indices, parameter_data)
 
 def get_pixel_residual_components_per_probe(
         estimation_output: estimation_analysis.EstimationOutput,
@@ -230,7 +459,7 @@ def get_pixel_residuals_per_probe(
     """Return the pixel residual magnitudes per observed body, per estimation iteration."""
     return {
         label: np.hypot(horizontal_residuals, vertical_residuals)
-        for label, (horizontal_residuals, vertical_residuals, observation_times) in
+        for label, (horizontal_residuals, vertical_residuals, _) in
         get_pixel_residual_components_per_probe(
             estimation_output, simulated_observations
         ).items()
