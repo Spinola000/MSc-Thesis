@@ -775,23 +775,35 @@ class OpticalObservationCollectionManager:
     @property
     def arc_dict(self) -> dict[str, OpticalObservationArcInfo]:
         """Return a dictionary mapping arc identifiers to their corresponding OpticalObservationArcInfo."""
-        return {
-            get_arc_short_string(arc_info, i + 1): arc_info for i, arc_info in 
-            enumerate(self.arcs_info)
-        }
+        arc_dict = {}
+        for i, arc_info in enumerate(self.all_arcs_info):
+            if arc_info in self.arcs_info:
+                arc_dict[get_arc_short_string(arc_info, i + 1)] = arc_info
+        return arc_dict
     
     @property
     def removed_arc_dict(self) -> dict[str, OpticalObservationArcInfo]:
         """Return a dictionary mapping removed arc identifiers to their corresponding OpticalObservationArcInfo."""
+        removed_arc_dict = {}
+        for i, arc_info in enumerate(self.all_arcs_info):
+            if arc_info in self.removed_arcs_info:
+                removed_arc_dict[get_arc_short_string(arc_info, i + 1)] = arc_info
+        return removed_arc_dict
+
+    @property
+    def full_arc_dict(self) -> dict[str, OpticalObservationArcInfo]:
+        """Return a dictionary mapping all arc identifiers (including removed arcs) to their corresponding OpticalObservationArcInfo."""
         return {
             get_arc_short_string(arc_info, i + 1): arc_info for i, arc_info in 
-            enumerate(self.removed_arcs_info)
+            enumerate(self.all_arcs_info)
         }
     
     @property
-    def all_arc_info(self) -> list[str]:
+    def all_arcs_info(self) -> list[OpticalObservationArcInfo]:
         """Return all arcs (including removed arcs) in a list of arc information"""
-        return self.arcs_info + self.removed_arcs_info
+        all_arcs_info = self.arcs_info + self.removed_arcs_info
+        all_arcs_info.sort(key=lambda arc: arc.arc_start_time)  # Sort arcs by start time
+        return all_arcs_info
     
     @property
     def probe_arcs_dict(self) -> dict[str, list[OpticalObservationArcInfo]]:
