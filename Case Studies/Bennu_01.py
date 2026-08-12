@@ -860,11 +860,36 @@ def run_case(case):
         harmonic_limits={SMALL_BODY_NAME: (MAX_DEGREE_TO_ESTIMATE, MAX_ORDER_TO_ESTIMATE)},
     )
 
-    # Eclipse percentage is not precise enough
+    cov_inverse_apriori_covariance_per_type = {
+        parameters_setup.EstimatableParameterTypes.radiation_pressure_coefficient_type:
+            lambda: [0.2**-2],
+        parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type:
+            lambda: (1e1*get_kaula_rule_coefficients(
+                maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+                maximum_order=MAX_ORDER_TO_ESTIMATE,
+                K_rms=KAULA_RMS, # All values from Hockman et al., 2022 - Gravity Poppers
+                alpha_rms=KAULA_ALPHA_RMS,
+                K_zonal=KAULA_ZONAL,
+                alpha_zonal=KAULA_ALPHA_ZONAL,
+                minimum_degree=2,
+                minimum_order=0,
+            ))**-2,
+        parameters_setup.EstimatableParameterTypes.spherical_harmonics_sine_coefficient_block_type:
+            lambda: (1e-1*get_kaula_rule_coefficients(
+                maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+                maximum_order=MAX_ORDER_TO_ESTIMATE,
+                K_rms=KAULA_RMS, # All values from Hockman et al., 2022 - Gravity Poppers
+                alpha_rms=KAULA_ALPHA_RMS,
+                K_zonal=KAULA_ZONAL,
+                alpha_zonal=KAULA_ALPHA_ZONAL,
+                minimum_degree=2,
+                minimum_order=1,
+            ))**-2,
+    }
+        
     full_cov_inverse_apriori_covariance = get_inverse_apriori_covariance_matrix(
         parameters_to_estimate_full_covariance,
-        {parameters_setup.EstimatableParameterTypes.radiation_pressure_coefficient_type:
-            lambda: [0.2**-2]},
+        cov_inverse_apriori_covariance_per_type,
     )
 
     covariance_estimator = estimation_analysis.Estimator(
