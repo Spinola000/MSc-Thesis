@@ -64,7 +64,7 @@ from NABOO.estimation.initial_orbit_determination import (
 from NABOO.simulation.observation_simulators import SimpleCameraPixelsSimulator
 from NABOO.simulation.simulation_inputs import (
     create_optical_arcs_propagator,
-    gen_rnd_surface_initial_states,
+    get_rnd_surface_initial_states,
 )
 
 libc = ctypes.CDLL("libc.so.6")
@@ -354,7 +354,7 @@ target_initial_times = {
 escape_velocity = np.sqrt(2 * gravitational_parameter / small_body_radius)
 
 target_initial_states = {target: target_initial_state
-for target, target_initial_state in zip(target_list, gen_rnd_surface_initial_states(
+for target, target_initial_state in zip(target_list, get_rnd_surface_initial_states(
     number_of_initial_states=N_TARGETS,
     surface_radius=small_body_radius, # m
     latitude_range=(-90, 90), # degrees

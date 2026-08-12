@@ -55,7 +55,7 @@ from NABOO.estimation.initial_orbit_determination import (
 from NABOO.simulation.observation_simulators import SimpleCameraPixelsSimulator
 from NABOO.simulation.simulation_inputs import (
     create_single_acceleration_propagator_settings,
-    gen_rnd_surface_initial_states,
+    get_rnd_surface_initial_states,
 )
 
 start_time = time()
@@ -233,7 +233,7 @@ bodies = environment_setup.create_system_of_bodies(body_settings)
 # %%
 # Create probe initial states
 probe_initial_states = {probe: probe_initial_state
-for probe, probe_initial_state in zip(probes, gen_rnd_surface_initial_states(
+for probe, probe_initial_state in zip(probes, get_rnd_surface_initial_states(
     number_of_initial_states=number_of_random_hopping_targets,
     surface_radius=R_small_body,
     latitude_range=(-90, 90), # degrees

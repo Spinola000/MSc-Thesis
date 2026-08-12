@@ -12,7 +12,7 @@ from tudatpy.dynamics.simulator import DynamicsSimulator, create_dynamics_simula
 from NABOO import DATA_DIR
 from NABOO.data_processing.data_handling import load_all_spice_kernels
 from NABOO.data_processing.plotting import trajectory_3d, trajectory_3d_no_identification
-from NABOO.simulation.simulation_inputs import gen_rnd_surface_initial_states
+from NABOO.simulation.simulation_inputs import get_rnd_surface_initial_states
 
 # ============================================================================
 # EASILY MODIFIABLE PARAMETERS
@@ -87,7 +87,7 @@ probe_initial_states = {
     probe: state
     for probe, state in zip(
         probe_names,
-        gen_rnd_surface_initial_states(
+        get_rnd_surface_initial_states(
             number_of_initial_states=number_of_random_probes,
             surface_radius=surface_radius,
             latitude_range=(-90.0, 90.0),

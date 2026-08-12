@@ -20,7 +20,7 @@ from tudatpy.dynamics.propagation_setup.propagator import (
 from NABOO.data_processing.data_handling import OpticalObservationCollectionManager
 
 
-def gen_rnd_surface_initial_states(
+def get_rnd_surface_initial_states(
     number_of_initial_states: int,
     surface_radius: float,
     *,
