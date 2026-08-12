@@ -1,0 +1,1413 @@
+""" Case study Bennu 01 - single case, with the full diagnostic plot set."""
+import argparse
+import ctypes
+import sys
+from pathlib import Path
+from time import time
+
+import numpy as np
+from scipy.stats import shapiro  # type: ignore[import-untyped]
+from tudatpy.astro.element_conversion import (
+    cartesian_to_keplerian,
+    keplerian_to_cartesian_elementwise,
+)
+from tudatpy.astro.time_representation import DateTime
+from tudatpy.dynamics import (
+    environment,
+    environment_setup,
+    parameters_setup,
+    propagation_setup,
+)
+from tudatpy.estimation import estimation_analysis, observable_models_setup
+from tudatpy.estimation.observations import observations_processing
+
+from NABOO import DATA_DIR, OUTPUT_DIR
+from NABOO.data_processing.data_handling import (
+    OpticalObservationCollectionManager,
+    ParameterIndices,
+    get_conditioning_per_arc,
+    get_data_per_harmonic_parameter_from_indices,
+    get_formal_errors_per_arc,
+    get_information_gain_ratio_per_degree_per_arc,
+    get_pixel_residual_components_per_arc,
+    get_pixel_residuals_per_arc,
+    get_values_per_arc,
+    load_all_spice_kernels,
+)
+from NABOO.data_processing.plotting import (
+    plot_arc_removal_analysis_single_observer,
+    plot_covariance_matrix,
+    plot_information_gain_per_degree,
+    plot_IOD_errors_per_arc_length,
+    plot_kepler_deviation_per_arc,
+    plot_pixel_coordinates,
+    plot_pixel_coordinates_accepted_rejected_arcs,
+    plot_pixel_coordinates_grouped_arcs,
+    plot_pixels_residuals_history_per_arc,
+    plot_spherical_harmonics_SNR,
+    plot_spherical_harmonics_true_to_formal_error_ratio,
+    plot_zonal_coefficients_per_iteration,
+    trajectory_3d,
+    trajectory_3d_no_identification,
+)
+from NABOO.estimation.estimation_input import (
+    get_inverse_apriori_covariance_matrix,
+    get_kaula_rule_coefficients,
+    set_arc_initial_states_to_IOD_values,
+    set_gravitational_parameter_to_value,
+    set_spherical_harmonic_coefficients_to_zero,
+)
+from NABOO.estimation.initial_orbit_determination import (
+    IOD_N_Gooding,
+    estimate_gravitational_parameter_and_observer_states,
+)
+from NABOO.simulation.observation_simulators import SimpleCameraPixelsSimulator
+from NABOO.simulation.simulation_inputs import (
+    create_optical_arcs_propagator,
+    gen_rnd_surface_initial_states,
+)
+
+libc = ctypes.CDLL("libc.so.6")
+libc.mallopt(-3, 512 * 1024 * 1024)   # M_MMAP_THRESHOLD
+libc.mallopt(-1, 512 * 1024 * 1024)   # M_TRIM_THRESHOLD
+
+arg_parser = argparse.ArgumentParser()
+arg_parser.add_argument("-o", "--output_dir")
+parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
+argument_ditc = {key: value for key, value in vars(parsed_args).items() if value is not None}
+
+start_time = time()
+
+# %%
+# Case study constants
+
+# Small body properties
+SMALL_BODY_NAME = "Bennu"
+SPHERICAL_HARMONIC_FILE = DATA_DIR / "bennu_SH.txt"
+KAULA_ZONAL = 0.084
+KAULA_RMS = 0.026
+KAULA_ALPHA_RMS = 2.01
+KAULA_ALPHA_ZONAL = 2.08
+
+# Camera properties
+SENSOR_SIZE = (2592, 2192)
+PIXEL_SIZE = 6.5e-3 # mm
+FOCAL_LENGTH_MM = 85 # mm
+FOCAL_LENGTHS = (FOCAL_LENGTH_MM/PIXEL_SIZE, FOCAL_LENGTH_MM/PIXEL_SIZE) # px
+OPTICAL_CENTER = (1296.0, 1096.0) # px
+
+# Optical target properties
+SRP_COEFFICIENT = 1.2
+SRP_REFERENCE_AREA = np.pi * 0.1**2 # m^2
+TARGET_MASS = 0.1 # kg
+
+# Case geometry
+N_OBSERVERS = 1
+N_TARGETS = 100
+TIME_BETWEEN_TARGETS = 150.111111 # seconds
+TIME_UNTIL_FIRST_TARGET_LAUNCH = 10.0 # seconds, due to interpolation errors
+OBSERVER_ANGULAR_SEPARATION = 20.0 # degrees of true anomaly between consecutive observers
+OBSERVER_SEMI_MAJOR_AXIS = 4000 # m
+OBSERVER_ECCENTRICITY = 0.1
+OBSERVER_INCLINATION = 62 # degrees
+OBSERVER_ARGUMENT_OF_PERIAPSIS = 97.15 # degrees
+OBSERVER_LONGITUDE_OF_ASCENDING_NODE = 164 # degrees
+OBSERVER_FIRST_TRUE_ANOMALY = 111 # degrees
+
+# Simulation settings
+SEED = 2003
+RNG = np.random.default_rng(SEED)
+SIM_START = DateTime(2026, 4, 14 , 12, 0, 0).to_epoch()
+SIM_MIN_DURATION = 24 * 3600 # seconds (Simulation can continue past if targets stay alive)
+MIN_NUMBER_OF_OBSERVATIONS = 50
+TIME_BETWEEN_OBSERVATIONS = 10.0 # seconds
+TIME_BETWEEN_CARTESIAN_OBSERVATIONS = 10.0 * 60 # seconds
+OPTICAL_NOISE_STD = 0.1 # px
+CARTESIAN_NOISE_STD = 5.0 # m
+MAX_DEGREE = 20
+MAX_ORDER = 20
+
+# Estimator settings
+ESTIMATE_SRP = True
+MAX_DEGREE_TO_ESTIMATE = 20
+MAX_ORDER_TO_ESTIMATE = 20
+LIGHT_TIME_BUFFER = 1e-4 # seconds
+
+# Arc removal - automatic, on the conditioning of the full covariance
+CONDITIONING_THRESHOLD = 1e6
+
+# Arc removal - manual, filled in between runs from the diagnostics below
+ARCS_TO_REMOVE_CORR: list[str] = [
+]
+ARCS_TO_REMOVE_IOD_STAB: list[str] = [
+    'Arc 101: (Probe-008 -> Observer-1 (Camera))',
+]
+ARCS_TO_REMOVE_HIGH_RES: list[str] = [
+]
+
+# IOD settings
+IOD_INITIAL_GUESS_GRAVITATIONAL_PARAMETER = 3.0 # m^3/s^2
+IOD_INITIAL_GUESS_J2 = -0.019
+IOD_MAX_DEGREE_TO_ESTIMATE = 2
+IOD_MAX_ORDER_TO_ESTIMATE = 2
+IOD_MAXIMUM_GOODING_DURATION = 3e3 # seconds
+IOD_OCCLUSION_PENALTY_WEIGHT = 1e2
+IOD_OBSERVER_STATE_PERTURBATION = [5, 5, 5, 0.01, 0.01, 0.01] # m and m/s
+
+# Phase - I
+MAX_RESIDUAL_MAGNITUDE = 20.0 # px
+PHASE_I_TRIES = 1
+PHASE_I_MAX_ITERATIONS = 10
+
+# Phase - II
+PHASE_II_MAX_ITERATIONS = 20
+
+# Plotting and reporting
+TRUE_TO_FORMAL_ERROR_RATIO_THRESHOLD = 10.0
+RESIDUAL_STD_THRESHOLD = 0.2 # px
+if "output_dir" in argument_ditc:
+    CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
+else:
+    CASE_STUDY_OUTPUT = OUTPUT_DIR / "Bennu_01_single_case"
+CASE_STUDY_OUTPUT.mkdir(parents=True, exist_ok=True)
+
+# %%
+# Parameter set creation, identical for the covariance analyses and the estimation
+
+def parameter_set_creator(
+    propagator_settings_object: propagation_setup.propagator.PropagatorSettings,
+    system_of_bodies: environment.SystemOfBodies,
+    optical_observations_manager_object: OpticalObservationCollectionManager,
+):
+    parameter_settings = parameters_setup.initial_states(
+        propagator_settings_object,
+        system_of_bodies,
+    )
+    parameter_settings += [parameters_setup.gravitational_parameter(SMALL_BODY_NAME)]
+    if MAX_DEGREE_TO_ESTIMATE >= 2 and MAX_ORDER_TO_ESTIMATE >= 0:
+        parameter_settings += [parameters_setup.spherical_harmonics_c_coefficients(
+            SMALL_BODY_NAME,
+            minimum_degree=2,
+            maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+            minimum_order=0,
+            maximum_order=MAX_ORDER_TO_ESTIMATE,
+        )]
+    if MAX_DEGREE_TO_ESTIMATE >= 2 and MAX_ORDER_TO_ESTIMATE >= 1:
+        parameter_settings += [parameters_setup.spherical_harmonics_s_coefficients(
+            SMALL_BODY_NAME,
+            minimum_degree=2,
+            maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+            minimum_order=1,
+            maximum_order=MAX_ORDER_TO_ESTIMATE,
+        )]
+    if ESTIMATE_SRP:
+        for body in optical_observations_manager_object.all_observed_bodies:
+            parameter_settings += [parameters_setup.radiation_pressure_coefficient(body)]
+    return parameters_setup.create_parameter_set(
+        parameter_settings,
+        system_of_bodies,
+    )
+
+# %%
+# Kernels, body names and simulation window
+load_all_spice_kernels()
+
+target_list = [f"Probe-{i+1:0{len(str(N_TARGETS))}d}" for i in range(N_TARGETS)]
+observer_list = [f"Observer-{i+1:0{len(str(N_OBSERVERS))}d}" for i in range(N_OBSERVERS)]
+
+sim_end = SIM_START + max(
+    SIM_MIN_DURATION, TIME_BETWEEN_TARGETS * (N_TARGETS - 1) + 2 * 3600
+)
+
+# %%
+# Environment - small body
+solar_system_bodies = ["Sun"]
+global_frame_origin = SMALL_BODY_NAME
+global_frame_orientation = "J2000"
+
+body_settings = environment_setup.get_default_body_settings(
+    bodies=solar_system_bodies,
+    base_frame_origin=global_frame_origin,
+    base_frame_orientation=global_frame_orientation,
+)
+
+body_settings.add_empty_settings(SMALL_BODY_NAME)
+small_body_settings = body_settings.get(SMALL_BODY_NAME)
+
+small_body_settings.ephemeris_settings = environment_setup.ephemeris.direct_spice(
+    frame_orientation=global_frame_orientation
+)
+
+small_body_settings.rotation_model_settings = (
+    environment_setup.rotation_model.simple_from_spice(
+        base_frame = global_frame_orientation,
+        target_frame = SMALL_BODY_NAME,
+        target_frame_spice = "IAU_" + SMALL_BODY_NAME,
+        initial_time = SIM_START,
+    )
+)
+
+small_body_settings.gravity_field_settings = (
+    environment_setup.gravity_field.from_file_spherical_harmonic(
+        file = str(SPHERICAL_HARMONIC_FILE),
+        maximum_degree = MAX_DEGREE,
+        maximum_order = MAX_ORDER,
+        associated_reference_frame = SMALL_BODY_NAME,
+    )
+)
+
+small_body_radius = small_body_settings.gravity_field_settings.reference_radius
+gravitational_parameter = small_body_settings.gravity_field_settings.gravitational_parameter
+
+small_body_settings.shape_settings = environment_setup.shape.spherical(
+    radius = small_body_radius
+)
+
+# %%
+# Environment - observers
+camera_settings = [environment_setup.vehicle_systems.pinhole_camera(
+    camera_name = "Camera",
+    boresight_euler_angles=np.array([
+        np.deg2rad(0), #RA
+        np.deg2rad(0), #DEC
+        np.deg2rad(0), #Twist
+    ]),
+    focal_lengths=FOCAL_LENGTHS,
+    optical_center=OPTICAL_CENTER,
+)]
+
+observer_initial_states = {}
+for i, observer in enumerate(observer_list):
+    body_settings.add_empty_settings(observer)
+    observer_settings = body_settings.get(observer)
+
+    observer_settings.camera_settings = camera_settings
+
+    observer_initial_states[observer] = keplerian_to_cartesian_elementwise(
+        semi_major_axis=OBSERVER_SEMI_MAJOR_AXIS, # m
+        eccentricity=OBSERVER_ECCENTRICITY,
+        inclination=np.deg2rad(OBSERVER_INCLINATION), # rad
+        argument_of_periapsis=np.deg2rad(OBSERVER_ARGUMENT_OF_PERIAPSIS), # rad
+        longitude_of_ascending_node=np.deg2rad(OBSERVER_LONGITUDE_OF_ASCENDING_NODE), # rad
+        true_anomaly=np.deg2rad(
+            OBSERVER_FIRST_TRUE_ANOMALY + OBSERVER_ANGULAR_SEPARATION*i
+        ), # rad
+        gravitational_parameter=gravitational_parameter
+    )
+    kepler_ephemeris_settings = environment_setup.ephemeris.keplerian(
+        initial_keplerian_state = cartesian_to_keplerian(
+            observer_initial_states[observer],
+            gravitational_parameter=gravitational_parameter,
+        ),
+        initial_state_epoch = SIM_START,
+        central_body_gravitational_parameter = gravitational_parameter,
+        frame_origin = global_frame_origin,
+        frame_orientation = global_frame_orientation
+    )
+
+    observer_settings.ephemeris_settings = environment_setup.ephemeris.tabulated_from_existing(
+        ephemeris_settings = kepler_ephemeris_settings,
+        start_time = SIM_START,
+        end_time = sim_end,
+        time_step = 10.0
+    )
+
+    observer_settings.rotation_model_settings = environment_setup.rotation_model.synchronous(
+       central_body_name = SMALL_BODY_NAME,
+       base_frame = global_frame_orientation,
+       target_frame = observer
+    )
+
+# %%
+# Environment - optical targets
+for target in target_list:
+    body_settings.add_empty_settings(target)
+    target_settings = body_settings.get(target)
+
+    target_settings.rigid_body_settings = (
+        environment_setup.rigid_body.constant_rigid_body_properties(
+            mass = TARGET_MASS,
+        )
+    )
+
+    target_settings.radiation_pressure_target_settings = (
+        environment_setup.radiation_pressure.cannonball_radiation_target(
+            reference_area = SRP_REFERENCE_AREA,
+            radiation_pressure_coefficient = SRP_COEFFICIENT,
+            per_source_occulting_bodies = {
+                "Sun": [SMALL_BODY_NAME]
+            }
+        )
+    )
+
+# %%
+# Create the system of bodies
+bodies = environment_setup.create_system_of_bodies(body_settings)
+
+# %%
+# Target initial states and launch times
+target_initial_times = {
+    target: SIM_START + TIME_UNTIL_FIRST_TARGET_LAUNCH + i * TIME_BETWEEN_TARGETS
+    for i, target in enumerate(target_list)
+}
+
+escape_velocity = np.sqrt(2 * gravitational_parameter / small_body_radius)
+
+target_initial_states = {target: target_initial_state
+for target, target_initial_state in zip(target_list, gen_rnd_surface_initial_states(
+    number_of_initial_states=N_TARGETS,
+    surface_radius=small_body_radius, # m
+    latitude_range=(-90, 90), # degrees
+    longitude_range=(-180, 180), # degrees
+    speed_mean=0.06, # m/s
+    speed_std=0.04, # m/s
+    speed_min = 0.02,
+    speed_max = 0.9 * escape_velocity, # m/s
+    flight_path_angle_range=(30, 90), # degrees
+    seed=SEED,
+    first_obs_visible=True,
+    sensor_size=SENSOR_SIZE,
+    list_of_observers=[bodies.get(observer) for observer in observer_list],
+    initial_times=list(target_initial_times.values()),
+))}
+
+# %%
+# Acceleration settings - truth model
+observer_acceleration_settings = {
+    SMALL_BODY_NAME: [
+        propagation_setup.acceleration.spherical_harmonic_gravity(
+            maximum_degree=MAX_DEGREE,
+            maximum_order=MAX_ORDER,
+        )
+    ]
+}
+optical_target_acceleration_settings = {
+    SMALL_BODY_NAME: [
+        propagation_setup.acceleration.spherical_harmonic_gravity(
+            maximum_degree=MAX_DEGREE,
+            maximum_order=MAX_ORDER,
+        )
+    ],
+    "Sun": [
+        propagation_setup.acceleration.point_mass_gravity(),
+        propagation_setup.acceleration.radiation_pressure()
+    ]
+}
+
+for SS_body in solar_system_bodies:
+    observer_acceleration_settings[SS_body] = [
+        propagation_setup.acceleration.point_mass_gravity()
+    ]
+    if SS_body != "Sun":
+        optical_target_acceleration_settings[SS_body] = [
+            propagation_setup.acceleration.point_mass_gravity()
+        ]
+
+# %%
+# Acceleration settings - estimation model
+observer_acceleration_settings_est = {
+    SMALL_BODY_NAME: [
+        propagation_setup.acceleration.spherical_harmonic_gravity(
+            maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+            maximum_order=MAX_ORDER_TO_ESTIMATE,
+        )
+    ]
+}
+optical_target_acceleration_settings_est = {
+    SMALL_BODY_NAME: [
+        propagation_setup.acceleration.spherical_harmonic_gravity(
+            maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+            maximum_order=MAX_ORDER_TO_ESTIMATE,
+        )
+    ],
+    "Sun": [
+        propagation_setup.acceleration.point_mass_gravity(),
+        propagation_setup.acceleration.radiation_pressure(),
+    ]
+}
+
+for SS_body in solar_system_bodies:
+    observer_acceleration_settings_est[SS_body] = [
+        propagation_setup.acceleration.point_mass_gravity()
+    ]
+    if SS_body != "Sun":
+        optical_target_acceleration_settings_est[SS_body] = [
+            propagation_setup.acceleration.point_mass_gravity()
+        ]
+
+# %%
+# Integrator settings - shared between all arcs
+integrator_settings_multi_arcs = propagation_setup.integrator.runge_kutta_fixed_step_size(
+    initial_time_step=50.0,
+    coefficient_set=propagation_setup.integrator.rkf_45,
+    order_to_use = propagation_setup.integrator.OrderToIntegrate.higher
+)
+integrator_settings_single_arc = propagation_setup.integrator.runge_kutta_fixed_step_size(
+    initial_time_step=100.0,
+    coefficient_set=propagation_setup.integrator.rkf_45,
+    order_to_use = propagation_setup.integrator.OrderToIntegrate.higher
+)
+
+# %%
+# Propagate the dynamics through the camera pixels simulator
+camera_pixels_simulator = SimpleCameraPixelsSimulator(
+    bodies=bodies,
+    central_body_name=SMALL_BODY_NAME,
+    global_initial_time=SIM_START,
+    global_final_time=sim_end,
+    optical_targets_initial_times=target_initial_times,
+    optical_targets_initial_states=target_initial_states,
+    observers_initial_states=observer_initial_states,
+    general_acceleration_settings=observer_acceleration_settings,
+    integrator_settings_multi_arcs=integrator_settings_multi_arcs,
+    integrator_settings_single_arc=integrator_settings_single_arc,
+    observer_positions_available=True,
+    optical_target_acceleration_settings=optical_target_acceleration_settings
+)
+
+state_history_per_body = camera_pixels_simulator.state_history_per_body
+
+# %%
+# Plot all trajectories in 3D, to check if everything went ok with the propagation
+fig, ax = trajectory_3d(
+    state_history_per_body,
+    central_body_name=SMALL_BODY_NAME,
+    mark_size=25
+)
+# Add spherical grid representing the small body
+u = np.linspace(0, 2 * np.pi, 60)
+v = np.linspace(0, np.pi, 30)
+x = small_body_radius * np.outer(np.cos(u), np.sin(v))
+y = small_body_radius * np.outer(np.sin(u), np.sin(v))
+z = small_body_radius * np.outer(np.ones_like(u), np.cos(v))
+ax.plot_wireframe(x, y, z, color="gray", alpha=0.3, linewidth=0.5)
+
+fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "trajectory_3d.svg", dpi=300)
+
+fig, ax = trajectory_3d_no_identification(
+    state_history_per_body,
+    bodies_to_identify=observer_list,
+    central_body_name=SMALL_BODY_NAME,
+    mark_size=25
+)
+fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "trajectory_3d_no_identification.svg", dpi=300)
+
+# %%
+# Simulate observations with the camera pixels simulator
+original_simulated_observations = camera_pixels_simulator.simulate_observations(
+    noise_level = OPTICAL_NOISE_STD,
+    time_between_observations = TIME_BETWEEN_OBSERVATIONS,
+    camera_sensor_size = SENSOR_SIZE,
+    noise_level_observer_positions = CARTESIAN_NOISE_STD,
+    observation_times_buffer = LIGHT_TIME_BUFFER,
+    time_between_position_observations = TIME_BETWEEN_CARTESIAN_OBSERVATIONS
+)
+
+# %%
+# Weight the observations in the inversion and wrap them in a manager
+pixels_parser = observations_processing.observation_parser(
+    observable_models_setup.model_settings.pixel_coordinates_type
+)
+cartesian_parser = observations_processing.observation_parser(
+    observable_models_setup.model_settings.position_observable_type
+)
+
+weights_per_observable = {
+    pixels_parser: OPTICAL_NOISE_STD ** -2,
+    cartesian_parser: CARTESIAN_NOISE_STD ** -2
+}
+original_simulated_observations.set_constant_weight_per_observation_parser(
+    weights_per_observable
+)
+
+optical_observations_manager = OpticalObservationCollectionManager(
+    observation_collection=original_simulated_observations,
+)
+
+optical_observations_manager.split_arcs(
+    time_threshold=TIME_BETWEEN_OBSERVATIONS * 5,
+    minimum_number_of_observations=MIN_NUMBER_OF_OBSERVATIONS,
+    split_original=True,
+)
+
+# %%
+# Departure from two-body motion over each observed arc
+fig, ax = plot_kepler_deviation_per_arc(
+    state_history_per_body,
+    optical_observations_manager,
+    bodies,
+    central_body_name=SMALL_BODY_NAME,
+)
+fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "kepler_deviation_per_arc.svg", dpi=300)
+
+# %%
+# Plot the pixel coordinates of the simulated observations
+fig, ax = plot_pixel_coordinates(
+    optical_observations_manager.observation_collection, color_skip=N_OBSERVERS
+)
+fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "pixel_coordinates.svg", dpi=300)
+
+# %%
+# True arc initial states, including the arcs removed further down
+true_arc_initial_states = {}
+for arc_id, arc in optical_observations_manager.full_arc_dict.items():
+    true_arc_initial_states[arc_id] = bodies.get(arc.observed_body).ephemeris.cartesian_state(
+        arc.arc_start_time
+    )
+
+percentage_of_arc_observed = {}
+for arc_id, arc in optical_observations_manager.full_arc_dict.items():
+    percentage_of_arc_observed[arc_id] = (
+        (arc.arc_end_time - arc.arc_start_time) / (
+            list(state_history_per_body[arc.observed_body].keys())[-1] -
+            list(state_history_per_body[arc.observed_body].keys())[0]  # noqa: RUF015
+        )
+    )
+
+# %%
+# Initial Orbit Determination - gravitational parameter and observer states
+perturbations = {
+    parameters_setup.EstimatableParameterTypes.initial_body_state_type:
+        lambda: RNG.normal(
+            loc=0.0, scale=np.array(IOD_OBSERVER_STATE_PERTURBATION)*1e0, size=6
+        ),
+    parameters_setup.EstimatableParameterTypes.gravitational_parameter_type:
+        lambda: RNG.normal(loc=0.0, scale=0.01, size=1), # m^3/s^2
+}
+
+gravitational_parameter_IOD = estimate_gravitational_parameter_and_observer_states(
+    optical_observations_manager.non_optical_collection,
+    initial_states_guess = np.concatenate([
+        state + perturbations[
+            parameters_setup.EstimatableParameterTypes.initial_body_state_type
+        ]()
+        for state in observer_initial_states.values()
+    ]),
+    initial_guess = IOD_INITIAL_GUESS_GRAVITATIONAL_PARAMETER,
+    central_body_ephemeris = bodies.get(SMALL_BODY_NAME).ephemeris,
+    central_body_name = SMALL_BODY_NAME,
+)
+
+for observer, ephemeris in gravitational_parameter_IOD.observers_ephemeris.items():
+    bodies.get(observer).ephemeris = ephemeris
+
+print(
+    "Initial Orbit Determination estimate of gravitational parameter: "
+    f"{gravitational_parameter_IOD.estimated_gravitational_parameter}"
+)
+
+# %%
+# Initial Orbit Determination - arc initial states
+IOD_results = IOD_N_Gooding(
+    optical_observations_manager,
+    bodies,
+    gravitational_parameter = gravitational_parameter_IOD.estimated_gravitational_parameter,
+    surface_radius = small_body_radius,
+    enable_occlusion_penalty = True,
+    occlusion_penalty_weight = IOD_OCCLUSION_PENALTY_WEIGHT,
+    maximum_gooding_duration = IOD_MAXIMUM_GOODING_DURATION,
+    estimate_spherical_harmonics = True,
+    maximum_degree_to_estimate = IOD_MAX_DEGREE_TO_ESTIMATE,
+    maximum_order_to_estimate = IOD_MAX_ORDER_TO_ESTIMATE,
+    initial_guess_J2 = IOD_INITIAL_GUESS_J2,
+    use_triangulated_endpoints = True,
+    reference_area_srp = SRP_REFERENCE_AREA,
+    srp_coeff = SRP_COEFFICIENT,
+    kaula_K_zonal = KAULA_ZONAL,
+    kaula_K_rms = KAULA_RMS,
+    kaula_alpha_rms = KAULA_ALPHA_RMS,
+    kaula_alpha_zonal = KAULA_ALPHA_ZONAL,
+)
+
+IOD_errors_per_arc = {
+    arc_id: state - true_arc_initial_states[arc_id]
+    for arc_id, state in IOD_results.initial_states_per_arc.items()
+}
+IOD_errors_per_arc_mags = {
+    arc_id: (np.linalg.norm(error[:3]), np.linalg.norm(error[3:]))
+    for arc_id, error in IOD_errors_per_arc.items()
+}
+IOD_N_Gooding_errors_per_arc = {
+    arc_id: state - true_arc_initial_states[arc_id]
+    for arc_id, state in IOD_results.final_states_N_Good_per_arc.items()
+}
+IOD_N_Gooding_errors_per_arc_mags = {
+    arc_id: (np.linalg.norm(error[:3]), np.linalg.norm(error[3:]))
+    for arc_id, error in IOD_N_Gooding_errors_per_arc.items()
+}
+
+# %%
+# IOD errors against the arc length
+fig, ax, IOD_errors_and_lengths_per_arc = plot_IOD_errors_per_arc_length(
+    IOD_results,
+    optical_observations_manager,
+    bodies,
+)
+fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "IOD_errors_per_arc_length.svg", dpi=300)
+
+# %%
+# Full covariance analysis, on every arc, used to decide which arcs to drop
+full_covariance_propagator_settings = create_optical_arcs_propagator(
+    optical_observations_manager=optical_observations_manager,
+    bodies=bodies,
+    central_body=SMALL_BODY_NAME,
+    acceleration_settings=observer_acceleration_settings_est,
+    acceleration_settings_targets=optical_target_acceleration_settings_est,
+    integrator_settings_multi_arcs=integrator_settings_multi_arcs,
+    integrator_settings_single_arc=integrator_settings_single_arc,
+    targets_initial_states=true_arc_initial_states,
+    observers_initial_states=observer_initial_states,
+    light_time_buffer=LIGHT_TIME_BUFFER
+)
+
+parameters_to_estimate_full_covariance = parameter_set_creator(
+    full_covariance_propagator_settings,
+    bodies,
+    optical_observations_manager,
+)
+# taken before the arc removal below, which reshuffles the arc indices
+full_covariance_indices = ParameterIndices.from_parameter_set(
+    parameters_to_estimate_full_covariance,
+    optical_observations_manager,
+    harmonic_limits={SMALL_BODY_NAME: (MAX_DEGREE_TO_ESTIMATE, MAX_ORDER_TO_ESTIMATE)},
+)
+
+# Eclipse percentage is not precise enough
+full_cov_inverse_apriori_covariance = get_inverse_apriori_covariance_matrix(
+    parameters_to_estimate_full_covariance,
+    {parameters_setup.EstimatableParameterTypes.radiation_pressure_coefficient_type:
+        lambda: [0.2**-2]},
+)
+
+covariance_estimator = estimation_analysis.Estimator(
+    bodies,
+    estimated_parameters=parameters_to_estimate_full_covariance,
+    observation_settings=camera_pixels_simulator.observation_settings,
+    propagator_settings=full_covariance_propagator_settings,
+)
+
+covariance_input = estimation_analysis.CovarianceAnalysisInput(
+    optical_observations_manager.observation_collection,
+    inverse_apriori_covariance=full_cov_inverse_apriori_covariance
+)
+covariance_input.define_covariance_settings(
+    reintegrate_variational_equations=False,
+    save_design_matrix=True,
+)
+
+print("Running full covariance analysis")
+full_covariance_output = covariance_estimator.compute_covariance(covariance_input)
+
+# %%
+# Per-arc conditioning and information gain from the full covariance
+conditioning_per_arc = get_conditioning_per_arc(
+    covariance_output = full_covariance_output,
+    parameters_to_estimate = parameters_to_estimate_full_covariance,
+    observation_manager = optical_observations_manager,
+    arc_initial_states = true_arc_initial_states
+)
+
+information_gain_per_arc = get_information_gain_ratio_per_degree_per_arc(
+    covariance_output = full_covariance_output,
+    parameters_to_estimate = parameters_to_estimate_full_covariance,
+    observation_manager = optical_observations_manager,
+    body_name = SMALL_BODY_NAME,
+    maximum_degree = MAX_DEGREE_TO_ESTIMATE,
+    maximum_order = MAX_ORDER_TO_ESTIMATE,
+)
+
+correlation_per_arc = {
+    arc_id: (
+        conditioning_data.position_correlation_avg,
+        conditioning_data.velocity_correlation_avg,
+        conditioning_data.position_velocity_correlation_avg,
+    )
+    for arc_id, conditioning_data in conditioning_per_arc.items()
+}
+
+# %%
+# Correlation matrix before arc removal
+fig, ax = plot_covariance_matrix(full_covariance_output)
+fig.suptitle("Correlations before arc removal")
+fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "full_covariance_matrix.svg", dpi=300)
+
+# %%
+# Tag arcs for removal - high condition number, then the manual per-reason lists
+arcs_to_remove = (
+    ARCS_TO_REMOVE_CORR + ARCS_TO_REMOVE_IOD_STAB + ARCS_TO_REMOVE_HIGH_RES
+)
+arcs_removed_by_conditioning = []
+arcs_not_found = list(arcs_to_remove)
+
+for arc_id, conditioning_data in conditioning_per_arc.items():
+    if (
+        conditioning_data.position_condition_number > CONDITIONING_THRESHOLD or
+        conditioning_data.velocity_condition_number > CONDITIONING_THRESHOLD
+    ):
+        print(f"{arc_id} has a high condition number. Marking for removal.")
+        optical_observations_manager.arc_dict[arc_id].to_remove = True
+        arcs_removed_by_conditioning.append(arc_id)
+
+for arc_id, arc in optical_observations_manager.arc_dict.items():
+    if arc_id in arcs_to_remove:
+        arc.to_remove = True
+        arcs_not_found.remove(arc_id)
+
+if arcs_not_found:
+    print(f"Warning: some arcs to remove were not found: {arcs_not_found}")
+
+# %%
+# Drop the tagged arcs
+optical_observations_manager.remove_tagged_arcs()
+
+# %%
+# Information gain per degree, kept arcs against the ones tagged for removal
+fig, ax = plot_information_gain_per_degree(
+    optical_observations_manager,
+    information_gain_per_arc,
+    log_scale=True
+)
+fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "information_gain_per_degree.svg", dpi=300)
+
+
+# %%
+# Arc removal diagnostics, on the geometry of each arc, kept against removed
+if N_OBSERVERS == 1:
+    *_, observability_figures, observability_metrics_per_arc = (
+        plot_arc_removal_analysis_single_observer(
+            optical_observations_manager,
+            true_arc_initial_states,
+            bodies,
+            SMALL_BODY_NAME,
+            pixel_noise=OPTICAL_NOISE_STD,
+            srp_area_over_mass=SRP_REFERENCE_AREA / TARGET_MASS,
+            radiation_pressure_coefficient=SRP_COEFFICIENT,
+            correlation_per_arc=correlation_per_arc,
+        )
+    )
+
+# %%
+# Removed arcs by reason, over the full arc list
+all_arcs = optical_observations_manager.full_arc_dict
+arcs_removed_by_conditioning_set = set(arcs_removed_by_conditioning)
+arcs_to_remove_corr_set = set(ARCS_TO_REMOVE_CORR)
+arcs_to_remove_iod_stab_set = set(ARCS_TO_REMOVE_IOD_STAB)
+arcs_to_remove_high_res_set = set(ARCS_TO_REMOVE_HIGH_RES)
+arcs_removed_any_reason_set = (
+    arcs_removed_by_conditioning_set
+    | arcs_to_remove_corr_set
+    | arcs_to_remove_iod_stab_set
+    | arcs_to_remove_high_res_set
+)
+
+removed_due_to_conditioning = []
+removed_due_to_high_corr = []
+removed_due_to_iod_stability = []
+removed_due_to_high_residuals = []
+not_removed = []
+
+for arc_id, arc in all_arcs.items():
+    if arc_id in arcs_removed_by_conditioning_set:
+        removed_due_to_conditioning.append(arc)
+    if arc_id in arcs_to_remove_corr_set:
+        removed_due_to_high_corr.append(arc)
+    if arc_id in arcs_to_remove_iod_stab_set:
+        removed_due_to_iod_stability.append(arc)
+    if arc_id in arcs_to_remove_high_res_set:
+        removed_due_to_high_residuals.append(arc)
+    if arc_id not in arcs_removed_any_reason_set:
+        not_removed.append(arc)
+
+fig, ax = plot_pixel_coordinates_grouped_arcs(
+    {
+        "Not removed": (not_removed, "tab:green"),
+        "Removed - Ill conditioned": (removed_due_to_conditioning, "tab:blue"),
+        "Removed - High correlations": (removed_due_to_high_corr, "tab:red"),
+        "Removed - IOD stability": (removed_due_to_iod_stability, "tab:orange"),
+        "Removed - High residuals": (removed_due_to_high_residuals, "tab:purple"),
+    },
+    sup_title="Removed arcs by reason",
+)
+fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "removed_arcs_by_reason.svg", dpi=300)
+
+# %%
+# Used arcs against removed arcs
+fig, ax = plot_pixel_coordinates_accepted_rejected_arcs(
+    optical_observations_manager.arcs_info,
+    optical_observations_manager.removed_arcs_info,
+    sup_title = "Used arcs vs removed arcs"
+)
+fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "used_vs_removed_arcs.svg", dpi=300)
+
+# %%
+# Covariance analysis after arc removal
+covariance_propagator_settings = create_optical_arcs_propagator(
+    optical_observations_manager=optical_observations_manager,
+    bodies=bodies,
+    central_body=SMALL_BODY_NAME,
+    acceleration_settings=observer_acceleration_settings_est,
+    acceleration_settings_targets=optical_target_acceleration_settings_est,
+    integrator_settings_multi_arcs=integrator_settings_multi_arcs,
+    integrator_settings_single_arc=integrator_settings_single_arc,
+    targets_initial_states=true_arc_initial_states,
+    observers_initial_states=observer_initial_states,
+    light_time_buffer=LIGHT_TIME_BUFFER
+)
+
+parameters_to_estimate_covariance = parameter_set_creator(
+    covariance_propagator_settings,
+    bodies,
+    optical_observations_manager,
+)
+covariance_indices = ParameterIndices.from_parameter_set(
+    parameters_to_estimate_covariance,
+    optical_observations_manager,
+    harmonic_limits={SMALL_BODY_NAME: (MAX_DEGREE_TO_ESTIMATE, MAX_ORDER_TO_ESTIMATE)},
+)
+truth_parameters = parameters_to_estimate_covariance.parameter_vector.copy()
+
+# Eclipse percentage is not precise enough
+cov_inverse_apriori_covariance = get_inverse_apriori_covariance_matrix(
+    parameters_to_estimate_covariance,
+    {parameters_setup.EstimatableParameterTypes.radiation_pressure_coefficient_type:
+        lambda: [0.2**-2]},
+)
+
+covariance_estimator = estimation_analysis.Estimator(
+    bodies,
+    estimated_parameters=parameters_to_estimate_covariance,
+    observation_settings=camera_pixels_simulator.observation_settings,
+    propagator_settings=covariance_propagator_settings,
+)
+
+covariance_input = estimation_analysis.CovarianceAnalysisInput(
+    optical_observations_manager.observation_collection,
+    inverse_apriori_covariance=cov_inverse_apriori_covariance
+)
+covariance_input.define_covariance_settings(
+    reintegrate_variational_equations=False,
+    save_design_matrix=False,
+)
+
+print("Running covariance analysis after arc removal")
+covariance_output = covariance_estimator.compute_covariance(covariance_input)
+
+formal_errors_covariance_analysis = covariance_output.formal_errors
+print(f'Formal Errors:\n{formal_errors_covariance_analysis}\n')
+
+cov_formal_errors_per_arc = get_formal_errors_per_arc(
+    covariance_output,
+    parameters_to_estimate_covariance,
+    optical_observations_manager,
+)
+cov_formal_errors_per_arc_mags = {
+    arc_id: (np.linalg.norm(formal_error[:3]), np.linalg.norm(formal_error[3:]))
+    for arc_id, formal_error in cov_formal_errors_per_arc.items()
+}
+
+# %%
+# Correlation matrix after arc removal
+fig, ax = plot_covariance_matrix(covariance_output)
+fig.suptitle("Correlations after arc removal")
+fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "covariance_matrix_after_arc_removal.svg", dpi=300)
+
+# %%
+# Formal SNR of the harmonic coefficients, before against after the arc removal
+fig, _ = plot_spherical_harmonics_SNR(
+    {
+        "Before arc removal": full_covariance_indices,
+        "After arc removal": covariance_indices,
+    },
+    {
+        "Before arc removal": full_covariance_output.formal_errors,
+        "After arc removal": covariance_output.formal_errors,
+    },
+    {
+        "Before arc removal": parameters_to_estimate_full_covariance.parameter_vector,
+        "After arc removal": truth_parameters,
+    },
+    central_body_name=SMALL_BODY_NAME,
+    maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+    maximum_order=MAX_ORDER_TO_ESTIMATE
+)
+fig.suptitle("Formal SNR of spherical harmonics coefficients")
+fig.show()
+fig.savefig(
+    CASE_STUDY_OUTPUT / "formal_SNR_spherical_harmonics_before_after_arc_removal.svg", dpi=300
+)
+
+# %%
+# Estimation - propagator and parameters, set to their pre-estimation values
+estimation_propagator_settings = create_optical_arcs_propagator(
+    optical_observations_manager=optical_observations_manager,
+    bodies=bodies,
+    central_body=SMALL_BODY_NAME,
+    acceleration_settings=observer_acceleration_settings_est,
+    acceleration_settings_targets=optical_target_acceleration_settings_est,
+    integrator_settings_multi_arcs=integrator_settings_multi_arcs,
+    integrator_settings_single_arc=integrator_settings_single_arc,
+    targets_initial_states=true_arc_initial_states,
+    observers_initial_states=observer_initial_states,
+    light_time_buffer=LIGHT_TIME_BUFFER
+)
+
+parameters_to_estimate = parameter_set_creator(
+    estimation_propagator_settings,
+    bodies,
+    optical_observations_manager,
+)
+
+set_spherical_harmonic_coefficients_to_zero(
+    parameters_to_estimate,
+    SMALL_BODY_NAME
+)
+set_arc_initial_states_to_IOD_values(
+    parameters_to_estimate,
+    optical_observations_manager,
+    IOD_results.initial_states_per_arc
+)
+set_gravitational_parameter_to_value(
+    parameters_to_estimate,
+    SMALL_BODY_NAME,
+    gravitational_parameter_IOD.estimated_gravitational_parameter
+)
+
+# The a priori sigma below is the IOD formal error, so the observers have to start at the
+# IOD estimate for the two to describe the same thing.
+parameter_vector = parameters_to_estimate.parameter_vector
+for i, observer in enumerate(observer_initial_states):
+    observer_indices = parameters_to_estimate.indices_for_parameter_type((
+        parameters_setup.EstimatableParameterTypes.initial_body_state_type, (observer, "")
+    ))[0]
+    parameter_vector[observer_indices[0]: observer_indices[0] + 6] = (
+        gravitational_parameter_IOD.initial_state_estimate[i*6: (i+1)*6]
+    )
+parameters_to_estimate.parameter_vector = parameter_vector
+
+estimation_indices = ParameterIndices.from_parameter_set(
+    parameters_to_estimate,
+    optical_observations_manager,
+    harmonic_limits={SMALL_BODY_NAME: (MAX_DEGREE_TO_ESTIMATE, MAX_ORDER_TO_ESTIMATE)},
+)
+
+pre_estimation_true_errors = parameters_to_estimate.parameter_vector - truth_parameters
+print(f'Pre-estimation True Errors:\n\n{pre_estimation_true_errors}\n')
+
+# %%
+# Phase I - a priori covariance
+inverse_apriori_covariance_per_type = {
+    parameters_setup.EstimatableParameterTypes.gravitational_parameter_type:
+        lambda: [(
+            gravitational_parameter_IOD.formal_error_gravitational_parameter*1e0
+        )**-2],
+    parameters_setup.EstimatableParameterTypes.initial_body_state_type:
+        lambda: (gravitational_parameter_IOD.initial_state_formal_errors[:6]*1e-3)**-2,
+    parameters_setup.EstimatableParameterTypes.arc_wise_initial_body_state_type:
+        lambda: [200**-2]*3 + [0.2**-2]*3,
+    parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type:
+        lambda: (1e-0*get_kaula_rule_coefficients(
+            maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+            maximum_order=MAX_ORDER_TO_ESTIMATE,
+            K_rms=KAULA_RMS, # All values from Hockman et al., 2022 - Gravity Poppers
+            alpha_rms=KAULA_ALPHA_RMS,
+            K_zonal=KAULA_ZONAL,
+            alpha_zonal=KAULA_ALPHA_ZONAL,
+            minimum_degree=2,
+            minimum_order=0,
+        ))**-2,
+    parameters_setup.EstimatableParameterTypes.spherical_harmonics_sine_coefficient_block_type:
+        lambda: (1e-0*get_kaula_rule_coefficients(
+            maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+            maximum_order=MAX_ORDER_TO_ESTIMATE,
+            K_rms=KAULA_RMS, # All values from Hockman et al., 2022 - Gravity Poppers
+            alpha_rms=KAULA_ALPHA_RMS,
+            K_zonal=KAULA_ZONAL,
+            alpha_zonal=KAULA_ALPHA_ZONAL,
+            minimum_degree=2,
+            minimum_order=1,
+        ))**-2,
+    parameters_setup.EstimatableParameterTypes.radiation_pressure_coefficient_type:
+        lambda: [0.2**-2],
+}
+inverse_apriori_covariance = get_inverse_apriori_covariance_matrix(
+    parameters_to_estimate,
+    inverse_apriori_covariance_per_type
+)
+
+# %%
+# Phase I - estimation on the residual-reduced observations
+estimator = estimation_analysis.Estimator(
+    bodies,
+    estimated_parameters=parameters_to_estimate,
+    observation_settings=camera_pixels_simulator.observation_settings,
+    propagator_settings=estimation_propagator_settings,
+)
+
+for _ in range(PHASE_I_TRIES):
+    residual_reduced_observations = (
+        optical_observations_manager.get_residual_reduced_observation_collection(
+            max_residual = MAX_RESIDUAL_MAGNITUDE,
+            min_number_of_observations = MIN_NUMBER_OF_OBSERVATIONS,
+            observations_simulators = estimator.observation_simulators,
+            bodies = bodies,
+        )
+    )
+
+    convergence_checker = estimation_analysis.estimation_convergence_checker(
+        maximum_iterations=PHASE_I_MAX_ITERATIONS,
+    )
+    estimation_input = estimation_analysis.EstimationInput(
+        residual_reduced_observations,
+        convergence_checker=convergence_checker,
+        inverse_apriori_covariance=inverse_apriori_covariance,
+    )
+    estimation_input.define_estimation_settings(
+        reintegrate_variational_equations=True,
+    )
+
+    phase_i_output = estimator.perform_estimation(estimation_input)
+
+    parameters_to_estimate.parameter_vector = phase_i_output.final_parameters
+
+# %%
+# Phase II - a priori covariance, loosened on the states and the gravitational parameter
+inverse_apriori_covariance_per_type[
+    parameters_setup.EstimatableParameterTypes.initial_body_state_type
+] = lambda: (gravitational_parameter_IOD.initial_state_formal_errors[:6]*1e0)**-2
+inverse_apriori_covariance_per_type[
+    parameters_setup.EstimatableParameterTypes.gravitational_parameter_type
+] = lambda: [((gravitational_parameter_IOD.formal_error_gravitational_parameter*1e3)**-2)]
+inverse_apriori_covariance_per_type[
+    parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type
+] = lambda: (1e-0*get_kaula_rule_coefficients(
+            maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+            maximum_order=MAX_ORDER_TO_ESTIMATE,
+            K_rms=KAULA_RMS, # All values from Hockman et al., 2022 - Gravity Poppers
+            alpha_rms=KAULA_ALPHA_RMS,
+            K_zonal=KAULA_ZONAL,
+            alpha_zonal=KAULA_ALPHA_ZONAL,
+            minimum_degree=2,
+            minimum_order=0,
+))**-2
+inverse_apriori_covariance_per_type[
+    parameters_setup.EstimatableParameterTypes.spherical_harmonics_sine_coefficient_block_type
+] = lambda: (1e-0*get_kaula_rule_coefficients(
+            maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+            maximum_order=MAX_ORDER_TO_ESTIMATE,
+            K_rms=KAULA_RMS, # All values from Hockman et al., 2022 - Gravity Poppers
+            alpha_rms=KAULA_ALPHA_RMS,
+            K_zonal=KAULA_ZONAL,
+            alpha_zonal=KAULA_ALPHA_ZONAL,
+            minimum_degree=2,
+            minimum_order=1,
+))**-2
+
+inverse_apriori_covariance = get_inverse_apriori_covariance_matrix(
+    parameters_to_estimate,
+    inverse_apriori_covariance_per_type
+)
+
+# %%
+# Phase II - final estimation on the full observation set
+convergence_checker = estimation_analysis.estimation_convergence_checker(
+    maximum_iterations=PHASE_II_MAX_ITERATIONS,
+)
+estimation_input = estimation_analysis.EstimationInput(
+    optical_observations_manager.observation_collection,
+    convergence_checker=convergence_checker,
+    inverse_apriori_covariance=inverse_apriori_covariance,
+    apply_final_parameter_correction=False,
+)
+estimation_input.define_estimation_settings(
+    reintegrate_variational_equations=True,
+)
+
+phase_ii_output = estimator.perform_estimation(estimation_input)
+parameters_to_estimate.parameter_vector = phase_ii_output.final_parameters
+
+# %%
+# Residual magnitudes per arc at the best iteration
+res_per_arc = get_pixel_residuals_per_arc(
+    phase_ii_output,
+    optical_observations_manager,
+)
+
+# The magnitudes are Rayleigh distributed with std sigma*sqrt((4 - pi)/2); invert it to recover
+# the std of the two (assumed equal) normal components.
+RAYLEIGH_STD_OVER_SIGMA = np.sqrt((4.0 - np.pi) / 2.0)
+res_per_arc_avg = {}
+res_per_arc_std = {}
+res_per_arc_scalar = {}
+max_res_per_arc_per_iter = {}
+for arc_id, res in res_per_arc.items():
+    res_per_arc_avg[arc_id] = np.mean(res, axis=0)[phase_ii_output.best_iteration]
+    res_per_arc_std[arc_id] = np.std(res, axis=0)[phase_ii_output.best_iteration]
+    res_per_arc_scalar[arc_id] = res_per_arc_std[arc_id] / RAYLEIGH_STD_OVER_SIGMA
+    max_res_per_arc_per_iter[arc_id] = np.max(res, axis=0)
+
+# %%
+# Are the residuals normally distributed? One Shapiro-Wilk p-value per observed arc.
+# A small p-value means the residuals of that arc are not drawn from a normal distribution,
+# which is what an unmodelled systematic looks like.
+residual_components_per_arc = get_pixel_residual_components_per_arc(
+    phase_ii_output,
+    optical_observations_manager,
+)
+
+best_iteration = phase_ii_output.best_iteration
+residual_normality_p_value_per_arc = {}
+for arc_id, (
+    horizontal_residuals_per_iteration,
+    vertical_residuals_per_iteration,
+    observation_times,
+) in residual_components_per_arc.items():
+    residual_normality_p_value_per_arc[arc_id] = min(
+        shapiro(horizontal_residuals_per_iteration[:, best_iteration]).pvalue,
+        shapiro(vertical_residuals_per_iteration[:, best_iteration]).pvalue,
+    )
+
+# %%
+# Are the residuals independent? Lag-one autocorrelation, as a z-score, per observed arc.
+# For white noise the lag-one autocorrelation is distributed as N(0, 1/sqrt(n)), so scaling
+# by sqrt(n) gives a z-score directly. A large value means each residual predicts the next,
+# which is what a slow unmodelled drift through the arc looks like.
+residual_serial_correlation_z_score_per_arc = {}
+for arc_id, (
+    horizontal_residuals_per_iteration,
+    vertical_residuals_per_iteration,
+    observation_times,
+) in residual_components_per_arc.items():
+    residual_serial_correlation_z_score_per_arc[arc_id] = max(
+        np.corrcoef(residuals[:-1], residuals[1:])[0, 1] * np.sqrt(residuals.size)
+        for residuals in (
+            horizontal_residuals_per_iteration[:, best_iteration],
+            vertical_residuals_per_iteration[:, best_iteration],
+        )
+    )
+
+# %%
+# Estimation errors, per arc
+parameter_vector = phase_ii_output.final_parameters
+formal_errors = phase_ii_output.formal_errors
+print(f'Formal Errors:\n\n{formal_errors}\n')
+true_errors = parameter_vector - truth_parameters
+print(f'True Errors:\n\n{true_errors}\n')
+
+estimated_states_per_arc = get_values_per_arc(
+    parameter_vector, estimation_indices.arc_initial_state_indices
+)
+true_errors_per_arc = {
+    arc_id: state - true_arc_initial_states[arc_id]
+    for arc_id, state in estimated_states_per_arc.items()
+}
+true_errors_per_arc_mags = {
+    arc_id: (np.linalg.norm(error[:3]), np.linalg.norm(error[3:]))
+    for arc_id, error in true_errors_per_arc.items()
+}
+true_to_formal_error_ratio_per_arc = {
+    arc_id: (
+        np.linalg.norm(error[:3] / cov_formal_errors_per_arc[arc_id][:3]),
+        np.linalg.norm(error[3:] / cov_formal_errors_per_arc[arc_id][3:]),
+    )
+    for arc_id, error in true_errors_per_arc.items()
+}
+
+true_to_formal_ratio = true_errors/formal_errors
+print(f'True-To-Formal-Error Ratio:\n\n{true_to_formal_ratio}\n')
+
+# %%
+# Estimation errors, gravitational parameter and harmonic coefficients
+index_gravitational_parameter = estimation_indices.gravitational_parameter_indices[
+    SMALL_BODY_NAME
+]
+cov_index_gravitational_parameter = covariance_indices.gravitational_parameter_indices[
+    SMALL_BODY_NAME
+]
+print(f'True error for gravitational parameter: {true_errors[index_gravitational_parameter]}')
+print(
+    'Formal error for gravitational parameter: '
+    f'{formal_errors_covariance_analysis[cov_index_gravitational_parameter]}'
+)
+print(
+    'Value of gravitational parameter: '
+    f'{truth_parameters[index_gravitational_parameter]}'
+)
+print(
+    'True-to-formal error ratio for gravitational parameter: '
+    f'{np.abs(true_errors[index_gravitational_parameter]/formal_errors_covariance_analysis[cov_index_gravitational_parameter])} \n'  # noqa: E501
+)
+
+true_errors_harmonic_parameters = get_data_per_harmonic_parameter_from_indices(
+    estimation_indices.harmonic_blocks[SMALL_BODY_NAME],
+    true_errors,
+)
+true_values_of_harmonic_parameters = get_data_per_harmonic_parameter_from_indices(
+    estimation_indices.harmonic_blocks[SMALL_BODY_NAME],
+    truth_parameters,
+)
+estimated_values_of_harmonic_parameters = get_data_per_harmonic_parameter_from_indices(
+    estimation_indices.harmonic_blocks[SMALL_BODY_NAME],
+    parameter_vector,
+)
+formal_errors_harmonic_parameters = get_data_per_harmonic_parameter_from_indices(
+    covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
+    formal_errors_covariance_analysis,
+)
+
+for parameter, true_error in true_errors_harmonic_parameters.items():
+    label = f"{'C' if parameter[0] == 'cosine' else 'S'}_{parameter[1]}_{parameter[2]}"
+    print(f"Value of {label}: {true_values_of_harmonic_parameters[parameter]}")
+    print(f"Estimated value of {label}: {estimated_values_of_harmonic_parameters[parameter]}")
+    print(f"True error for {label}: {true_error}")
+    print(f"Formal error for {label}: {formal_errors_harmonic_parameters[parameter]}")
+    print(
+        f"True-to-formal error ratio for {label}: "
+        f"{np.abs(true_error/formal_errors_harmonic_parameters[parameter])} \n"
+    )
+
+# %%
+# Estimation errors, radiation pressure coefficients
+estimated_pressure_coefficients_per_target = {}
+true_errors_pressure_coefficients_per_target = {}
+formal_errors_pressure_coefficients_per_target = {}
+true_to_formal_error_ratio_pressure_coefficients_per_target = {}
+true_values_pressure_coefficients_per_target = {}
+for target, index in estimation_indices.radiation_pressure_indices.items():
+    cov_index = covariance_indices.radiation_pressure_indices[target]
+    estimated_pressure_coefficients_per_target[target] = parameter_vector[index]
+    true_errors_pressure_coefficients_per_target[target] = true_errors[index]
+    formal_errors_pressure_coefficients_per_target[target] = (
+        formal_errors_covariance_analysis[cov_index]
+    )
+    true_to_formal_error_ratio_pressure_coefficients_per_target[target] = np.abs(
+        true_errors[index] / formal_errors_covariance_analysis[cov_index]
+    )
+    true_values_pressure_coefficients_per_target[target] = truth_parameters[index]
+
+# %%
+# Plot residuals history, one series per arc
+fig, ax = plot_pixels_residuals_history_per_arc(
+    phase_ii_output,
+    optical_observations_manager,
+)
+fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "pixels_residuals_history_per_arc.svg", dpi=300)
+
+# %%
+# Signal to noise ratio of the harmonic coefficients, true errors and formal errors
+fig, ax = plot_spherical_harmonics_SNR(
+    estimated_parameters_set_per_case={
+        f"{optical_observations_manager.number_of_arcs} arcs": estimation_indices
+    },
+    noise_per_case={
+        f"{optical_observations_manager.number_of_arcs} arcs": true_errors
+    },
+    truth_parameters=truth_parameters,
+    central_body_name=SMALL_BODY_NAME,
+    maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+    maximum_order=MAX_ORDER_TO_ESTIMATE
+)
+fig.suptitle(f"True Errors SNR for {optical_observations_manager.number_of_arcs} arcs")
+fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "true_errors_SNR_spherical_harmonics.svg", dpi=300)
+
+fig, ax = plot_spherical_harmonics_SNR(
+    estimated_parameters_set_per_case={
+        f"{optical_observations_manager.number_of_arcs} arcs": covariance_indices
+    },
+    noise_per_case={
+        f"{optical_observations_manager.number_of_arcs} arcs": formal_errors_covariance_analysis
+    },
+    truth_parameters=truth_parameters,
+    central_body_name=SMALL_BODY_NAME,
+    maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+    maximum_order=MAX_ORDER_TO_ESTIMATE
+)
+fig.suptitle(f"Formal Errors SNR for {optical_observations_manager.number_of_arcs} arcs")
+fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "formal_errors_SNR_spherical_harmonics.svg", dpi=300)
+
+# %%
+# True-to-formal error ratio of the gravity coefficients
+fig, ax = plot_spherical_harmonics_true_to_formal_error_ratio(
+    estimated_parameters_set_per_case={
+        f"{optical_observations_manager.number_of_arcs} arcs": estimation_indices
+    },
+    true_errors_per_case={
+        f"{optical_observations_manager.number_of_arcs} arcs": true_errors
+    },
+    formal_errors_per_case={
+        f"{optical_observations_manager.number_of_arcs} arcs": formal_errors_covariance_analysis
+    },
+    central_body_name=SMALL_BODY_NAME,
+    maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+    maximum_order=MAX_ORDER_TO_ESTIMATE
+)
+fig.suptitle(
+    f"True-to-formal error ratio for {optical_observations_manager.number_of_arcs} arcs"
+)
+fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "true_to_formal_error_ratio_spherical_harmonics.svg", dpi=300)
+
+# %%
+# Convergence of the zonal coefficients over the estimation iterations
+fig, ax = plot_zonal_coefficients_per_iteration(
+    phase_ii_output,
+    parameters_to_estimate,
+    truth_parameters,
+    SMALL_BODY_NAME,
+    maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+    maximum_order=MAX_ORDER_TO_ESTIMATE,
+    symlog=True,
+)
+fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "zonal_coefficients_per_iteration.svg", dpi=300)
+
+# %%
+# Observations of the arcs with a high true to formal error ratio
+high_true_to_formal = []
+low_true_to_formal = []
+for arc_id, arc in optical_observations_manager.arc_dict.items():
+    ratio = true_to_formal_error_ratio_per_arc[arc_id]
+    if (
+        ratio[0] > TRUE_TO_FORMAL_ERROR_RATIO_THRESHOLD or
+        ratio[1] > TRUE_TO_FORMAL_ERROR_RATIO_THRESHOLD
+    ):
+        high_true_to_formal.append(arc)
+    else:
+        low_true_to_formal.append(arc)
+
+fig, ax = plot_pixel_coordinates_accepted_rejected_arcs(
+    low_true_to_formal,
+    high_true_to_formal,
+    sup_title = "Low and high true to formal error ratio arcs"
+)
+fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "low_high_true_to_formal_error_ratio_arcs.svg", dpi=300)
+
+# %%
+# Arcs still carrying residuals at the end of the estimation - candidates for
+# ARCS_TO_REMOVE_HIGH_RES on the next run
+print(
+    f"Arcs with residuals on average greater than {RESIDUAL_STD_THRESHOLD} px "
+    "at the end of the estimation:"
+)
+for arc_id, res in res_per_arc_scalar.items():
+    if res > RESIDUAL_STD_THRESHOLD:
+        print(f"{arc_id}: {res}")
+
+# %%
+run_time = time() - start_time
+print(f"Total run time: {run_time/60:.2f} minutes")
+
+# %%
