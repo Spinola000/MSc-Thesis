@@ -1,6 +1,9 @@
 """ Case study Bennu 01"""
+import argparse
 import ctypes
+import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from time import time
 
 import numpy as np
@@ -18,7 +21,7 @@ from tudatpy.dynamics import (
 from tudatpy.estimation import estimation_analysis, observable_models_setup
 from tudatpy.estimation.observations import observations_processing
 
-from NABOO import DATA_DIR
+from NABOO import DATA_DIR, OUTPUT_DIR
 from NABOO.data_processing.data_handling import (
     ArcConditioningInfo,
     CovarianceRecord,
@@ -67,6 +70,11 @@ libc = ctypes.CDLL("libc.so.6")
 libc.mallopt(-3, 512 * 1024 * 1024)   # M_MMAP_THRESHOLD
 libc.mallopt(-1, 512 * 1024 * 1024)   # M_TRIM_THRESHOLD
 
+arg_parser = argparse.ArgumentParser()
+arg_parser.add_argument("-o", "--output_dir")
+parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
+argument_ditc = {key: value for key, value in vars(parsed_args).items() if value is not None}
+
 start_time = time()
 
 # %% 
@@ -113,7 +121,7 @@ MAX_SRP_ECLIPSE_PERCENTAGE = 0.8
 MAX_DEGREE_TO_ESTIMATE = 10
 MAX_ORDER_TO_ESTIMATE = 10
 LIGHT_TIME_BUFFER = 1e-4 # seconds
-CONDITIONING_THRESHOLD = 1e6
+CONDITIONING_THRESHOLD = 1e7
 
 # Phase - I
 MAX_RESIDUAL_MAGNITUDE = 20.0 # px
@@ -127,11 +135,16 @@ PHASE_II_MAX_ITERATIONS = 20
 # Plotting
 VERBOSE_PLOTTING = True
 TRUE_TO_FORMAL_ERROR_RATIO_THRESHOLD = 10.0
+if "output_dir" in argument_ditc:
+    CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
+else:
+    CASE_STUDY_OUTPUT = OUTPUT_DIR / "Bennu_01"
 
 if SIMULATE_ESTIMATION and not IOD_RUN:
     raise ValueError("Estimation simulation requires IOD to be run first.")
 
-# Case results
+# %%
+# Case results class
 @dataclass(slots=True)
 class CaseResults:
     """Everything kept from a case, holding no tudat objects so the whole thing pickles.
@@ -422,6 +435,8 @@ def run_case(case):
     n_targets = case["Number_of_targets"]
     time_separation = case["time_separation_between_targets"]
     time_until_first_target_launch = case["time_until_first_target_launch"]
+
+    CASE_OUTPUT = OUTPUT_DIR / f"Bennu_01_cov_{n_observers:02d}_{n_targets:03d}"
 
     print(f"Running case with {n_observers} observers and {n_targets} targets.")
 
@@ -742,11 +757,13 @@ def run_case(case):
             central_body_name=SMALL_BODY_NAME,
         )
         fig.show()
+        fig.savefig(CASE_OUTPUT / "kepler_deviation_per_arc.svg", dpi=300)
 
     fig, ax = plot_pixel_coordinates(
         optical_observations_manager.observation_collection, color_skip=n_observers
     )
     fig.show()
+    fig.savefig(CASE_OUTPUT / "pixel_coordinates.svg", dpi=300)
 
     ## Get true arc initial states (including removed arcs)
     true_arc_initial_states = {}
@@ -808,11 +825,13 @@ def run_case(case):
             kaula_alpha_zonal = KAULA_ALPHA_ZONAL,
         )
 
-        plot_IOD_errors_per_arc_length(
+        fig, _ = plot_IOD_errors_per_arc_length(
             IOD_results,
             optical_observations_manager,
             bodies,
         )
+        fig.savefig(CASE_OUTPUT / "IOD_errors_per_arc_length.svg", dpi=300)
+
 
     ## Full covariance analysis phase
     full_covariance_propagator_settings = create_optical_arcs_propagator(
@@ -899,10 +918,12 @@ def run_case(case):
         log_scale=True
     )
     fig.show()
+    fig.savefig(CASE_OUTPUT / "information_gain_per_degree.svg", dpi=300)
 
     if VERBOSE_PLOTTING:
         fig, ax = plot_covariance_matrix(full_covariance_output)
         fig.show()
+        fig.savefig(CASE_OUTPUT / "full_covariance_matrix.svg", dpi=300)
 
     ## Covariance - after arc removal
     covariance_propagator_settings = create_optical_arcs_propagator(
@@ -940,8 +961,7 @@ def run_case(case):
     # Eclipse percentage is not precise enough
     cov_inverse_apriori_covariance = get_inverse_apriori_covariance_matrix(
         parameters_to_estimate_covariance,
-        {parameters_setup.EstimatableParameterTypes.radiation_pressure_coefficient_type:
-            lambda: [0.2**-2]},
+        cov_inverse_apriori_covariance_per_type,
     )
 
     covariance_input = estimation_analysis.CovarianceAnalysisInput(
@@ -959,6 +979,7 @@ def run_case(case):
     if VERBOSE_PLOTTING:
         fig, ax = plot_covariance_matrix(covariance_output)
         fig.show()
+        fig.savefig(CASE_OUTPUT / "covariance_matrix_after_arc_removal.svg", dpi=300)
 
     covariance_formal_errors_dict = {
         "Before arc removal": full_covariance_output.formal_errors,
@@ -982,6 +1003,8 @@ def run_case(case):
         maximum_order=MAX_ORDER_TO_ESTIMATE
     )
     fig.suptitle("Formal SNR of spherical harmonics coefficients")
+    fig.show()
+    fig.savefig(CASE_OUTPUT / "formal_SNR_spherical_harmonics.svg", dpi=300)
 
 
     case["results"] = CaseResults(
@@ -1198,6 +1221,7 @@ def run_case(case):
                 optical_observations_manager,
             )
             fig.show()
+            fig.savefig(CASE_OUTPUT / "pixels_residuals_history_per_arc.svg", dpi=300)
 
             high_true_to_formal = []
             low_true_to_formal = []
@@ -1219,14 +1243,15 @@ def run_case(case):
                 sup_title = "Low and high true to formal error ratio arcs"
             )
             fig.show()
+            fig.savefig(CASE_OUTPUT / "low_high_true_to_formal_error_ratio_arcs.svg", dpi=300)
 
             fig, ax = plot_pixel_coordinates_accepted_rejected_arcs(
                 optical_observations_manager.arcs_info,
                 optical_observations_manager.removed_arcs_info,
                 sup_title = "Used arcs vs removed arcs"
             )
-
             fig.show()
+            fig.savefig(CASE_OUTPUT / "used_vs_removed_arcs.svg", dpi=300)
 
         fig, ax = plot_zonal_coefficients_per_iteration(
             phase_ii_output,
@@ -1237,6 +1262,7 @@ def run_case(case):
             maximum_order=MAX_ORDER_TO_ESTIMATE
         )
         fig.show()
+        fig.savefig(CASE_OUTPUT / "zonal_coefficients_per_iteration.svg", dpi=300)
 
 # %%
 # ## Run the cases
