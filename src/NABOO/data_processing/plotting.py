@@ -1018,8 +1018,8 @@ def plot_spherical_harmonics_SNR(
         noise_zonal, noise_tess_sect = _spherical_harmonics_magnitudes_per_degree(
             noise_per_case[case], harmonic_block
         )
-        ax[0].plot(degrees, signal_zonal / noise_zonal, label=case, marker="o")
-        ax[1].plot(degrees, signal_tess_sect / noise_tess_sect, label=case, marker="o")
+        ax[0].plot(degrees, np.abs(signal_zonal / noise_zonal), label=case, marker="o")
+        ax[1].plot(degrees, np.abs(signal_tess_sect / noise_tess_sect), label=case, marker="o")
 
     ax[0].set_title("SNR of zonal coefficients")
     ax[0].set_xlabel("Degree")
