@@ -274,7 +274,7 @@ def plot_IOD_errors_per_arc_length(
         axis.legend(loc="best")
     ax[0].set_title("N-Gooding IOD errors")
 
-    return fig, ax, errors_per_arc
+    return fig, ax
 
 
 def plot_pixel_coordinates(
