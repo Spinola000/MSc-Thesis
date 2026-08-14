@@ -63,7 +63,8 @@ from NABOO.estimation.initial_orbit_determination import (
 from NABOO.simulation.observation_simulators import SimpleCameraPixelsSimulator
 from NABOO.simulation.simulation_inputs import (
     create_optical_arcs_propagator,
-    gen_rnd_surface_initial_states,
+    get_rnd_kaula_coeff_matrix,
+    get_rnd_surface_initial_states,
 )
 
 libc = ctypes.CDLL("libc.so.6")
@@ -83,6 +84,9 @@ start_time = time()
 # Small body properties
 SMALL_BODY_NAME = "Bennu"
 SPHERICAL_HARMONIC_FILE = DATA_DIR / "bennu_SH.txt"
+USE_KAULA_GRAVITY = True
+GRAVITATIONAL_PARAMETER = 4.8904496746
+REFERENCE_RADIUS = 246
 KAULA_ZONAL = 0.084
 KAULA_RMS = 0.026
 KAULA_ALPHA_RMS = 2.01
@@ -110,26 +114,26 @@ TIME_BETWEEN_OBSERVATIONS = 10.0 # seconds
 TIME_BETWEEN_CARTESIAN_OBSERVATIONS = 10.0 * 60 # seconds
 OPTICAL_NOISE_STD = 0.1 # px
 CARTESIAN_NOISE_STD = 5.0 # m
-MAX_DEGREE = 10
-MAX_ORDER = 10
+MAX_DEGREE = 20
+MAX_ORDER = 20
 
 # Estimator settings
 SIMULATE_ESTIMATION = False
 IOD_RUN = False
 ESTIMATE_SRP = True
 MAX_SRP_ECLIPSE_PERCENTAGE = 0.8
-MAX_DEGREE_TO_ESTIMATE = 10
-MAX_ORDER_TO_ESTIMATE = 10
+MAX_DEGREE_TO_ESTIMATE = 20
+MAX_ORDER_TO_ESTIMATE = 20
 LIGHT_TIME_BUFFER = 1e-4 # seconds
 CONDITIONING_THRESHOLD = 1e7
 
 # Phase - I
 MAX_RESIDUAL_MAGNITUDE = 20.0 # px
-PHASE_I_TRIES = 3
-PHASE_I_MAX_ITERATIONS = 5
+PHASE_I_TRIES = 1
+PHASE_I_MAX_ITERATIONS = 10
 
 # Phase - II
-PHASE_II_MAX_ITERATIONS = 20
+PHASE_II_MAX_ITERATIONS = 10
 
 
 # Plotting
@@ -436,7 +440,9 @@ def run_case(case):
     time_separation = case["time_separation_between_targets"]
     time_until_first_target_launch = case["time_until_first_target_launch"]
 
-    CASE_OUTPUT = OUTPUT_DIR / f"Bennu_01_cov_{n_observers:02d}_{n_targets:03d}"
+    CASE_OUTPUT = CASE_STUDY_OUTPUT / f"Bennu_01_cov_{n_observers:02d}_{n_targets:03d}"
+    if not CASE_OUTPUT.exists():
+        CASE_OUTPUT.mkdir(parents=True, exist_ok=True)
 
     print(f"Running case with {n_observers} observers and {n_targets} targets.")
 
@@ -483,8 +489,42 @@ def run_case(case):
             associated_reference_frame = SMALL_BODY_NAME,
         )
     )
+    if USE_KAULA_GRAVITY:
+        normalized_cosine_coefficients = get_rnd_kaula_coeff_matrix(
+            max_degree=MAX_DEGREE,
+            max_order=MAX_ORDER,
+            K_zonal=KAULA_ZONAL,
+            K_rms=KAULA_RMS,
+            alpha_rms=KAULA_ALPHA_RMS,
+            alpha_zonal=KAULA_ALPHA_ZONAL,
+            min_degree=2,
+            min_order=0,
+            seed=SEED + 1,
+        )
+        normalized_sine_coefficients = get_rnd_kaula_coeff_matrix(
+            max_degree=MAX_DEGREE,
+            max_order=MAX_ORDER,
+            K_zonal=0.0,
+            K_rms=KAULA_RMS,
+            alpha_rms=KAULA_ALPHA_RMS,
+            alpha_zonal=KAULA_ALPHA_ZONAL,
+            min_degree=2,
+            min_order=1,
+            seed=SEED + 2,
+        )
+        small_body_settings.gravity_field_settings = (
+            environment_setup.gravity_field.spherical_harmonic(
+                gravitational_parameter = GRAVITATIONAL_PARAMETER,
+                reference_radius = REFERENCE_RADIUS,
+                normalized_cosine_coefficients = normalized_cosine_coefficients,
+                normalized_sine_coefficients = normalized_sine_coefficients,
+                associated_reference_frame = SMALL_BODY_NAME,
+            )
+        )
 
     small_body_radius = small_body_settings.gravity_field_settings.reference_radius
+    kaula_conversion_factor = (REFERENCE_RADIUS**2 / small_body_radius**2)
+
     gravitational_parameter = small_body_settings.gravity_field_settings.gravitational_parameter
 
     small_body_settings.shape_settings = environment_setup.shape.spherical(
@@ -579,7 +619,7 @@ def run_case(case):
     escape_velocity = np.sqrt(2 * gravitational_parameter / small_body_radius)
 
     target_initial_states = {target: target_initial_state
-    for target, target_initial_state in zip(target_list, gen_rnd_surface_initial_states(
+    for target, target_initial_state in zip(target_list, get_rnd_surface_initial_states(
         number_of_initial_states=n_targets,
         surface_radius=small_body_radius + 5, # m
         latitude_range=(-90, 90), # degrees
@@ -819,8 +859,8 @@ def run_case(case):
             use_triangulated_endpoints = True,
             reference_area_srp = SRP_REFERENCE_AREA,
             srp_coeff=SRP_COEFFICIENT,
-            kaula_K_zonal = KAULA_ZONAL,
-            kaula_K_rms = KAULA_RMS,
+            kaula_K_zonal = KAULA_ZONAL * kaula_conversion_factor,
+            kaula_K_rms = KAULA_RMS * kaula_conversion_factor,
             kaula_alpha_rms = KAULA_ALPHA_RMS,
             kaula_alpha_zonal = KAULA_ALPHA_ZONAL,
         )
@@ -864,23 +904,23 @@ def run_case(case):
         parameters_setup.EstimatableParameterTypes.radiation_pressure_coefficient_type:
             lambda: [0.2**-2],
         parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type:
-            lambda: (1e1*get_kaula_rule_coefficients(
+            lambda: (1e0*get_kaula_rule_coefficients(
                 maximum_degree=MAX_DEGREE_TO_ESTIMATE,
                 maximum_order=MAX_ORDER_TO_ESTIMATE,
-                K_rms=KAULA_RMS, # All values from Hockman et al., 2022 - Gravity Poppers
+                K_rms=KAULA_RMS * kaula_conversion_factor, # All values from Hockman et al., 2022 - Gravity Poppers
                 alpha_rms=KAULA_ALPHA_RMS,
-                K_zonal=KAULA_ZONAL,
+                K_zonal=KAULA_ZONAL * kaula_conversion_factor,
                 alpha_zonal=KAULA_ALPHA_ZONAL,
                 minimum_degree=2,
                 minimum_order=0,
             ))**-2,
         parameters_setup.EstimatableParameterTypes.spherical_harmonics_sine_coefficient_block_type:
-            lambda: (1e-1*get_kaula_rule_coefficients(
+            lambda: (1e0*get_kaula_rule_coefficients(
                 maximum_degree=MAX_DEGREE_TO_ESTIMATE,
                 maximum_order=MAX_ORDER_TO_ESTIMATE,
-                K_rms=KAULA_RMS, # All values from Hockman et al., 2022 - Gravity Poppers
+                K_rms=KAULA_RMS * kaula_conversion_factor, # All values from Hockman et al., 2022 - Gravity Poppers
                 alpha_rms=KAULA_ALPHA_RMS,
-                K_zonal=KAULA_ZONAL,
+                K_zonal=KAULA_ZONAL * kaula_conversion_factor,
                 alpha_zonal=KAULA_ALPHA_ZONAL,
                 minimum_degree=2,
                 minimum_order=1,
@@ -1102,9 +1142,9 @@ def run_case(case):
                 lambda: (1e-0*get_kaula_rule_coefficients(
                     maximum_degree=MAX_DEGREE_TO_ESTIMATE,
                     maximum_order=MAX_ORDER_TO_ESTIMATE,
-                    K_rms=KAULA_RMS, # All values from Hockman et al., 2022 - Gravity Poppers
+                    K_rms=KAULA_RMS * kaula_conversion_factor, # All values from Hockman et al., 2022 - Gravity Poppers
                     alpha_rms=KAULA_ALPHA_RMS,
-                    K_zonal=KAULA_ZONAL,
+                    K_zonal=KAULA_ZONAL * kaula_conversion_factor,
                     alpha_zonal=KAULA_ALPHA_ZONAL,
                     minimum_degree=2,
                     minimum_order=0,
@@ -1113,9 +1153,9 @@ def run_case(case):
                 lambda: (1e-0*get_kaula_rule_coefficients(
                     maximum_degree=MAX_DEGREE_TO_ESTIMATE,
                     maximum_order=MAX_ORDER_TO_ESTIMATE,
-                    K_rms=KAULA_RMS, # All values from Hockman et al., 2022 - Gravity Poppers
+                    K_rms=KAULA_RMS * kaula_conversion_factor, # All values from Hockman et al., 2022 - Gravity Poppers
                     alpha_rms=KAULA_ALPHA_RMS,
-                    K_zonal=KAULA_ZONAL,
+                    K_zonal=KAULA_ZONAL * kaula_conversion_factor,
                     alpha_zonal=KAULA_ALPHA_ZONAL,
                     minimum_degree=2,
                     minimum_order=1,
@@ -1172,9 +1212,9 @@ def run_case(case):
         ] = lambda: (1e-0*get_kaula_rule_coefficients(
                     maximum_degree=MAX_DEGREE_TO_ESTIMATE,
                     maximum_order=MAX_ORDER_TO_ESTIMATE,
-                    K_rms=KAULA_RMS, # All values from Hockman et al., 2022 - Gravity Poppers
+                    K_rms=KAULA_RMS * kaula_conversion_factor, # All values from Hockman et al., 2022 - Gravity Poppers
                     alpha_rms=KAULA_ALPHA_RMS,
-                    K_zonal=KAULA_ZONAL,
+                    K_zonal=KAULA_ZONAL * kaula_conversion_factor,
                     alpha_zonal=KAULA_ALPHA_ZONAL,
                     minimum_degree=2,
                     minimum_order=0,
@@ -1185,9 +1225,9 @@ def run_case(case):
         ] = lambda: (1e-0*get_kaula_rule_coefficients(
                     maximum_degree=MAX_DEGREE_TO_ESTIMATE,
                     maximum_order=MAX_ORDER_TO_ESTIMATE,
-                    K_rms=KAULA_RMS, # All values from Hockman et al., 2022 - Gravity Poppers
+                    K_rms=KAULA_RMS * kaula_conversion_factor, # All values from Hockman et al., 2022 - Gravity Poppers
                     alpha_rms=KAULA_ALPHA_RMS,
-                    K_zonal=KAULA_ZONAL,
+                    K_zonal=KAULA_ZONAL * kaula_conversion_factor,
                     alpha_zonal=KAULA_ALPHA_ZONAL,
                     minimum_degree=2,
                     minimum_order=1,
