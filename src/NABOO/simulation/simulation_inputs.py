@@ -90,6 +90,29 @@ def get_rnd_surface_initial_states(
 
     return initial_states
 
+def get_rnd_kaula_coeff_matrix(
+    max_degree: int,
+    max_order: int,
+    K_rms: float,
+    alpha_rms: float,
+    K_zonal: float,
+    alpha_zonal: float,
+    *,
+    min_degree: int = 2,
+    min_order: int = 0,
+    seed: int|None = None
+) -> np.ndarray:
+    rand_gen = rnd.default_rng(seed)
+    coeff_matrix = np.zeros((max_degree + 1, max_order + 1))
+    coeff_matrix[0, 0] = 1.0
+    for n in range(min_degree, max_degree + 1):
+        for m in range(min_order, min(n, max_order) + 1):
+            if m == 0:
+                coeff_matrix[n, m] = rand_gen.normal(-K_zonal / (n ** alpha_zonal), K_zonal / (n ** alpha_zonal))
+            else:
+                coeff_matrix[n, m] = rand_gen.normal(-K_rms / (n ** alpha_rms), K_rms / (n ** alpha_rms))
+    return coeff_matrix
+
 def create_single_acceleration_propagator_settings(
         bodies: SystemOfBodies,
         central_body: str,
