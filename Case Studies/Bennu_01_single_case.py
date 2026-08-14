@@ -250,15 +250,15 @@ small_body_settings.rotation_model_settings = (
         initial_time = SIM_START,
     )
 )
-
-small_body_settings.gravity_field_settings = (
-    environment_setup.gravity_field.from_file_spherical_harmonic(
-        file = str(SPHERICAL_HARMONIC_FILE),
-        maximum_degree = MAX_DEGREE,
-        maximum_order = MAX_ORDER,
-        associated_reference_frame = SMALL_BODY_NAME,
+if not USE_KAULA_GRAVITY:
+    small_body_settings.gravity_field_settings = (
+        environment_setup.gravity_field.from_file_spherical_harmonic(
+            file = str(SPHERICAL_HARMONIC_FILE),
+            maximum_degree = MAX_DEGREE,
+            maximum_order = MAX_ORDER,
+            associated_reference_frame = SMALL_BODY_NAME,
+        )
     )
-)
 if USE_KAULA_GRAVITY:
     normalized_cosine_coefficients = get_rnd_kaula_coeff_matrix(
         max_degree=MAX_DEGREE,
@@ -293,7 +293,7 @@ if USE_KAULA_GRAVITY:
     )
 
 small_body_radius = small_body_settings.gravity_field_settings.reference_radius
-kaula_conversion_factor = (REFERENCE_RADIUS**2 / small_body_radius**2)
+kaula_conversion_factor = (REFERENCE_RADIUS**4 / small_body_radius**4)
 
 gravitational_parameter = small_body_settings.gravity_field_settings.gravitational_parameter
 
