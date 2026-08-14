@@ -1,6 +1,7 @@
 .vscode
 NABOO.egg-info
 Thesis-Windows
+output
 CLAUDE.md
 __pycache__
 .ipynb_checkpoints
