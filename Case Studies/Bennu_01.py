@@ -428,7 +428,56 @@ case_07 = {
     "time_until_first_target_launch": 10.0,
     "observer_angular_separation": 20.0,
     }
-cases = [case_01, case_02, case_03, case_04, case_05, case_06]
+case_08 = {
+    "Number_of_observers": 1,
+    "Number_of_targets": 200,
+    "time_separation_between_targets": 150.111111,
+    "time_until_first_target_launch": 10.0,
+    "observer_angular_separation": 20.0,
+    }
+case_09 = {
+    "Number_of_observers": 2,
+    "Number_of_targets": 200,
+    "time_separation_between_targets": 150.111111,
+    "time_until_first_target_launch": 10.0,
+    "observer_angular_separation": 20.0,
+    }
+case_10 = {
+    "Number_of_observers": 3,
+    "Number_of_targets": 200,
+    "time_separation_between_targets": 150.111111,
+    "time_until_first_target_launch": 10.0,
+    "observer_angular_separation": 20.0,
+    }
+case_11 = {
+    "Number_of_observers": 1,
+    "Number_of_targets": 400,
+    "time_separation_between_targets": 150.111111,
+    "time_until_first_target_launch": 10.0,
+    "observer_angular_separation": 20.0,
+    }
+case_12 = {
+    "Number_of_observers": 2,
+    "Number_of_targets": 400,
+    "time_separation_between_targets": 150.111111,
+    "time_until_first_target_launch": 10.0,
+    "observer_angular_separation": 20.0,
+    }
+case_13 = {
+    "Number_of_observers": 2,
+    "Number_of_targets": 100,
+    "time_separation_between_targets": 150.111111,
+    "time_until_first_target_launch": 10.0,
+    "observer_angular_separation": 10.0,
+    }
+case_14 = {
+    "Number_of_observers": 2,
+    "Number_of_targets": 100,
+    "time_separation_between_targets": 150.111111,
+    "time_until_first_target_launch": 10.0,
+    "observer_angular_separation": 30.0,
+    }
+cases = [case_01, case_02, case_03, case_04, case_05, case_06, case_07, case_08, case_09, case_10, case_11, case_12]
 
 # %%
 ## Simulation phase
