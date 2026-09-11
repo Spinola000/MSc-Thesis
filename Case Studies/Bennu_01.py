@@ -408,9 +408,14 @@ class CaseResults:
 def get_snr_signal_values(
     harmonic_block: HarmonicBlockIndices,
     truth_parameters: np.ndarray,
+    kaula_conversion_factor: float = 1.0,
 ) -> np.ndarray:
     """Signal vector for an SNR plot: `truth_parameters`, or Kaula a priori uncertainties in the
-    harmonic-coefficient slots when USE_KAULA_PRIORI_FOR_SNR is set."""
+    harmonic-coefficient slots when USE_KAULA_PRIORI_FOR_SNR is set.
+
+    `kaula_conversion_factor` must match the one applied to the inverse a priori covariance
+    used to produce the noise vector this signal is compared against, or the two won't be on
+    the same scale."""
     if not USE_KAULA_PRIORI_FOR_SNR:
         return truth_parameters
     signal_values = truth_parameters.copy()
@@ -420,8 +425,8 @@ def get_snr_signal_values(
         maximum_degree=harmonic_block.maximum_degree,
         maximum_order=harmonic_block.maximum_order,
         minimum_degree=harmonic_block.minimum_degree,
-        K_zonal=KAULA_ZONAL,
-        K_rms=KAULA_RMS,
+        K_zonal=KAULA_ZONAL * kaula_conversion_factor,
+        K_rms=KAULA_RMS * kaula_conversion_factor,
         alpha_rms=KAULA_ALPHA_RMS,
         alpha_zonal=KAULA_ALPHA_ZONAL,
     )
@@ -433,7 +438,7 @@ def get_snr_signal_values(
         minimum_degree=harmonic_block.minimum_degree,
         minimum_order=1,
         K_zonal=0.0,
-        K_rms=KAULA_RMS,
+        K_rms=KAULA_RMS * kaula_conversion_factor,
         alpha_rms=KAULA_ALPHA_RMS,
         alpha_zonal=KAULA_ALPHA_ZONAL,
     )
@@ -1158,10 +1163,12 @@ def run_case(case: CaseDefinition):
         "Before arc removal": get_snr_signal_values(
             full_covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
             parameters_to_estimate_full_covariance.parameter_vector,
+            kaula_conversion_factor,
         ),
         "After arc removal": get_snr_signal_values(
             covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
             parameters_to_estimate_covariance.parameter_vector,
+            kaula_conversion_factor,
         ),
     }
 
@@ -1465,6 +1472,7 @@ truth_parameters_per_case = {
     case.label: get_snr_signal_values(
         case.results.covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
         case.results.truth_parameters,
+        case.results.kaula_conversion_factor,
     )
     for case in cases
 }
@@ -1497,6 +1505,7 @@ for case in cases:
     truth_parameters_per_observer_count[key] = get_snr_signal_values(
         case.results.covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
         case.results.truth_parameters,
+        case.results.kaula_conversion_factor,
     )
 for case in one_observer_cases:
     n_targets = case.n_targets
@@ -1507,6 +1516,7 @@ for case in one_observer_cases:
         truth_parameters_per_observer_count[key] = get_snr_signal_values(
             case.results.covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
             case.results.truth_parameters,
+            case.results.kaula_conversion_factor,
         )
 
 fig, ax = plot_coefficient_SNR_per_number_of_observers(
