@@ -28,6 +28,7 @@ from NABOO.data_processing.data_handling import (
     ArcConditioningInfo,
     CovarianceRecord,
     EstimationRecord,
+    HarmonicBlockIndices,
     OpticalObservationCollectionManager,
     ParameterIndices,
     get_conditioning_per_arc,
@@ -170,6 +171,7 @@ class CaseResults:
     n_observers: int
     n_targets: int
     n_arcs: int
+    small_body_radius: float
     percentage_of_arc_observed: dict[str, float] = field(
         repr=False,
         default_factory=dict
@@ -199,6 +201,12 @@ class CaseResults:
     estimation: EstimationRecord = None
     estimation_indices: ParameterIndices = None
     residuals_per_arc: dict[str, np.ndarray] = field(default_factory=dict)
+
+
+    @property
+    def kaula_conversion_factor(self) -> float:
+        """Return the conversion factor between the reference radius and the small body radius."""
+        return (REFERENCE_RADIUS**2 / self.small_body_radius**2)
 
     @property
     def iod_error_per_arc(self) -> dict[str, np.ndarray]:
@@ -354,34 +362,40 @@ class CaseResults:
             for target, index in self.covariance_indices.radiation_pressure_indices.items()
         }
 
-    @property
-    def kaula_apriori_uncertainty_cossine(self) -> np.ndarray:
-        if self.full_covariance_indices is None:
-            raise ValueError("Full covariance parameter indices are not available.")
-        return get_kaula_rule_coefficients(
-            maximum_degree=self.full_covariance_indices.harmonic_blocks[SMALL_BODY_NAME].maximum_degree,
-            maximum_order=self.full_covariance_indices.harmonic_blocks[SMALL_BODY_NAME].maximum_order,
-            minimum_degree=self.full_covariance_indices.harmonic_blocks[SMALL_BODY_NAME].minimum_degree,
-            K_zonal=KAULA_ZONAL,
-            K_rms=KAULA_RMS,
-            alpha_rms=KAULA_ALPHA_RMS,
-            alpha_zonal=KAULA_ALPHA_ZONAL,
-        )
 
-    @property
-    def kaula_apriori_uncertainty_sine(self) -> np.ndarray:
-        if self.full_covariance_indices is None:
-            raise ValueError("Full covariance parameter indices are not available.")
-        return get_kaula_rule_coefficients(
-            maximum_degree=self.full_covariance_indices.harmonic_blocks[SMALL_BODY_NAME].maximum_degree,
-            maximum_order=self.full_covariance_indices.harmonic_blocks[SMALL_BODY_NAME].maximum_order,
-            minimum_degree=self.full_covariance_indices.harmonic_blocks[SMALL_BODY_NAME].minimum_degree,
-            minimum_order=1,
-            K_zonal=0.0,
-            K_rms=KAULA_RMS,
-            alpha_rms=KAULA_ALPHA_RMS,
-            alpha_zonal=KAULA_ALPHA_ZONAL,
-        )
+def get_snr_signal_values(
+    harmonic_block: HarmonicBlockIndices,
+    truth_parameters: np.ndarray,
+) -> np.ndarray:
+    """Signal vector for an SNR plot: `truth_parameters`, or Kaula a priori uncertainties in the
+    harmonic-coefficient slots when USE_KAULA_PRIORI_FOR_SNR is set."""
+    if not USE_KAULA_PRIORI_FOR_SNR:
+        return truth_parameters
+    signal_values = truth_parameters.copy()
+    cossine_start = harmonic_block.cosine_start
+    cossine_end = harmonic_block.cosine_start + harmonic_block.cosine_size
+    signal_values[cossine_start:cossine_end] = get_kaula_rule_coefficients(
+        maximum_degree=harmonic_block.maximum_degree,
+        maximum_order=harmonic_block.maximum_order,
+        minimum_degree=harmonic_block.minimum_degree,
+        K_zonal=KAULA_ZONAL,
+        K_rms=KAULA_RMS,
+        alpha_rms=KAULA_ALPHA_RMS,
+        alpha_zonal=KAULA_ALPHA_ZONAL,
+    )
+    sine_start = harmonic_block.sine_start
+    sine_end = harmonic_block.sine_start + harmonic_block.sine_size
+    signal_values[sine_start:sine_end] = get_kaula_rule_coefficients(
+        maximum_degree=harmonic_block.maximum_degree,
+        maximum_order=harmonic_block.maximum_order,
+        minimum_degree=harmonic_block.minimum_degree,
+        minimum_order=1,
+        K_zonal=0.0,
+        K_rms=KAULA_RMS,
+        alpha_rms=KAULA_ALPHA_RMS,
+        alpha_zonal=KAULA_ALPHA_ZONAL,
+    )
+    return signal_values
 
 
 def parameter_set_creator(
@@ -565,7 +579,7 @@ def run_case(case: CaseDefinition):
         )
 
     small_body_radius = small_body_settings.gravity_field_settings.reference_radius
-    kaula_conversion_factor = (REFERENCE_RADIUS**4 / small_body_radius**4)
+    kaula_conversion_factor = (REFERENCE_RADIUS**2 / small_body_radius**2)
 
     gravitational_parameter = small_body_settings.gravity_field_settings.gravitational_parameter
 
@@ -668,7 +682,7 @@ def run_case(case: CaseDefinition):
         surface_radius=small_body_radius + 5, # m
         latitude_range=(-90, 90), # degrees
         longitude_range=(-180, 180), # degrees
-        speed_mean=0.06, # m/s
+        speed_mean=0.07, # m/s
         speed_std=0.035, # m/s
         speed_min = 0.02,
         speed_max = 0.9 * escape_velocity, # m/s
@@ -1099,8 +1113,14 @@ def run_case(case: CaseDefinition):
         "After arc removal": parameters_to_estimate_covariance
     }
     covariance_ground_truths = {
-        "Before arc removal": parameters_to_estimate_full_covariance.parameter_vector,
-        "After arc removal": parameters_to_estimate_covariance.parameter_vector
+        "Before arc removal": get_snr_signal_values(
+            full_covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
+            parameters_to_estimate_full_covariance.parameter_vector,
+        ),
+        "After arc removal": get_snr_signal_values(
+            covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
+            parameters_to_estimate_covariance.parameter_vector,
+        ),
     }
 
     fig, _ = plot_spherical_harmonics_SNR(
@@ -1120,6 +1140,7 @@ def run_case(case: CaseDefinition):
         n_observers=n_observers,
         n_targets=n_targets,
         n_arcs=optical_observations_manager.number_of_arcs,
+        small_body_radius=small_body_radius,
         conditioning_per_arc=conditioning_per_arc,
         percentage_of_arc_observed=percentage_of_arc_observed,
         true_arc_initial_states=true_arc_initial_states,
@@ -1398,28 +1419,13 @@ truth_parameters_per_case = {
     for case in cases
 }
 
-truth_parameters_per_case = {}
-for case in cases:
-    signal_values = case.results.truth_parameters
-    if USE_KAULA_PRIORI_FOR_SNR:
-        cossine_start = (
-            case.results.covariance_indices.harmonic_blocks[SMALL_BODY_NAME].cosine_start
-        )
-        cossine_end = (
-            case.results.covariance_indices.harmonic_blocks[SMALL_BODY_NAME].cosine_start +
-            case.results.covariance_indices.harmonic_blocks[SMALL_BODY_NAME].cosine_size
-        )
-        signal_values[cossine_start:cossine_end] = case.results.kaula_apriori_uncertainty_cossine
-
-        sine_start = (
-            case.results.covariance_indices.harmonic_blocks[SMALL_BODY_NAME].sine_start
-        )
-        sine_end = (
-            case.results.covariance_indices.harmonic_blocks[SMALL_BODY_NAME].sine_start +
-            case.results.covariance_indices.harmonic_blocks[SMALL_BODY_NAME].sine_size
-        )
-        signal_values[sine_start:sine_end] = case.results.kaula_apriori_uncertainty_sine
-    truth_parameters_per_case[case.label] = signal_values
+truth_parameters_per_case = {
+    case.label: get_snr_signal_values(
+        case.results.covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
+        case.results.truth_parameters,
+    )
+    for case in cases
+}
 
 fig, ax = plot_spherical_harmonics_SNR(
     cov_estimated_parameters_set_per_case,
@@ -1446,14 +1452,20 @@ for case in cases:
     key = (n_observers, f"{n_targets} targets - {sep} deg. sep.")
     cov_indices_per_observer_count[key] = case.results.covariance_indices
     cov_formal_errors_per_observer_count[key] = case.results.covariance.formal_errors
-    truth_parameters_per_observer_count[key] = case.results.truth_parameters
+    truth_parameters_per_observer_count[key] = get_snr_signal_values(
+        case.results.covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
+        case.results.truth_parameters,
+    )
 for case in one_observer_cases:
     n_targets = case.n_targets
     for sep in all_sep_per_target_count[n_targets]:
         key = (1, f"{n_targets} targets - {sep} deg. sep.")
         cov_indices_per_observer_count[key] = case.results.covariance_indices
         cov_formal_errors_per_observer_count[key] = case.results.covariance.formal_errors
-        truth_parameters_per_observer_count[key] = case.results.truth_parameters
+        truth_parameters_per_observer_count[key] = get_snr_signal_values(
+            case.results.covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
+            case.results.truth_parameters,
+        )
 
 fig, ax = plot_coefficient_SNR_per_number_of_observers(
     cov_indices_per_observer_count,

@@ -23,6 +23,7 @@ from tudatpy.estimation.observations import observations_processing
 
 from NABOO import DATA_DIR, OUTPUT_DIR
 from NABOO.data_processing.data_handling import (
+    HarmonicBlockIndices,
     OpticalObservationCollectionManager,
     ParameterIndices,
     get_conditioning_per_arc,
@@ -169,6 +170,7 @@ PHASE_II_MAX_ITERATIONS = 10
 # Plotting and reporting
 TRUE_TO_FORMAL_ERROR_RATIO_THRESHOLD = 10.0
 RESIDUAL_STD_THRESHOLD = 0.2 # px
+USE_KAULA_PRIORI_FOR_SNR = True
 if "output_dir" in argument_ditc:
     CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
 else:
@@ -177,6 +179,41 @@ CASE_STUDY_OUTPUT.mkdir(parents=True, exist_ok=True)
 
 # %%
 # Parameter set creation, identical for the covariance analyses and the estimation
+
+def get_snr_signal_values(
+    harmonic_block: HarmonicBlockIndices,
+    truth_parameters: np.ndarray,
+) -> np.ndarray:
+    """Signal vector for an SNR plot: `truth_parameters`, or Kaula a priori uncertainties in the
+    harmonic-coefficient slots when USE_KAULA_PRIORI_FOR_SNR is set."""
+    if not USE_KAULA_PRIORI_FOR_SNR:
+        return truth_parameters
+    signal_values = truth_parameters.copy()
+    cossine_start = harmonic_block.cosine_start
+    cossine_end = harmonic_block.cosine_start + harmonic_block.cosine_size
+    signal_values[cossine_start:cossine_end] = get_kaula_rule_coefficients(
+        maximum_degree=harmonic_block.maximum_degree,
+        maximum_order=harmonic_block.maximum_order,
+        minimum_degree=harmonic_block.minimum_degree,
+        K_zonal=KAULA_ZONAL,
+        K_rms=KAULA_RMS,
+        alpha_rms=KAULA_ALPHA_RMS,
+        alpha_zonal=KAULA_ALPHA_ZONAL,
+    )
+    sine_start = harmonic_block.sine_start
+    sine_end = harmonic_block.sine_start + harmonic_block.sine_size
+    signal_values[sine_start:sine_end] = get_kaula_rule_coefficients(
+        maximum_degree=harmonic_block.maximum_degree,
+        maximum_order=harmonic_block.maximum_order,
+        minimum_degree=harmonic_block.minimum_degree,
+        minimum_order=1,
+        K_zonal=0.0,
+        K_rms=KAULA_RMS,
+        alpha_rms=KAULA_ALPHA_RMS,
+        alpha_zonal=KAULA_ALPHA_ZONAL,
+    )
+    return signal_values
+
 
 def parameter_set_creator(
     propagator_settings_object: propagation_setup.propagator.PropagatorSettings,
@@ -996,8 +1033,14 @@ fig, _ = plot_spherical_harmonics_SNR(
         "After arc removal": covariance_output.formal_errors,
     },
     {
-        "Before arc removal": parameters_to_estimate_full_covariance.parameter_vector,
-        "After arc removal": truth_parameters,
+        "Before arc removal": get_snr_signal_values(
+            full_covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
+            parameters_to_estimate_full_covariance.parameter_vector,
+        ),
+        "After arc removal": get_snr_signal_values(
+            covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
+            truth_parameters,
+        ),
     },
     central_body_name=SMALL_BODY_NAME,
     maximum_degree=MAX_DEGREE_TO_ESTIMATE,
@@ -1375,7 +1418,10 @@ fig, ax = plot_spherical_harmonics_SNR(
     noise_per_case={
         f"{optical_observations_manager.number_of_arcs} arcs": true_errors
     },
-    truth_parameters=truth_parameters,
+    truth_parameters=get_snr_signal_values(
+        estimation_indices.harmonic_blocks[SMALL_BODY_NAME],
+        truth_parameters,
+    ),
     central_body_name=SMALL_BODY_NAME,
     maximum_degree=MAX_DEGREE_TO_ESTIMATE,
     maximum_order=MAX_ORDER_TO_ESTIMATE
@@ -1391,7 +1437,10 @@ fig, ax = plot_spherical_harmonics_SNR(
     noise_per_case={
         f"{optical_observations_manager.number_of_arcs} arcs": formal_errors_covariance_analysis
     },
-    truth_parameters=truth_parameters,
+    truth_parameters=get_snr_signal_values(
+        covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
+        truth_parameters,
+    ),
     central_body_name=SMALL_BODY_NAME,
     maximum_degree=MAX_DEGREE_TO_ESTIMATE,
     maximum_order=MAX_ORDER_TO_ESTIMATE
