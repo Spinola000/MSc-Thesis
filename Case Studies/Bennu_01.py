@@ -442,7 +442,7 @@ class CaseDefinition(BaseModel):
     the file it came from.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
 
     name: str = Field(frozen=True)
     n_observers: int = Field(frozen=True)
