@@ -7,6 +7,8 @@ from pathlib import Path
 from time import time
 
 import numpy as np
+import yaml  # type: ignore[import-untyped]
+from pydantic import BaseModel, ConfigDict, Field
 from tudatpy.astro.element_conversion import (
     cartesian_to_keplerian,
     keplerian_to_cartesian_elementwise,
@@ -21,7 +23,7 @@ from tudatpy.dynamics import (
 from tudatpy.estimation import estimation_analysis, observable_models_setup
 from tudatpy.estimation.observations import observations_processing
 
-from NABOO import DATA_DIR, OUTPUT_DIR
+from NABOO import DATA_DIR, INPUT_DIR, OUTPUT_DIR
 from NABOO.data_processing.data_handling import (
     ArcConditioningInfo,
     CovarianceRecord,
@@ -73,6 +75,7 @@ libc.mallopt(-1, 512 * 1024 * 1024)   # M_TRIM_THRESHOLD
 
 arg_parser = argparse.ArgumentParser()
 arg_parser.add_argument("-o", "--output_dir")
+arg_parser.add_argument("-c", "--cases_file")
 parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
 argument_ditc = {key: value for key, value in vars(parsed_args).items() if value is not None}
 
@@ -86,7 +89,7 @@ SMALL_BODY_NAME = "Bennu"
 SPHERICAL_HARMONIC_FILE = DATA_DIR / "bennu_SH.txt"
 USE_KAULA_GRAVITY = True
 GRAVITATIONAL_PARAMETER = 4.8904496746
-REFERENCE_RADIUS = 246
+REFERENCE_RADIUS = 246 # All values from Hockman et al., 2022 Gravity Poppers
 KAULA_ZONAL = 0.084
 KAULA_RMS = 0.026
 KAULA_ALPHA_RMS = 2.01
@@ -109,6 +112,8 @@ SEED = 42
 RNG = np.random.default_rng(SEED)
 SIM_START = DateTime(2026, 4, 14 , 12, 0, 0).to_epoch()
 SIM_MIN_DURATION = 24 * 3600 # seconds (Simulation can continue past if targets stay alive)
+TIME_BETWEEN_TARGETS = 150.111111 # seconds
+TIME_UNTIL_FIRST_TARGET_LAUNCH = 10.0 # seconds, due to interpolation errors
 MIN_NUMBER_OF_OBSERVATIONS = 50
 TIME_BETWEEN_OBSERVATIONS = 10.0 # seconds
 TIME_BETWEEN_CARTESIAN_OBSERVATIONS = 10.0 * 60 # seconds
@@ -139,10 +144,16 @@ PHASE_II_MAX_ITERATIONS = 10
 # Plotting
 VERBOSE_PLOTTING = True
 TRUE_TO_FORMAL_ERROR_RATIO_THRESHOLD = 10.0
+USE_KAULA_PRIORI_FOR_SNR = True
 if "output_dir" in argument_ditc:
     CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
 else:
     CASE_STUDY_OUTPUT = OUTPUT_DIR / "Bennu_01"
+
+if "cases_file" in argument_ditc:
+    CASES_FILE = Path(argument_ditc["cases_file"])
+else:
+    CASES_FILE = INPUT_DIR / "Bennu_01_cases.yaml"
 
 if SIMULATE_ESTIMATION and not IOD_RUN:
     raise ValueError("Estimation simulation requires IOD to be run first.")
@@ -343,6 +354,35 @@ class CaseResults:
             for target, index in self.covariance_indices.radiation_pressure_indices.items()
         }
 
+    @property
+    def kaula_apriori_uncertainty_cossine(self) -> np.ndarray:
+        if self.full_covariance_indices is None:
+            raise ValueError("Full covariance parameter indices are not available.")
+        return get_kaula_rule_coefficients(
+            maximum_degree=self.full_covariance_indices.harmonic_blocks[SMALL_BODY_NAME].maximum_degree,
+            maximum_order=self.full_covariance_indices.harmonic_blocks[SMALL_BODY_NAME].maximum_order,
+            minimum_degree=self.full_covariance_indices.harmonic_blocks[SMALL_BODY_NAME].minimum_degree,
+            K_zonal=KAULA_ZONAL,
+            K_rms=KAULA_RMS,
+            alpha_rms=KAULA_ALPHA_RMS,
+            alpha_zonal=KAULA_ALPHA_ZONAL,
+        )
+
+    @property
+    def kaula_apriori_uncertainty_sine(self) -> np.ndarray:
+        if self.full_covariance_indices is None:
+            raise ValueError("Full covariance parameter indices are not available.")
+        return get_kaula_rule_coefficients(
+            maximum_degree=self.full_covariance_indices.harmonic_blocks[SMALL_BODY_NAME].maximum_degree,
+            maximum_order=self.full_covariance_indices.harmonic_blocks[SMALL_BODY_NAME].maximum_order,
+            minimum_degree=self.full_covariance_indices.harmonic_blocks[SMALL_BODY_NAME].minimum_degree,
+            minimum_order=1,
+            K_zonal=0.0,
+            K_rms=KAULA_RMS,
+            alpha_rms=KAULA_ALPHA_RMS,
+            alpha_zonal=KAULA_ALPHA_ZONAL,
+        )
+
 
 def parameter_set_creator(
     propagator_settings_object: propagation_setup.propagator.PropagatorSettings,
@@ -378,118 +418,70 @@ def parameter_set_creator(
         system_of_bodies,
     )
 
+# %%
+# Case definition class
+class CaseDefinition(BaseModel):
+    """One scenario of the Bennu_01 case study, loaded from YAML.
+
+    Every field describing the case is frozen; only `results` is assignable, so a run's output
+    stays attached to the case that produced it while the definition itself cannot drift from
+    the file it came from.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(frozen=True)
+    n_observers: int = Field(frozen=True)
+    n_targets: int = Field(frozen=True)
+    observer_angular_separation: float = Field(frozen=True)
+    enabled: bool = Field(default=True, frozen=True)
+
+    results: CaseResults = Field(default=None, repr=False)
+
+    @property
+    def label(self) -> str:
+        """Human-readable identification of the case, used to key multi-case plots."""
+        return (
+            f"{self.n_observers} obs. - {self.n_targets} tgts. - "
+            f"{self.results.n_arcs} arcs - {self.observer_angular_separation} deg. sep."
+        )
+
+    @classmethod
+    def load_enabled(cls, path: Path) -> list["CaseDefinition"]:
+        """Load the enabled cases from `path`, in file order.
+
+        Reads the list under the top-level `cases` key. Unknown or missing keys raise, so a
+        typo in the file fails at load instead of silently dropping a setting.
+        """
+        with open(path) as case_file:
+            entries = yaml.safe_load(case_file)["cases"]
+
+        cases = [cls(**entry) for entry in entries]
+
+        seen: set[str] = set()
+        for case in cases:
+            if case.name in seen:
+                raise ValueError(f"Duplicate case name {case.name!r} in {path}.")
+            seen.add(case.name)
+
+        return [case for case in cases if case.enabled]
+
+
 # %% Set the cases to be tested
-case_01 = {
-    "Number_of_observers": 1,
-    "Number_of_targets": 100,
-    "time_separation_between_targets": 150.111111,
-    "time_until_first_target_launch": 10.0,
-    "observer_angular_separation": 20.0,
-}
-case_02 = {
-    "Number_of_observers": 2,
-    "Number_of_targets": 100,
-    "time_separation_between_targets": 150.111111,
-    "time_until_first_target_launch": 10.0,
-    "observer_angular_separation": 20.0,
-    }
-case_03 = {
-    "Number_of_observers": 1,
-    "Number_of_targets": 300,
-    "time_separation_between_targets": 150.111111,
-    "time_until_first_target_launch": 10.0,
-    "observer_angular_separation": 20.0,
-    }
-case_04 = {
-    "Number_of_observers": 2,
-    "Number_of_targets": 300,
-    "time_separation_between_targets": 150.111111,
-    "time_until_first_target_launch": 10.0,
-    "observer_angular_separation": 20.0,
-    }
-case_05 = {
-    "Number_of_observers": 2,
-    "Number_of_targets": 100,
-    "time_separation_between_targets": 150.111111,
-    "time_until_first_target_launch": 10.0,
-    "observer_angular_separation": 40.0,
-    }
-case_06 = {
-    "Number_of_observers": 3,
-    "Number_of_targets": 100,
-    "time_separation_between_targets": 150.111111,
-    "time_until_first_target_launch": 10.0,
-    "observer_angular_separation": 20.0,
-    }
-case_07 = {
-    "Number_of_observers": 4,
-    "Number_of_targets": 100,
-    "time_separation_between_targets": 150.111111,
-    "time_until_first_target_launch": 10.0,
-    "observer_angular_separation": 20.0,
-    }
-case_08 = {
-    "Number_of_observers": 1,
-    "Number_of_targets": 200,
-    "time_separation_between_targets": 150.111111,
-    "time_until_first_target_launch": 10.0,
-    "observer_angular_separation": 20.0,
-    }
-case_09 = {
-    "Number_of_observers": 2,
-    "Number_of_targets": 200,
-    "time_separation_between_targets": 150.111111,
-    "time_until_first_target_launch": 10.0,
-    "observer_angular_separation": 20.0,
-    }
-case_10 = {
-    "Number_of_observers": 3,
-    "Number_of_targets": 200,
-    "time_separation_between_targets": 150.111111,
-    "time_until_first_target_launch": 10.0,
-    "observer_angular_separation": 20.0,
-    }
-case_11 = {
-    "Number_of_observers": 1,
-    "Number_of_targets": 400,
-    "time_separation_between_targets": 150.111111,
-    "time_until_first_target_launch": 10.0,
-    "observer_angular_separation": 20.0,
-    }
-case_12 = {
-    "Number_of_observers": 2,
-    "Number_of_targets": 400,
-    "time_separation_between_targets": 150.111111,
-    "time_until_first_target_launch": 10.0,
-    "observer_angular_separation": 20.0,
-    }
-case_13 = {
-    "Number_of_observers": 2,
-    "Number_of_targets": 100,
-    "time_separation_between_targets": 150.111111,
-    "time_until_first_target_launch": 10.0,
-    "observer_angular_separation": 10.0,
-    }
-case_14 = {
-    "Number_of_observers": 2,
-    "Number_of_targets": 100,
-    "time_separation_between_targets": 150.111111,
-    "time_until_first_target_launch": 10.0,
-    "observer_angular_separation": 30.0,
-    }
-cases = [case_01, case_02, case_03, case_04, case_05, case_06, case_07, case_08, case_09, case_10, case_11, case_12]
+cases = CaseDefinition.load_enabled(CASES_FILE)
 
 # %%
 ## Simulation phase
 load_all_spice_kernels()
 
-def run_case(case):
-    n_observers = case["Number_of_observers"]
-    n_targets = case["Number_of_targets"]
-    time_separation = case["time_separation_between_targets"]
-    time_until_first_target_launch = case["time_until_first_target_launch"]
+def run_case(case: CaseDefinition):
+    n_observers = case.n_observers
+    n_targets = case.n_targets
 
-    CASE_OUTPUT = CASE_STUDY_OUTPUT / f"Bennu_01_cov_{n_observers:02d}_{n_targets:03d}"
+    CASE_OUTPUT = CASE_STUDY_OUTPUT / (
+        f"Bennu_01_cov_{n_observers:02d}_{n_targets:03d}"
+        f"_{case.observer_angular_separation:02.0f}"
+    )
     if not CASE_OUTPUT.exists():
         CASE_OUTPUT.mkdir(parents=True, exist_ok=True)
 
@@ -598,11 +590,13 @@ def run_case(case):
         body_settings.add_empty_settings(observer)
         observer_settings = body_settings.get(observer)
 
-        sim_end = SIM_START + max(SIM_MIN_DURATION, time_separation * (n_targets - 1) + 2 * 3600)
+        sim_end = SIM_START + max(
+            SIM_MIN_DURATION, TIME_BETWEEN_TARGETS * (n_targets - 1) + 2 * 3600
+        )
 
         observer_settings.camera_settings = camera_settings
 
-        obs_angular_separation = case["observer_angular_separation"]
+        obs_angular_separation = case.observer_angular_separation
         observer_initial_states[observer] = keplerian_to_cartesian_elementwise(
             semi_major_axis=4000, # m
             eccentricity=0.1,
@@ -662,7 +656,7 @@ def run_case(case):
 
     ## Define the target initial states and times
     target_initial_times = {
-        target: SIM_START + time_until_first_target_launch + i * time_separation
+        target: SIM_START + TIME_UNTIL_FIRST_TARGET_LAUNCH + i * TIME_BETWEEN_TARGETS
         for i, target in enumerate(target_list)
     }
 
@@ -957,7 +951,7 @@ def run_case(case):
             lambda: (1e0*get_kaula_rule_coefficients(
                 maximum_degree=MAX_DEGREE_TO_ESTIMATE,
                 maximum_order=MAX_ORDER_TO_ESTIMATE,
-                K_rms=KAULA_RMS * kaula_conversion_factor, # All values from Hockman et al., 2022 - Gravity Poppers
+                K_rms=KAULA_RMS * kaula_conversion_factor,
                 alpha_rms=KAULA_ALPHA_RMS,
                 K_zonal=KAULA_ZONAL * kaula_conversion_factor,
                 alpha_zonal=KAULA_ALPHA_ZONAL,
@@ -968,7 +962,7 @@ def run_case(case):
             lambda: (1e0*get_kaula_rule_coefficients(
                 maximum_degree=MAX_DEGREE_TO_ESTIMATE,
                 maximum_order=MAX_ORDER_TO_ESTIMATE,
-                K_rms=KAULA_RMS * kaula_conversion_factor, # All values from Hockman et al., 2022 - Gravity Poppers
+                K_rms=KAULA_RMS * kaula_conversion_factor,
                 alpha_rms=KAULA_ALPHA_RMS,
                 K_zonal=KAULA_ZONAL * kaula_conversion_factor,
                 alpha_zonal=KAULA_ALPHA_ZONAL,
@@ -1122,7 +1116,7 @@ def run_case(case):
     fig.savefig(CASE_OUTPUT / "formal_SNR_spherical_harmonics.svg", dpi=300)
 
 
-    case["results"] = CaseResults(
+    case.results = CaseResults(
         n_observers=n_observers,
         n_targets=n_targets,
         n_arcs=optical_observations_manager.number_of_arcs,
@@ -1321,10 +1315,10 @@ def run_case(case):
                 np.linalg.norm(res_per_arc_std[arc_id]) / RAYLEIGH_STD_OVER_SIGMA
             )
 
-        case["results"].truth_parameters = truth_parameters
-        case["results"].estimation = EstimationRecord.from_estimation_output(phase_ii_output)
-        case["results"].residuals_per_arc = res_per_arc
-        case["results"].estimation_indices = ParameterIndices.from_parameter_set(
+        case.results.truth_parameters = truth_parameters
+        case.results.estimation = EstimationRecord.from_estimation_output(phase_ii_output)
+        case.results.residuals_per_arc = res_per_arc
+        case.results.estimation_indices = ParameterIndices.from_parameter_set(
             parameters_to_estimate,
             optical_observations_manager,
             harmonic_limits={SMALL_BODY_NAME: (MAX_DEGREE_TO_ESTIMATE, MAX_ORDER_TO_ESTIMATE)},
@@ -1340,7 +1334,7 @@ def run_case(case):
 
             high_true_to_formal = []
             low_true_to_formal = []
-            true_to_formal_error_ratio_per_arc = case["results"].true_to_formal_error_ratio_per_arc
+            true_to_formal_error_ratio_per_arc = case.results.true_to_formal_error_ratio_per_arc
             for arc_id, arc in optical_observations_manager.arc_dict.items():
                 ratio = true_to_formal_error_ratio_per_arc[arc_id]
                 if (
@@ -1391,24 +1385,41 @@ print(f"Total run time: {run_time/60:.2f} minutes")
 # Multi-case analysis
 ## SNR plots
 cov_estimated_parameters_set_per_case = {
-    f"{case['Number_of_observers']} obs. - {case['Number_of_targets']} tgts. - "
-    f"{case['results'].n_arcs} arcs - {case['observer_angular_separation']} deg. sep.":
-    case["results"].covariance_indices
+    case.label: case.results.covariance_indices
     for case in cases
 }
 cov_formal_errors_per_case = {
-    f"{case['Number_of_observers']} obs. - {case['Number_of_targets']} tgts. - "
-    f"{case['results'].n_arcs} arcs - {case['observer_angular_separation']} deg. sep.":
-    case["results"].covariance.formal_errors
+    case.label: case.results.covariance.formal_errors
     for case in cases
 }
 
 truth_parameters_per_case = {
-    f"{case['Number_of_observers']} obs. - {case['Number_of_targets']} tgts. - "
-    f"{case['results'].n_arcs} arcs - {case['observer_angular_separation']} deg. sep.":
-    case["results"].truth_parameters
+    case.label: case.results.truth_parameters
     for case in cases
 }
+
+truth_parameters_per_case = {}
+for case in cases:
+    signal_values = case.results.truth_parameters
+    if USE_KAULA_PRIORI_FOR_SNR:
+        cossine_start = (
+            case.results.covariance_indices.harmonic_blocks[SMALL_BODY_NAME].cosine_start
+        )
+        cossine_end = (
+            case.results.covariance_indices.harmonic_blocks[SMALL_BODY_NAME].cosine_start +
+            case.results.covariance_indices.harmonic_blocks[SMALL_BODY_NAME].cosine_size
+        )
+        signal_values[cossine_start:cossine_end] = case.results.kaula_apriori_uncertainty_cossine
+
+        sine_start = (
+            case.results.covariance_indices.harmonic_blocks[SMALL_BODY_NAME].sine_start
+        )
+        sine_end = (
+            case.results.covariance_indices.harmonic_blocks[SMALL_BODY_NAME].sine_start +
+            case.results.covariance_indices.harmonic_blocks[SMALL_BODY_NAME].sine_size
+        )
+        signal_values[sine_start:sine_end] = case.results.kaula_apriori_uncertainty_sine
+    truth_parameters_per_case[case.label] = signal_values
 
 fig, ax = plot_spherical_harmonics_SNR(
     cov_estimated_parameters_set_per_case,
@@ -1423,26 +1434,26 @@ fig, ax = plot_spherical_harmonics_SNR(
 cov_indices_per_observer_count = {}
 cov_formal_errors_per_observer_count = {}
 truth_parameters_per_observer_count = {}
-one_observer_cases = [case for case in cases if case["Number_of_observers"] == 1]
+one_observer_cases = [case for case in cases if case.n_observers == 1]
 all_sep_per_target_count = {}
 for case in cases:
-    n_observers = case["Number_of_observers"]
-    n_targets = case["Number_of_targets"]
-    sep = case["observer_angular_separation"]
+    n_observers = case.n_observers
+    n_targets = case.n_targets
+    sep = case.observer_angular_separation
     all_sep_per_target_count.setdefault(n_targets, []).append(sep)
     if n_observers == 1:
         continue
     key = (n_observers, f"{n_targets} targets - {sep} deg. sep.")
-    cov_indices_per_observer_count[key] = case["results"].covariance_indices
-    cov_formal_errors_per_observer_count[key] = case["results"].covariance.formal_errors
-    truth_parameters_per_observer_count[key] = case["results"].truth_parameters
+    cov_indices_per_observer_count[key] = case.results.covariance_indices
+    cov_formal_errors_per_observer_count[key] = case.results.covariance.formal_errors
+    truth_parameters_per_observer_count[key] = case.results.truth_parameters
 for case in one_observer_cases:
-    n_targets = case["Number_of_targets"]
+    n_targets = case.n_targets
     for sep in all_sep_per_target_count[n_targets]:
         key = (1, f"{n_targets} targets - {sep} deg. sep.")
-        cov_indices_per_observer_count[key] = case["results"].covariance_indices
-        cov_formal_errors_per_observer_count[key] = case["results"].covariance.formal_errors
-        truth_parameters_per_observer_count[key] = case["results"].truth_parameters
+        cov_indices_per_observer_count[key] = case.results.covariance_indices
+        cov_formal_errors_per_observer_count[key] = case.results.covariance.formal_errors
+        truth_parameters_per_observer_count[key] = case.results.truth_parameters
 
 fig, ax = plot_coefficient_SNR_per_number_of_observers(
     cov_indices_per_observer_count,
@@ -1456,15 +1467,12 @@ fig, ax = plot_coefficient_SNR_per_number_of_observers(
 
 if SIMULATE_ESTIMATION:
     estimated_parameters_set_per_case = {
-        f"{case['Number_of_observers']} obs. - {case['Number_of_targets']} tgts. - "
-        f"{case['results'].n_arcs} arcs - {case['observer_angular_separation']} deg. sep.":
-        case["results"].estimation_indices
+        case.label: case.results.estimation_indices
         for case in cases
     }
     true_errors_per_case = {
-        f"{case['Number_of_observers']} obs. - {case['Number_of_targets']} tgts. - "
-                f"{case['results'].n_arcs} arcs - {case['observer_angular_separation']} deg. sep.":
-        case["results"].estimation.final_parameters - case["results"].truth_parameters
+        case.label:
+        case.results.estimation.final_parameters - case.results.truth_parameters
         for case in cases
     }
     fig, ax = plot_spherical_harmonics_SNR(

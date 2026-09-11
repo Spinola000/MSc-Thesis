@@ -18,6 +18,8 @@ dependencies:
   - colorama
   - numpy<2.0.0
   - pip
+  - PyYAML
+  - pydantic>=2
   - pip:
       - astroquery>=0.4.8.dev9306
       - git+https://github.com/NASA-PDS/PyTrk234.git
