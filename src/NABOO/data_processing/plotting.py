@@ -5,6 +5,7 @@ Contains functions for plotting the results of the estimation process.
 
 import numpy as np
 from matplotlib import pyplot as plt
+from matplotlib.ticker import MaxNLocator
 from tudatpy.astro.element_conversion import (
     cartesian_to_keplerian,
     cartesian_to_spherical,
@@ -1025,13 +1026,15 @@ def plot_spherical_harmonics_SNR(
     ax[0].set_xlabel("Degree")
     ax[0].set_ylabel("SNR")
     ax[0].set_yscale("log")
+    ax[0].xaxis.set_major_locator(MaxNLocator(integer=True))
     ax[0].grid(True)
     ax[0].legend()
-    
+
     ax[1].set_title("SNR of tesseral and sectoral coefficients")
     ax[1].set_xlabel("Degree")
     ax[1].set_ylabel("SNR")
     ax[1].set_yscale("log")
+    ax[1].xaxis.set_major_locator(MaxNLocator(integer=True))
     ax[1].grid(True)
     ax[1].legend()
 
