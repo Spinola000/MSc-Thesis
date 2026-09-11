@@ -5,24 +5,23 @@ pixel coordinates of targets as observed by one or more observers.
 """
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
 from tudatpy.dynamics.simulator import create_dynamics_simulator
-from tudatpy.estimation import observable_models_setup
-from tudatpy.estimation import observations_setup
+from tudatpy.estimation import observable_models_setup, observations_setup
 
 from NABOO.data_processing.data_handling import (
-    merge_all_arcs_state_history,
     get_initial_final_epochs_per_arc,
+    merge_all_arcs_state_history,
 )
 from NABOO.simulation.simulation_inputs import create_single_acceleration_propagator_settings
 
-from typing import TYPE_CHECKING
-
 if TYPE_CHECKING:
     from tudatpy.dynamics.environment import SystemOfBodies
-    from tudatpy.dynamics.simulator import DynamicsSimulator
     from tudatpy.dynamics.propagation_setup.acceleration import AccelerationSettings
     from tudatpy.dynamics.propagation_setup.integrator import IntegratorSettings
+    from tudatpy.dynamics.simulator import DynamicsSimulator
     from tudatpy.estimation.observations import ObservationCollection
 
 class SimpleCameraPixelsSimulator:
@@ -32,6 +31,8 @@ class SimpleCameraPixelsSimulator:
     pixel coordinates of targets as observed by one or more observers.
     """
     __slots__ = (
+        "_propagation_was_run",
+        "_state_history_per_body",
         "bodies",
         "dynamics_simulator",
         "initial_states",
@@ -41,8 +42,6 @@ class SimpleCameraPixelsSimulator:
         "observers",
         "optical_targets",
         "propagator_settings",
-        "_propagation_was_run",
-        "_state_history_per_body",
     )
     bodies: SystemOfBodies
     dynamics_simulator: DynamicsSimulator
