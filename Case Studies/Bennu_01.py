@@ -362,6 +362,48 @@ class CaseResults:
             for target, index in self.covariance_indices.radiation_pressure_indices.items()
         }
 
+    @property
+    def true_zonal_harmonic_coefficients(self) -> np.ndarray:
+        return np.array([
+            self.true_values_of_harmonic_parameters[(degree, 0)]
+            for degree in range(2, MAX_DEGREE_TO_ESTIMATE + 1)
+        ])
+
+    @property
+    def true_rms_harmonic_coefficients(self) -> np.ndarray:
+        return np.array([np.sqrt(np.mean([
+            self.true_values_of_harmonic_parameters[(degree, order)]**2
+            for order in range(1, min(degree, MAX_ORDER_TO_ESTIMATE) + 1)
+        ])) for degree in range(2, MAX_DEGREE_TO_ESTIMATE + 1)])
+
+    @property
+    def formal_zonal_harmonic_coefficients(self) -> np.ndarray:
+        return np.array([
+            self.formal_error_of_harmonic_parameters[(degree, 0)]
+            for degree in range(2, MAX_DEGREE_TO_ESTIMATE + 1)
+        ])
+
+    @property
+    def formal_rms_harmonic_coefficients(self) -> np.ndarray:
+        return np.array([np.sqrt(np.mean([
+            self.formal_error_of_harmonic_parameters[(degree, order)]**2
+            for order in range(1, min(degree, MAX_ORDER_TO_ESTIMATE) + 1)
+        ])) for degree in range(2, MAX_DEGREE_TO_ESTIMATE + 1)])
+
+    @property
+    def true_error_zonal_harmonic_coefficients(self) -> np.ndarray:
+        return np.array([
+            self.true_error_of_harmonic_parameters[(degree, 0)]
+            for degree in range(2, MAX_DEGREE_TO_ESTIMATE + 1)
+        ])
+
+    @property
+    def true_error_rms_harmonic_coefficients(self) -> np.ndarray:
+        return np.array([np.sqrt(np.mean([
+            self.true_error_of_harmonic_parameters[(degree, order)]**2
+            for order in range(1, min(degree, MAX_ORDER_TO_ESTIMATE) + 1)
+        ])) for degree in range(2, MAX_DEGREE_TO_ESTIMATE + 1)])
+
 
 def get_snr_signal_values(
     harmonic_block: HarmonicBlockIndices,
@@ -1207,7 +1249,7 @@ def run_case(case: CaseDefinition):
                 lambda: (1e-0*get_kaula_rule_coefficients(
                     maximum_degree=MAX_DEGREE_TO_ESTIMATE,
                     maximum_order=MAX_ORDER_TO_ESTIMATE,
-                    K_rms=KAULA_RMS * kaula_conversion_factor, # All values from Hockman et al., 2022 - Gravity Poppers
+                    K_rms=KAULA_RMS * kaula_conversion_factor,
                     alpha_rms=KAULA_ALPHA_RMS,
                     K_zonal=KAULA_ZONAL * kaula_conversion_factor,
                     alpha_zonal=KAULA_ALPHA_ZONAL,
@@ -1218,7 +1260,7 @@ def run_case(case: CaseDefinition):
                 lambda: (1e-0*get_kaula_rule_coefficients(
                     maximum_degree=MAX_DEGREE_TO_ESTIMATE,
                     maximum_order=MAX_ORDER_TO_ESTIMATE,
-                    K_rms=KAULA_RMS * kaula_conversion_factor, # All values from Hockman et al., 2022 - Gravity Poppers
+                    K_rms=KAULA_RMS * kaula_conversion_factor,
                     alpha_rms=KAULA_ALPHA_RMS,
                     K_zonal=KAULA_ZONAL * kaula_conversion_factor,
                     alpha_zonal=KAULA_ALPHA_ZONAL,
@@ -1277,7 +1319,7 @@ def run_case(case: CaseDefinition):
         ] = lambda: (1e-0*get_kaula_rule_coefficients(
                     maximum_degree=MAX_DEGREE_TO_ESTIMATE,
                     maximum_order=MAX_ORDER_TO_ESTIMATE,
-                    K_rms=KAULA_RMS * kaula_conversion_factor, # All values from Hockman et al., 2022 - Gravity Poppers
+                    K_rms=KAULA_RMS * kaula_conversion_factor,
                     alpha_rms=KAULA_ALPHA_RMS,
                     K_zonal=KAULA_ZONAL * kaula_conversion_factor,
                     alpha_zonal=KAULA_ALPHA_ZONAL,
@@ -1290,7 +1332,7 @@ def run_case(case: CaseDefinition):
         ] = lambda: (1e-0*get_kaula_rule_coefficients(
                     maximum_degree=MAX_DEGREE_TO_ESTIMATE,
                     maximum_order=MAX_ORDER_TO_ESTIMATE,
-                    K_rms=KAULA_RMS * kaula_conversion_factor, # All values from Hockman et al., 2022 - Gravity Poppers
+                    K_rms=KAULA_RMS * kaula_conversion_factor,
                     alpha_rms=KAULA_ALPHA_RMS,
                     K_zonal=KAULA_ZONAL * kaula_conversion_factor,
                     alpha_zonal=KAULA_ALPHA_ZONAL,
