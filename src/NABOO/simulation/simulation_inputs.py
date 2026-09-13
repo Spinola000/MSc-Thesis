@@ -94,23 +94,43 @@ def get_rnd_kaula_coeff_matrix(
     max_degree: int,
     max_order: int,
     K_rms: float,
+    std_K_rms: float,
     alpha_rms: float,
+    std_alpha_rms: float,
     K_zonal: float,
+    std_K_zonal: float,
     alpha_zonal: float,
+    std_alpha_zonal: float,
     *,
     min_degree: int = 2,
     min_order: int = 0,
     seed: int|None = None
 ) -> np.ndarray:
+    """Random normalized coefficient matrix drawn from a Kaula power law.
+
+    Every coefficient gets its own draw of the four power-law parameters and a random sign, so
+    the field is a sample of the rule rather than the rule itself. The standard deviations are
+    the spread of the fit, e.g. Table 2 of Hockman et al. (2022), Gravity Poppers, for Bennu.
+
+    The constants belong to the reference radius the field is given at; see
+    `NABOO.estimation.estimation_input.get_kaula_rule_coefficients` for why they cannot be
+    converted to another one.
+    """
     rand_gen = rnd.default_rng(seed)
     coeff_matrix = np.zeros((max_degree + 1, max_order + 1))
     coeff_matrix[0, 0] = 1.0
     for n in range(min_degree, max_degree + 1):
         for m in range(min_order, min(n, max_order) + 1):
+            K_rms_value = rand_gen.normal(K_rms, std_K_rms)
+            alpha_rms_value = rand_gen.normal(alpha_rms, std_alpha_rms)
+            K_zonal_value = rand_gen.normal(K_zonal, std_K_zonal)
+            alpha_zonal_value = rand_gen.normal(alpha_zonal, std_alpha_zonal)
             if m == 0:
-                coeff_matrix[n, m] = rand_gen.normal(-K_zonal / (n ** alpha_zonal), K_zonal / (n ** alpha_zonal))
+                coeff_matrix[n, m] = (
+                    rand_gen.choice([1, -1]) * K_zonal_value / (n ** alpha_zonal_value)
+                )
             else:
-                coeff_matrix[n, m] = rand_gen.normal(-K_rms / (n ** alpha_rms), K_rms / (n ** alpha_rms))
+                coeff_matrix[n, m] = rand_gen.choice([1, -1]) * K_rms_value / (n ** alpha_rms_value)
     return coeff_matrix
 
 def create_single_acceleration_propagator_settings(

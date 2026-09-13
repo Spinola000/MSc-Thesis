@@ -2,7 +2,6 @@
 import argparse
 import ctypes
 import sys
-from dataclasses import dataclass, field
 from pathlib import Path
 from time import time
 
@@ -25,17 +24,15 @@ from tudatpy.estimation.observations import observations_processing
 
 from NABOO import DATA_DIR, INPUT_DIR, OUTPUT_DIR
 from NABOO.data_processing.data_handling import (
-    ArcConditioningInfo,
+    CaseResults,
     CovarianceRecord,
     EstimationRecord,
     HarmonicBlockIndices,
     OpticalObservationCollectionManager,
     ParameterIndices,
     get_conditioning_per_arc,
-    get_data_per_harmonic_parameter_from_indices,
     get_information_gain_ratio_per_degree_per_arc,
     get_pixel_residuals_per_arc,
-    get_values_per_arc,
     load_all_spice_kernels,
 )
 from NABOO.data_processing.plotting import (
@@ -55,6 +52,7 @@ from NABOO.data_processing.plotting import (
 from NABOO.estimation.estimation_input import (
     get_inverse_apriori_covariance_matrix,
     get_kaula_rule_coefficients,
+    get_kaula_signal_values,
     set_arc_initial_states_to_IOD_values,
     set_gravitational_parameter_to_value,
     set_spherical_harmonic_coefficients_to_zero,
@@ -90,11 +88,20 @@ SMALL_BODY_NAME = "Bennu"
 SPHERICAL_HARMONIC_FILE = DATA_DIR / "bennu_SH.txt"
 USE_KAULA_GRAVITY = True
 GRAVITATIONAL_PARAMETER = 4.8904496746
-REFERENCE_RADIUS = 246 # All values from Hockman et al., 2022 Gravity Poppers
+# Kaula rule for Bennu: K and alpha from Hockman et al. (2022), Gravity Poppers, Table 2,
+# forward-modelled by McMahon et al. (2016), Understanding Kaula's Rule for Small Bodies,
+# LPSC #2129. Both are fit at REFERENCE_RADIUS, Bennu's volume-equivalent radius, and hold
+# only there: re-referencing a field scales degree n by (R/R')^n, so a different reference
+# radius changes alpha (-3.2 at the circumscribing sphere) instead of scaling K.
+REFERENCE_RADIUS = 246
 KAULA_ZONAL = 0.084
-KAULA_RMS = 0.026
-KAULA_ALPHA_RMS = 2.01
+STD_KAULA_ZONAL = 0.021
 KAULA_ALPHA_ZONAL = 2.08
+STD_KAULA_ALPHA_ZONAL = 0.13
+KAULA_RMS = 0.026
+STD_KAULA_RMS = 0.005
+KAULA_ALPHA_RMS = 2.01
+STD_KAULA_ALPHA_RMS = 0.12
 
 # Camera properties
 SENSOR_SIZE = (2592, 2192)
@@ -160,289 +167,22 @@ if SIMULATE_ESTIMATION and not IOD_RUN:
     raise ValueError("Estimation simulation requires IOD to be run first.")
 
 # %%
-# Case results class
-@dataclass(slots=True)
-class CaseResults:
-    """Everything kept from a case, holding no tudat objects so the whole thing pickles.
-
-    Parameter vectors are stored next to the `ParameterIndices` of the set they came from;
-    the layout is not reproducible between runs, so the two must always travel together.
-    """
-    n_observers: int
-    n_targets: int
-    n_arcs: int
-    small_body_radius: float
-    percentage_of_arc_observed: dict[str, float] = field(
-        repr=False,
-        default_factory=dict
-    )
-    true_arc_initial_states: dict[str, np.ndarray] = field(
-        repr=False,
-        default_factory=dict
-    )
-    iod_results_per_arc: dict[str, np.ndarray] = field(
-        repr=False,
-        default_factory=dict
-    )
-    conditioning_per_arc: dict[str, ArcConditioningInfo] = field(
-        repr=False,
-        default_factory=dict,
-    )
-
-    full_covariance: CovarianceRecord = None
-    full_covariance_indices: ParameterIndices = None
-    full_covariance_parameters: np.ndarray = None
-
-    covariance: CovarianceRecord = None
-    covariance_indices: ParameterIndices = None
-
-    truth_parameters: np.ndarray = None
-
-    estimation: EstimationRecord = None
-    estimation_indices: ParameterIndices = None
-    residuals_per_arc: dict[str, np.ndarray] = field(default_factory=dict)
-
-
-    @property
-    def kaula_conversion_factor(self) -> float:
-        """Return the conversion factor between the reference radius and the small body radius."""
-        return (REFERENCE_RADIUS**2 / self.small_body_radius**2)
-
-    @property
-    def iod_error_per_arc(self) -> dict[str, np.ndarray]:
-        """Return a dictionary mapping arc identifiers to the IOD error for each arc."""
-        return {
-            arc_id: results - self.true_arc_initial_states[arc_id]
-            for arc_id, results in self.iod_results_per_arc.items()
-        }
-
-    @property
-    def iod_error_per_arc_mag(self) -> dict[str, tuple[float, float]]:
-        """Return a dictionary mapping arc identifiers to the IOD error magnitude for each arc."""
-        return {
-            arc_id: (
-                np.linalg.norm(
-                    results[:3] - self.true_arc_initial_states[arc_id][:3]
-                ),
-                np.linalg.norm(
-                    results[3:] - self.true_arc_initial_states[arc_id][3:]
-                )
-            )
-            for arc_id, results in self.iod_results_per_arc.items()
-        }
-
-    @property
-    def estimated_states_per_arc(self) -> dict[str, np.ndarray]:
-        """Return a dictionary mapping arc identifiers to the estimated states for each arc."""
-        if self.estimation is None:
-            raise ValueError("Estimation output is not available.")
-        if self.estimation_indices is None:
-            raise ValueError("Estimation parameter indices are not available.")
-        if len(self.estimation.final_parameters) != self.estimation_indices.parameter_set_size:
-            raise ValueError(
-                "The estimated parameter vector does not match the estimation parameter indices."
-            )
-        return get_values_per_arc(
-            self.estimation.final_parameters,
-            self.estimation_indices.arc_initial_state_indices,
-        )
-
-    @property
-    def true_errors_per_arc(self) -> dict[str, np.ndarray]:
-        """Return a dictionary mapping arc identifiers to the true errors for each arc."""
-        return {
-            arc_id: self.estimated_states_per_arc[arc_id] - self.true_arc_initial_states[arc_id]
-            for arc_id in self.estimated_states_per_arc
-        }
-
-    @property
-    def formal_errors_per_arc(self) -> dict[str, np.ndarray]:
-        """Return a dictionary mapping arc identifiers to the formal errors for each arc."""
-        if self.covariance is None:
-            raise ValueError("Covariance output is not available.")
-        if self.covariance_indices is None:
-            raise ValueError("Covariance parameter indices are not available.")
-
-        return get_values_per_arc(
-            self.covariance.formal_errors,
-            self.covariance_indices.arc_initial_state_indices,
-        )
-
-    @property
-    def true_to_formal_error_ratio_per_arc(self) -> dict[str, tuple[float, float]]:
-        """Return a dictionary mapping arc identifiers to the true-to-formal error ratio per arc."""
-        formal_errors = self.formal_errors_per_arc
-        return {
-            arc_id: (
-                np.linalg.norm(self.true_errors_per_arc[arc_id][:3]) /
-                np.linalg.norm(formal_errors[arc_id][:3]),
-                np.linalg.norm(self.true_errors_per_arc[arc_id][3:]) /
-                np.linalg.norm(formal_errors[arc_id][3:])
-            )
-            for arc_id in self.true_errors_per_arc
-        }
-
-    @property
-    def true_values_of_harmonic_parameters(self) -> dict[tuple, float]:
-        if self.truth_parameters is None:
-            return get_data_per_harmonic_parameter_from_indices(
-                self.full_covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
-                self.full_covariance_parameters,
-            )
-        elif self.estimation_indices is None:
-            return get_data_per_harmonic_parameter_from_indices(
-                self.covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
-                self.truth_parameters,
-            )
-        else:
-            return get_data_per_harmonic_parameter_from_indices(
-                self.estimation_indices.harmonic_blocks[SMALL_BODY_NAME],
-                self.truth_parameters,
-            )
-
-    @property
-    def estimated_values_of_harmonic_parameters(self) -> dict[tuple, float]:
-        if self.estimation_indices is None:
-            raise ValueError("Estimation parameter indices are not available.")
-        return get_data_per_harmonic_parameter_from_indices(
-            self.estimation_indices.harmonic_blocks[SMALL_BODY_NAME],
-            self.estimation.final_parameters,
-        )
-
-    @property
-    def true_error_of_harmonic_parameters(self) -> dict[tuple, float]:
-        if self.truth_parameters is None:
-            raise ValueError("Truth parameters are not available.")
-        if self.estimation_indices is None:
-            raise ValueError("Estimation parameter indices are not available.")
-        return get_data_per_harmonic_parameter_from_indices(
-            self.estimation_indices.harmonic_blocks[SMALL_BODY_NAME],
-            self.estimation.final_parameters - self.truth_parameters,
-        )
-
-    @property
-    def formal_error_of_harmonic_parameters(self) -> dict[tuple, float]:
-        if self.covariance is None:
-            raise ValueError("Covariance output is not available.")
-        if self.covariance_indices is None:
-            raise ValueError("Covariance parameter indices are not available.")
-        return get_data_per_harmonic_parameter_from_indices(
-            self.covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
-            self.covariance.formal_errors,
-        )
-
-    @property
-    def estimated_pressure_coefficients_per_target(self) -> dict[str, float]:
-        if self.estimation_indices is None:
-            raise ValueError("Estimation parameter indices are not available.")
-        return {
-            target: self.estimation.final_parameters[index]
-            for target, index in self.estimation_indices.radiation_pressure_indices.items()
-        }
-
-    @property
-    def true_errors_pressure_coefficients_per_target(self) -> dict[str, float]:
-        if self.truth_parameters is None:
-            raise ValueError("Truth parameters are not available.")
-        if self.estimation_indices is None:
-            raise ValueError("Estimation parameter indices are not available.")
-        return {
-            target: self.estimation.final_parameters[index] - self.truth_parameters[index]
-            for target, index in self.estimation_indices.radiation_pressure_indices.items()
-        }
-
-    @property
-    def formal_errors_pressure_coefficients_per_target(self) -> dict[str, float]:
-        if self.covariance is None:
-            raise ValueError("Covariance output is not available.")
-        if self.covariance_indices is None:
-            raise ValueError("Covariance parameter indices are not available.")
-        return {
-            target: self.covariance.formal_errors[index]
-            for target, index in self.covariance_indices.radiation_pressure_indices.items()
-        }
-
-    @property
-    def true_zonal_harmonic_coefficients(self) -> np.ndarray:
-        return np.array([
-            self.true_values_of_harmonic_parameters[(degree, 0)]
-            for degree in range(2, MAX_DEGREE_TO_ESTIMATE + 1)
-        ])
-
-    @property
-    def true_rms_harmonic_coefficients(self) -> np.ndarray:
-        return np.array([np.sqrt(np.mean([
-            self.true_values_of_harmonic_parameters[(degree, order)]**2
-            for order in range(1, min(degree, MAX_ORDER_TO_ESTIMATE) + 1)
-        ])) for degree in range(2, MAX_DEGREE_TO_ESTIMATE + 1)])
-
-    @property
-    def formal_zonal_harmonic_coefficients(self) -> np.ndarray:
-        return np.array([
-            self.formal_error_of_harmonic_parameters[(degree, 0)]
-            for degree in range(2, MAX_DEGREE_TO_ESTIMATE + 1)
-        ])
-
-    @property
-    def formal_rms_harmonic_coefficients(self) -> np.ndarray:
-        return np.array([np.sqrt(np.mean([
-            self.formal_error_of_harmonic_parameters[(degree, order)]**2
-            for order in range(1, min(degree, MAX_ORDER_TO_ESTIMATE) + 1)
-        ])) for degree in range(2, MAX_DEGREE_TO_ESTIMATE + 1)])
-
-    @property
-    def true_error_zonal_harmonic_coefficients(self) -> np.ndarray:
-        return np.array([
-            self.true_error_of_harmonic_parameters[(degree, 0)]
-            for degree in range(2, MAX_DEGREE_TO_ESTIMATE + 1)
-        ])
-
-    @property
-    def true_error_rms_harmonic_coefficients(self) -> np.ndarray:
-        return np.array([np.sqrt(np.mean([
-            self.true_error_of_harmonic_parameters[(degree, order)]**2
-            for order in range(1, min(degree, MAX_ORDER_TO_ESTIMATE) + 1)
-        ])) for degree in range(2, MAX_DEGREE_TO_ESTIMATE + 1)])
-
-
 def get_snr_signal_values(
     harmonic_block: HarmonicBlockIndices,
     truth_parameters: np.ndarray,
-    kaula_conversion_factor: float = 1.0,
 ) -> np.ndarray:
-    """Signal vector for an SNR plot: `truth_parameters`, or Kaula a priori uncertainties in the
-    harmonic-coefficient slots when USE_KAULA_PRIORI_FOR_SNR is set.
-
-    `kaula_conversion_factor` must match the one applied to the inverse a priori covariance
-    used to produce the noise vector this signal is compared against, or the two won't be on
-    the same scale."""
+    """Signal vector for an SNR plot: the true values, or this case study's Kaula a priori
+    uncertainties in the harmonic-coefficient slots when USE_KAULA_PRIORI_FOR_SNR is set."""
     if not USE_KAULA_PRIORI_FOR_SNR:
         return truth_parameters
-    signal_values = truth_parameters.copy()
-    cossine_start = harmonic_block.cosine_start
-    cossine_end = harmonic_block.cosine_start + harmonic_block.cosine_size
-    signal_values[cossine_start:cossine_end] = get_kaula_rule_coefficients(
-        maximum_degree=harmonic_block.maximum_degree,
-        maximum_order=harmonic_block.maximum_order,
-        minimum_degree=harmonic_block.minimum_degree,
-        K_zonal=KAULA_ZONAL * kaula_conversion_factor,
-        K_rms=KAULA_RMS * kaula_conversion_factor,
+    return get_kaula_signal_values(
+        harmonic_block,
+        truth_parameters,
+        K_rms=KAULA_RMS,
         alpha_rms=KAULA_ALPHA_RMS,
+        K_zonal=KAULA_ZONAL,
         alpha_zonal=KAULA_ALPHA_ZONAL,
     )
-    sine_start = harmonic_block.sine_start
-    sine_end = harmonic_block.sine_start + harmonic_block.sine_size
-    signal_values[sine_start:sine_end] = get_kaula_rule_coefficients(
-        maximum_degree=harmonic_block.maximum_degree,
-        maximum_order=harmonic_block.maximum_order,
-        minimum_degree=harmonic_block.minimum_degree,
-        minimum_order=1,
-        K_zonal=0.0,
-        K_rms=KAULA_RMS * kaula_conversion_factor,
-        alpha_rms=KAULA_ALPHA_RMS,
-        alpha_zonal=KAULA_ALPHA_ZONAL,
-    )
-    return signal_values
 
 
 def parameter_set_creator(
@@ -583,23 +323,18 @@ def run_case(case: CaseDefinition):
         )
     )
 
-    if not USE_KAULA_GRAVITY:
-        small_body_settings.gravity_field_settings = (
-            environment_setup.gravity_field.from_file_spherical_harmonic(
-                file = str(SPHERICAL_HARMONIC_FILE),
-                maximum_degree = MAX_DEGREE,
-                maximum_order = MAX_ORDER,
-                associated_reference_frame = SMALL_BODY_NAME,
-            )
-        )
     if USE_KAULA_GRAVITY:
         normalized_cosine_coefficients = get_rnd_kaula_coeff_matrix(
             max_degree=MAX_DEGREE,
             max_order=MAX_ORDER,
             K_zonal=KAULA_ZONAL,
+            std_K_zonal=STD_KAULA_ZONAL,
             K_rms=KAULA_RMS,
+            std_K_rms=STD_KAULA_RMS,
             alpha_rms=KAULA_ALPHA_RMS,
+            std_alpha_rms=STD_KAULA_ALPHA_RMS,
             alpha_zonal=KAULA_ALPHA_ZONAL,
+            std_alpha_zonal=STD_KAULA_ALPHA_ZONAL,
             min_degree=2,
             min_order=0,
             seed=SEED + 1,
@@ -608,9 +343,13 @@ def run_case(case: CaseDefinition):
             max_degree=MAX_DEGREE,
             max_order=MAX_ORDER,
             K_zonal=0.0,
+            std_K_zonal=0.0,
             K_rms=KAULA_RMS,
+            std_K_rms=STD_KAULA_RMS,
             alpha_rms=KAULA_ALPHA_RMS,
+            std_alpha_rms=STD_KAULA_ALPHA_RMS,
             alpha_zonal=KAULA_ALPHA_ZONAL,
+            std_alpha_zonal=STD_KAULA_ALPHA_ZONAL,
             min_degree=2,
             min_order=1,
             seed=SEED + 2,
@@ -624,9 +363,17 @@ def run_case(case: CaseDefinition):
                 associated_reference_frame = SMALL_BODY_NAME,
             )
         )
+    else:
+        small_body_settings.gravity_field_settings = (
+            environment_setup.gravity_field.from_file_spherical_harmonic(
+                file = str(SPHERICAL_HARMONIC_FILE),
+                maximum_degree = MAX_DEGREE,
+                maximum_order = MAX_ORDER,
+                associated_reference_frame = SMALL_BODY_NAME,
+            )
+        )
 
     small_body_radius = small_body_settings.gravity_field_settings.reference_radius
-    kaula_conversion_factor = (REFERENCE_RADIUS**2 / small_body_radius**2)
 
     gravitational_parameter = small_body_settings.gravity_field_settings.gravitational_parameter
 
@@ -854,6 +601,7 @@ def run_case(case: CaseDefinition):
         mark_size=25
     )
     fig.show()
+    fig.savefig(CASE_OUTPUT / "3d_trajectory_no_identification.svg", dpi=300)
 
     ## Get simulated observations
     original_simulated_observations = camera_pixels_simulator.simulate_observations(
@@ -964,8 +712,8 @@ def run_case(case: CaseDefinition):
             use_triangulated_endpoints = True,
             reference_area_srp = SRP_REFERENCE_AREA,
             srp_coeff=SRP_COEFFICIENT,
-            kaula_K_zonal = KAULA_ZONAL * kaula_conversion_factor,
-            kaula_K_rms = KAULA_RMS * kaula_conversion_factor,
+            kaula_K_zonal = KAULA_ZONAL,
+            kaula_K_rms = KAULA_RMS,
             kaula_alpha_rms = KAULA_ALPHA_RMS,
             kaula_alpha_zonal = KAULA_ALPHA_ZONAL,
         )
@@ -1003,6 +751,7 @@ def run_case(case: CaseDefinition):
         parameters_to_estimate_full_covariance,
         optical_observations_manager,
         harmonic_limits={SMALL_BODY_NAME: (MAX_DEGREE_TO_ESTIMATE, MAX_ORDER_TO_ESTIMATE)},
+        reference_radii={SMALL_BODY_NAME: small_body_radius},
     )
 
     cov_inverse_apriori_covariance_per_type = {
@@ -1012,9 +761,9 @@ def run_case(case: CaseDefinition):
             lambda: (1e0*get_kaula_rule_coefficients(
                 maximum_degree=MAX_DEGREE_TO_ESTIMATE,
                 maximum_order=MAX_ORDER_TO_ESTIMATE,
-                K_rms=KAULA_RMS * kaula_conversion_factor,
+                K_rms=KAULA_RMS,
                 alpha_rms=KAULA_ALPHA_RMS,
-                K_zonal=KAULA_ZONAL * kaula_conversion_factor,
+                K_zonal=KAULA_ZONAL,
                 alpha_zonal=KAULA_ALPHA_ZONAL,
                 minimum_degree=2,
                 minimum_order=0,
@@ -1023,9 +772,9 @@ def run_case(case: CaseDefinition):
             lambda: (1e0*get_kaula_rule_coefficients(
                 maximum_degree=MAX_DEGREE_TO_ESTIMATE,
                 maximum_order=MAX_ORDER_TO_ESTIMATE,
-                K_rms=KAULA_RMS * kaula_conversion_factor,
+                K_rms=KAULA_RMS,
                 alpha_rms=KAULA_ALPHA_RMS,
-                K_zonal=KAULA_ZONAL * kaula_conversion_factor,
+                K_zonal=KAULA_ZONAL,
                 alpha_zonal=KAULA_ALPHA_ZONAL,
                 minimum_degree=2,
                 minimum_order=1,
@@ -1118,6 +867,7 @@ def run_case(case: CaseDefinition):
         parameters_to_estimate_covariance,
         optical_observations_manager,
         harmonic_limits={SMALL_BODY_NAME: (MAX_DEGREE_TO_ESTIMATE, MAX_ORDER_TO_ESTIMATE)},
+        reference_radii={SMALL_BODY_NAME: small_body_radius},
     )
     truth_parameters = parameters_to_estimate_covariance.parameter_vector
 
@@ -1163,12 +913,10 @@ def run_case(case: CaseDefinition):
         "Before arc removal": get_snr_signal_values(
             full_covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
             parameters_to_estimate_full_covariance.parameter_vector,
-            kaula_conversion_factor,
         ),
         "After arc removal": get_snr_signal_values(
             covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
             parameters_to_estimate_covariance.parameter_vector,
-            kaula_conversion_factor,
         ),
     }
 
@@ -1189,7 +937,6 @@ def run_case(case: CaseDefinition):
         n_observers=n_observers,
         n_targets=n_targets,
         n_arcs=optical_observations_manager.number_of_arcs,
-        small_body_radius=small_body_radius,
         conditioning_per_arc=conditioning_per_arc,
         percentage_of_arc_observed=percentage_of_arc_observed,
         true_arc_initial_states=true_arc_initial_states,
@@ -1256,9 +1003,9 @@ def run_case(case: CaseDefinition):
                 lambda: (1e-0*get_kaula_rule_coefficients(
                     maximum_degree=MAX_DEGREE_TO_ESTIMATE,
                     maximum_order=MAX_ORDER_TO_ESTIMATE,
-                    K_rms=KAULA_RMS * kaula_conversion_factor,
+                    K_rms=KAULA_RMS,
                     alpha_rms=KAULA_ALPHA_RMS,
-                    K_zonal=KAULA_ZONAL * kaula_conversion_factor,
+                    K_zonal=KAULA_ZONAL,
                     alpha_zonal=KAULA_ALPHA_ZONAL,
                     minimum_degree=2,
                     minimum_order=0,
@@ -1267,9 +1014,9 @@ def run_case(case: CaseDefinition):
                 lambda: (1e-0*get_kaula_rule_coefficients(
                     maximum_degree=MAX_DEGREE_TO_ESTIMATE,
                     maximum_order=MAX_ORDER_TO_ESTIMATE,
-                    K_rms=KAULA_RMS * kaula_conversion_factor,
+                    K_rms=KAULA_RMS,
                     alpha_rms=KAULA_ALPHA_RMS,
-                    K_zonal=KAULA_ZONAL * kaula_conversion_factor,
+                    K_zonal=KAULA_ZONAL,
                     alpha_zonal=KAULA_ALPHA_ZONAL,
                     minimum_degree=2,
                     minimum_order=1,
@@ -1326,9 +1073,9 @@ def run_case(case: CaseDefinition):
         ] = lambda: (1e-0*get_kaula_rule_coefficients(
                     maximum_degree=MAX_DEGREE_TO_ESTIMATE,
                     maximum_order=MAX_ORDER_TO_ESTIMATE,
-                    K_rms=KAULA_RMS * kaula_conversion_factor,
+                    K_rms=KAULA_RMS,
                     alpha_rms=KAULA_ALPHA_RMS,
-                    K_zonal=KAULA_ZONAL * kaula_conversion_factor,
+                    K_zonal=KAULA_ZONAL,
                     alpha_zonal=KAULA_ALPHA_ZONAL,
                     minimum_degree=2,
                     minimum_order=0,
@@ -1339,9 +1086,9 @@ def run_case(case: CaseDefinition):
         ] = lambda: (1e-0*get_kaula_rule_coefficients(
                     maximum_degree=MAX_DEGREE_TO_ESTIMATE,
                     maximum_order=MAX_ORDER_TO_ESTIMATE,
-                    K_rms=KAULA_RMS * kaula_conversion_factor,
+                    K_rms=KAULA_RMS,
                     alpha_rms=KAULA_ALPHA_RMS,
-                    K_zonal=KAULA_ZONAL * kaula_conversion_factor,
+                    K_zonal=KAULA_ZONAL,
                     alpha_zonal=KAULA_ALPHA_ZONAL,
                     minimum_degree=2,
                     minimum_order=1,
@@ -1392,6 +1139,7 @@ def run_case(case: CaseDefinition):
             parameters_to_estimate,
             optical_observations_manager,
             harmonic_limits={SMALL_BODY_NAME: (MAX_DEGREE_TO_ESTIMATE, MAX_ORDER_TO_ESTIMATE)},
+            reference_radii={SMALL_BODY_NAME: small_body_radius},
         )
 
         if VERBOSE_PLOTTING:
@@ -1472,7 +1220,6 @@ truth_parameters_per_case = {
     case.label: get_snr_signal_values(
         case.results.covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
         case.results.truth_parameters,
-        case.results.kaula_conversion_factor,
     )
     for case in cases
 }
@@ -1505,7 +1252,6 @@ for case in cases:
     truth_parameters_per_observer_count[key] = get_snr_signal_values(
         case.results.covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
         case.results.truth_parameters,
-        case.results.kaula_conversion_factor,
     )
 for case in one_observer_cases:
     n_targets = case.n_targets
@@ -1516,7 +1262,6 @@ for case in one_observer_cases:
         truth_parameters_per_observer_count[key] = get_snr_signal_values(
             case.results.covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
             case.results.truth_parameters,
-            case.results.kaula_conversion_factor,
         )
 
 fig, ax = plot_coefficient_SNR_per_number_of_observers(

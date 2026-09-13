@@ -144,6 +144,7 @@ class HarmonicBlockIndices:
     maximum_degree: int
     maximum_order: int
     minimum_degree: int = 2
+    reference_radius: float | None = None
 
     @property
     def cosine_size(self) -> int:
@@ -188,6 +189,7 @@ class HarmonicBlockIndices:
         maximum_degree: int,
         maximum_order: int,
         minimum_degree: int = 2,
+        reference_radius: float | None = None,
     ) -> "HarmonicBlockIndices | None":
         """Locate a body's harmonic blocks, or None if the set holds none for it.
 
@@ -212,6 +214,7 @@ class HarmonicBlockIndices:
             maximum_degree=maximum_degree,
             maximum_order=maximum_order,
             minimum_degree=minimum_degree,
+            reference_radius=reference_radius,
         )
         if cosine_blocks[0][1] != indices.cosine_size:
             raise ValueError(
@@ -250,6 +253,7 @@ class ParameterIndices:
         optical_observations_manager: "OpticalObservationCollectionManager | None" = None,
         *,
         harmonic_limits: dict[str, tuple[int, int]] | None = None,
+        reference_radii: dict[str, float] | None = None,
         minimum_degree: int = 2,
     ) -> "ParameterIndices":
         """Extract every index this codebase needs from a parameter set.
@@ -285,12 +289,13 @@ class ParameterIndices:
                 maximum_degree=maximum_degree,
                 maximum_order=maximum_order,
                 minimum_degree=minimum_degree,
+                reference_radius=reference_radii.get(body_name) if reference_radii else None
             )
             if block is not None:
                 harmonic_blocks[body_name] = block
 
         arc_initial_state_indices = (
-            get_arc_index_from_parameter_set(parameter_set, optical_observations_manager)
+            get_arc_indices_from_parameter_set(parameter_set, optical_observations_manager)
             if optical_observations_manager is not None else {}
         )
         return cls(
@@ -1140,7 +1145,7 @@ def get_pixel_residuals_per_arc(
         ).items()
     }
 
-def get_arc_index_from_parameter_set(
+def get_arc_indices_from_parameter_set(
         parameter_set: EstimatableParameterSet,
         optical_observations_manager: OpticalObservationCollectionManager,
 ) -> dict[str, int]:
@@ -1210,7 +1215,7 @@ def get_arc_initial_states_from_parameter_set(
     """
     return get_values_per_arc(
         parameter_set.parameter_vector,
-        get_arc_index_from_parameter_set(parameter_set, optical_observations_manager),
+        get_arc_indices_from_parameter_set(parameter_set, optical_observations_manager),
     )
 
 def get_formal_errors_per_arc(
@@ -1230,5 +1235,273 @@ def get_formal_errors_per_arc(
     """
     return get_values_per_arc(
         covariance_output.formal_errors,
-        get_arc_index_from_parameter_set(parameter_set, optical_observations_manager),
+        get_arc_indices_from_parameter_set(parameter_set, optical_observations_manager),
     )
+
+
+def get_harmonic_magnitudes_per_degree(
+    values: np.ndarray,
+    harmonic_block: HarmonicBlockIndices,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Per-degree zonal magnitude and tesseral/sectoral RMS of a flat parameter vector."""
+    cosine_start = harmonic_block.cosine_start
+    sine_start = harmonic_block.sine_start
+    maximum_degree = harmonic_block.maximum_degree
+    maximum_order = harmonic_block.maximum_order
+    zonal = np.full(maximum_degree - 1, np.nan)
+    tesseral_sectoral = np.full(maximum_degree - 1, np.nan)
+    for degree in range(2, maximum_degree + 1):
+        degree_index = degree - 2
+        order_count = min(degree, maximum_order)
+        cosine_offset = sum(min(k, maximum_order) + 1 for k in range(2, degree))
+        zonal[degree_index] = np.abs(values[cosine_start + cosine_offset])
+
+        if sine_start is not None:
+            sine_offset = sum(min(k, maximum_order) for k in range(2, degree))
+            cosine_slice = slice(
+                cosine_start + cosine_offset + 1,
+                cosine_start + cosine_offset + order_count + 1,
+            )
+            sine_slice = slice(sine_start + sine_offset, sine_start + sine_offset + order_count)
+            tesseral_sectoral[degree_index] = np.sqrt(np.mean(
+                values[cosine_slice] ** 2 + values[sine_slice] ** 2
+            ) / 2)
+    return zonal, tesseral_sectoral
+
+
+@dataclass(slots=True)
+class CaseResults:
+    """Everything kept from a case, holding no tudat objects so the whole thing pickles.
+
+    Parameter vectors are stored next to the `ParameterIndices` of the set they came from;
+    the layout is not reproducible between runs, so the two must always travel together.
+    Nothing here is tied to a particular case study: the harmonic accessors take the body
+    whose coefficients are wanted and read the degree and order limits from that body's
+    `HarmonicBlockIndices`.
+    """
+    n_observers: int
+    n_targets: int
+    n_arcs: int
+    percentage_of_arc_observed: dict[str, float] = field(
+        repr=False,
+        default_factory=dict
+    )
+    true_arc_initial_states: dict[str, np.ndarray] = field(
+        repr=False,
+        default_factory=dict
+    )
+    iod_results_per_arc: dict[str, np.ndarray] = field(
+        repr=False,
+        default_factory=dict
+    )
+    conditioning_per_arc: dict[str, ArcConditioningInfo] = field(
+        repr=False,
+        default_factory=dict,
+    )
+
+    full_covariance: CovarianceRecord = None
+    full_covariance_indices: ParameterIndices = None
+    full_covariance_parameters: np.ndarray = None
+
+    covariance: CovarianceRecord = None
+    covariance_indices: ParameterIndices = None
+
+    truth_parameters: np.ndarray = None
+
+    estimation: EstimationRecord = None
+    estimation_indices: ParameterIndices = None
+    residuals_per_arc: dict[str, np.ndarray] = field(default_factory=dict)
+
+    @property
+    def iod_error_per_arc(self) -> dict[str, np.ndarray]:
+        """Return a dictionary mapping arc identifiers to the IOD error for each arc."""
+        return {
+            arc_id: results - self.true_arc_initial_states[arc_id]
+            for arc_id, results in self.iod_results_per_arc.items()
+        }
+
+    @property
+    def iod_error_per_arc_mag(self) -> dict[str, tuple[float, float]]:
+        """Return a dictionary mapping arc identifiers to the IOD error magnitude for each arc."""
+        return {
+            arc_id: (
+                np.linalg.norm(
+                    results[:3] - self.true_arc_initial_states[arc_id][:3]
+                ),
+                np.linalg.norm(
+                    results[3:] - self.true_arc_initial_states[arc_id][3:]
+                )
+            )
+            for arc_id, results in self.iod_results_per_arc.items()
+        }
+
+    @property
+    def estimated_states_per_arc(self) -> dict[str, np.ndarray]:
+        """Return a dictionary mapping arc identifiers to the estimated states for each arc."""
+        if self.estimation is None:
+            raise ValueError("Estimation output is not available.")
+        if self.estimation_indices is None:
+            raise ValueError("Estimation parameter indices are not available.")
+        if len(self.estimation.final_parameters) != self.estimation_indices.parameter_set_size:
+            raise ValueError(
+                "The estimated parameter vector does not match the estimation parameter indices."
+            )
+        return get_values_per_arc(
+            self.estimation.final_parameters,
+            self.estimation_indices.arc_initial_state_indices,
+        )
+
+    @property
+    def true_errors_per_arc(self) -> dict[str, np.ndarray]:
+        """Return a dictionary mapping arc identifiers to the true errors for each arc."""
+        return {
+            arc_id: self.estimated_states_per_arc[arc_id] - self.true_arc_initial_states[arc_id]
+            for arc_id in self.estimated_states_per_arc
+        }
+
+    @property
+    def formal_errors_per_arc(self) -> dict[str, np.ndarray]:
+        """Return a dictionary mapping arc identifiers to the formal errors for each arc."""
+        if self.covariance is None:
+            raise ValueError("Covariance output is not available.")
+        if self.covariance_indices is None:
+            raise ValueError("Covariance parameter indices are not available.")
+
+        return get_values_per_arc(
+            self.covariance.formal_errors,
+            self.covariance_indices.arc_initial_state_indices,
+        )
+
+    @property
+    def true_to_formal_error_ratio_per_arc(self) -> dict[str, tuple[float, float]]:
+        """Return a dictionary mapping arc identifiers to the true-to-formal error ratio per arc."""
+        formal_errors = self.formal_errors_per_arc
+        return {
+            arc_id: (
+                np.linalg.norm(self.true_errors_per_arc[arc_id][:3]) /
+                np.linalg.norm(formal_errors[arc_id][:3]),
+                np.linalg.norm(self.true_errors_per_arc[arc_id][3:]) /
+                np.linalg.norm(formal_errors[arc_id][3:])
+            )
+            for arc_id in self.true_errors_per_arc
+        }
+
+    @property
+    def truth_parameters_and_indices(self) -> tuple[np.ndarray, ParameterIndices]:
+        """The truth parameter vector and the indices describing its layout.
+
+        Without `truth_parameters` the only true values available are the ones the full
+        covariance set was built from; with it, the layout is that of the last set created.
+        """
+        if self.truth_parameters is None:
+            return self.full_covariance_parameters, self.full_covariance_indices
+        elif self.estimation_indices is None:
+            return self.truth_parameters, self.covariance_indices
+        else:
+            return self.truth_parameters, self.estimation_indices
+
+    def true_values_of_harmonic_parameters(self, body_name: str) -> dict[tuple, float]:
+        """True value of each harmonic coefficient of `body_name`."""
+        truth_parameters, indices = self.truth_parameters_and_indices
+        return get_data_per_harmonic_parameter_from_indices(
+            indices.harmonic_blocks[body_name],
+            truth_parameters,
+        )
+
+    def estimated_values_of_harmonic_parameters(self, body_name: str) -> dict[tuple, float]:
+        """Estimated value of each harmonic coefficient of `body_name`."""
+        if self.estimation_indices is None:
+            raise ValueError("Estimation parameter indices are not available.")
+        return get_data_per_harmonic_parameter_from_indices(
+            self.estimation_indices.harmonic_blocks[body_name],
+            self.estimation.final_parameters,
+        )
+
+    def true_error_of_harmonic_parameters(self, body_name: str) -> dict[tuple, float]:
+        """Estimated minus true value of each harmonic coefficient of `body_name`."""
+        if self.truth_parameters is None:
+            raise ValueError("Truth parameters are not available.")
+        if self.estimation_indices is None:
+            raise ValueError("Estimation parameter indices are not available.")
+        return get_data_per_harmonic_parameter_from_indices(
+            self.estimation_indices.harmonic_blocks[body_name],
+            self.estimation.final_parameters - self.truth_parameters,
+        )
+
+    def formal_error_of_harmonic_parameters(self, body_name: str) -> dict[tuple, float]:
+        """Formal error of each harmonic coefficient of `body_name`."""
+        if self.covariance is None:
+            raise ValueError("Covariance output is not available.")
+        if self.covariance_indices is None:
+            raise ValueError("Covariance parameter indices are not available.")
+        return get_data_per_harmonic_parameter_from_indices(
+            self.covariance_indices.harmonic_blocks[body_name],
+            self.covariance.formal_errors,
+        )
+
+    def true_harmonic_magnitudes_per_degree(
+        self, body_name: str
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Zonal magnitude and tesseral/sectoral RMS per degree of the true coefficients."""
+        truth_parameters, indices = self.truth_parameters_and_indices
+        return get_harmonic_magnitudes_per_degree(
+            truth_parameters,
+            indices.harmonic_blocks[body_name],
+        )
+
+    def true_error_harmonic_magnitudes_per_degree(
+        self, body_name: str
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Zonal magnitude and tesseral/sectoral RMS per degree of the true errors."""
+        if self.truth_parameters is None:
+            raise ValueError("Truth parameters are not available.")
+        if self.estimation_indices is None:
+            raise ValueError("Estimation parameter indices are not available.")
+        return get_harmonic_magnitudes_per_degree(
+            self.estimation.final_parameters - self.truth_parameters,
+            self.estimation_indices.harmonic_blocks[body_name],
+        )
+
+    def formal_error_harmonic_magnitudes_per_degree(
+        self, body_name: str
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Zonal magnitude and tesseral/sectoral RMS per degree of the formal errors."""
+        if self.covariance is None:
+            raise ValueError("Covariance output is not available.")
+        if self.covariance_indices is None:
+            raise ValueError("Covariance parameter indices are not available.")
+        return get_harmonic_magnitudes_per_degree(
+            self.covariance.formal_errors,
+            self.covariance_indices.harmonic_blocks[body_name],
+        )
+
+    @property
+    def estimated_pressure_coefficients_per_target(self) -> dict[str, float]:
+        if self.estimation_indices is None:
+            raise ValueError("Estimation parameter indices are not available.")
+        return {
+            target: self.estimation.final_parameters[index]
+            for target, index in self.estimation_indices.radiation_pressure_indices.items()
+        }
+
+    @property
+    def true_errors_pressure_coefficients_per_target(self) -> dict[str, float]:
+        if self.truth_parameters is None:
+            raise ValueError("Truth parameters are not available.")
+        if self.estimation_indices is None:
+            raise ValueError("Estimation parameter indices are not available.")
+        return {
+            target: self.estimation.final_parameters[index] - self.truth_parameters[index]
+            for target, index in self.estimation_indices.radiation_pressure_indices.items()
+        }
+
+    @property
+    def formal_errors_pressure_coefficients_per_target(self) -> dict[str, float]:
+        if self.covariance is None:
+            raise ValueError("Covariance output is not available.")
+        if self.covariance_indices is None:
+            raise ValueError("Covariance parameter indices are not available.")
+        return {
+            target: self.covariance.formal_errors[index]
+            for target, index in self.covariance_indices.radiation_pressure_indices.items()
+        }

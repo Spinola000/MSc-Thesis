@@ -54,6 +54,7 @@ from NABOO.data_processing.plotting import (
 from NABOO.estimation.estimation_input import (
     get_inverse_apriori_covariance_matrix,
     get_kaula_rule_coefficients,
+    get_kaula_signal_values,
     set_arc_initial_states_to_IOD_values,
     set_gravitational_parameter_to_value,
     set_spherical_harmonic_coefficients_to_zero,
@@ -88,11 +89,20 @@ SMALL_BODY_NAME = "Bennu"
 SPHERICAL_HARMONIC_FILE = DATA_DIR / "bennu_SH.txt"
 USE_KAULA_GRAVITY = False
 GRAVITATIONAL_PARAMETER = 4.8904496746
+# Kaula rule for Bennu: K and alpha from Hockman et al. (2022), Gravity Poppers, Table 2,
+# forward-modelled by McMahon et al. (2016), Understanding Kaula's Rule for Small Bodies,
+# LPSC #2129. Both are fit at REFERENCE_RADIUS, Bennu's volume-equivalent radius, and hold
+# only there: re-referencing a field scales degree n by (R/R')^n, so a different reference
+# radius changes alpha (-3.2 at the circumscribing sphere) instead of scaling K.
 REFERENCE_RADIUS = 246.0
 KAULA_ZONAL = 0.084
-KAULA_RMS = 0.026
-KAULA_ALPHA_RMS = 2.01
+STD_KAULA_ZONAL = 0.021
 KAULA_ALPHA_ZONAL = 2.08
+STD_KAULA_ALPHA_ZONAL = 0.13
+KAULA_RMS = 0.026
+STD_KAULA_RMS = 0.005
+KAULA_ALPHA_RMS = 2.01
+STD_KAULA_ALPHA_RMS = 0.12
 
 # Camera properties
 SENSOR_SIZE = (2592, 2192)
@@ -184,35 +194,18 @@ def get_snr_signal_values(
     harmonic_block: HarmonicBlockIndices,
     truth_parameters: np.ndarray,
 ) -> np.ndarray:
-    """Signal vector for an SNR plot: `truth_parameters`, or Kaula a priori uncertainties in the
-    harmonic-coefficient slots when USE_KAULA_PRIORI_FOR_SNR is set."""
+    """Signal vector for an SNR plot: the true values, or this case study's Kaula a priori
+    uncertainties in the harmonic-coefficient slots when USE_KAULA_PRIORI_FOR_SNR is set."""
     if not USE_KAULA_PRIORI_FOR_SNR:
         return truth_parameters
-    signal_values = truth_parameters.copy()
-    cossine_start = harmonic_block.cosine_start
-    cossine_end = harmonic_block.cosine_start + harmonic_block.cosine_size
-    signal_values[cossine_start:cossine_end] = get_kaula_rule_coefficients(
-        maximum_degree=harmonic_block.maximum_degree,
-        maximum_order=harmonic_block.maximum_order,
-        minimum_degree=harmonic_block.minimum_degree,
+    return get_kaula_signal_values(
+        harmonic_block,
+        truth_parameters,
+        K_rms=KAULA_RMS,
+        alpha_rms=KAULA_ALPHA_RMS,
         K_zonal=KAULA_ZONAL,
-        K_rms=KAULA_RMS,
-        alpha_rms=KAULA_ALPHA_RMS,
         alpha_zonal=KAULA_ALPHA_ZONAL,
     )
-    sine_start = harmonic_block.sine_start
-    sine_end = harmonic_block.sine_start + harmonic_block.sine_size
-    signal_values[sine_start:sine_end] = get_kaula_rule_coefficients(
-        maximum_degree=harmonic_block.maximum_degree,
-        maximum_order=harmonic_block.maximum_order,
-        minimum_degree=harmonic_block.minimum_degree,
-        minimum_order=1,
-        K_zonal=0.0,
-        K_rms=KAULA_RMS,
-        alpha_rms=KAULA_ALPHA_RMS,
-        alpha_zonal=KAULA_ALPHA_ZONAL,
-    )
-    return signal_values
 
 
 def parameter_set_creator(
@@ -301,9 +294,13 @@ if USE_KAULA_GRAVITY:
         max_degree=MAX_DEGREE,
         max_order=MAX_ORDER,
         K_zonal=KAULA_ZONAL,
+        std_K_zonal=STD_KAULA_ZONAL,
         K_rms=KAULA_RMS,
+        std_K_rms=STD_KAULA_RMS,
         alpha_rms=KAULA_ALPHA_RMS,
+        std_alpha_rms=STD_KAULA_ALPHA_RMS,
         alpha_zonal=KAULA_ALPHA_ZONAL,
+        std_alpha_zonal=STD_KAULA_ALPHA_ZONAL,
         min_degree=2,
         min_order=0,
         seed=SEED + 1,
@@ -312,9 +309,13 @@ if USE_KAULA_GRAVITY:
         max_degree=MAX_DEGREE,
         max_order=MAX_ORDER,
         K_zonal=0.0,
+        std_K_zonal=0.0,
         K_rms=KAULA_RMS,
+        std_K_rms=STD_KAULA_RMS,
         alpha_rms=KAULA_ALPHA_RMS,
+        std_alpha_rms=STD_KAULA_ALPHA_RMS,
         alpha_zonal=KAULA_ALPHA_ZONAL,
+        std_alpha_zonal=STD_KAULA_ALPHA_ZONAL,
         min_degree=2,
         min_order=1,
         seed=SEED + 2,
@@ -330,7 +331,6 @@ if USE_KAULA_GRAVITY:
     )
 
 small_body_radius = small_body_settings.gravity_field_settings.reference_radius
-kaula_conversion_factor = (REFERENCE_RADIUS**4 / small_body_radius**4)
 
 gravitational_parameter = small_body_settings.gravity_field_settings.gravitational_parameter
 
@@ -692,8 +692,8 @@ IOD_results = IOD_N_Gooding(
     use_triangulated_endpoints = True,
     reference_area_srp = SRP_REFERENCE_AREA,
     srp_coeff = SRP_COEFFICIENT,
-    kaula_K_zonal = KAULA_ZONAL * kaula_conversion_factor,
-    kaula_K_rms = KAULA_RMS * kaula_conversion_factor,
+    kaula_K_zonal = KAULA_ZONAL,
+    kaula_K_rms = KAULA_RMS,
     kaula_alpha_rms = KAULA_ALPHA_RMS,
     kaula_alpha_zonal = KAULA_ALPHA_ZONAL,
 )
@@ -750,6 +750,7 @@ full_covariance_indices = ParameterIndices.from_parameter_set(
     parameters_to_estimate_full_covariance,
     optical_observations_manager,
     harmonic_limits={SMALL_BODY_NAME: (MAX_DEGREE_TO_ESTIMATE, MAX_ORDER_TO_ESTIMATE)},
+    reference_radii={SMALL_BODY_NAME: small_body_radius},
 )
 
 cov_inverse_apriori_covariance_per_type = {
@@ -759,9 +760,9 @@ cov_inverse_apriori_covariance_per_type = {
         lambda: (1e0*get_kaula_rule_coefficients(
             maximum_degree=MAX_DEGREE_TO_ESTIMATE,
             maximum_order=MAX_ORDER_TO_ESTIMATE,
-            K_rms=KAULA_RMS * kaula_conversion_factor, # All values from Hockman et al., 2022 - Gravity Poppers
+            K_rms=KAULA_RMS,
             alpha_rms=KAULA_ALPHA_RMS,
-            K_zonal=KAULA_ZONAL * kaula_conversion_factor,
+            K_zonal=KAULA_ZONAL,
             alpha_zonal=KAULA_ALPHA_ZONAL,
             minimum_degree=2,
             minimum_order=0,
@@ -770,9 +771,9 @@ cov_inverse_apriori_covariance_per_type = {
         lambda: (1e0*get_kaula_rule_coefficients(
             maximum_degree=MAX_DEGREE_TO_ESTIMATE,
             maximum_order=MAX_ORDER_TO_ESTIMATE,
-            K_rms=KAULA_RMS * kaula_conversion_factor, # All values from Hockman et al., 2022 - Gravity Poppers
+            K_rms=KAULA_RMS,
             alpha_rms=KAULA_ALPHA_RMS,
-            K_zonal=KAULA_ZONAL * kaula_conversion_factor,
+            K_zonal=KAULA_ZONAL,
             alpha_zonal=KAULA_ALPHA_ZONAL,
             minimum_degree=2,
             minimum_order=1,
@@ -973,6 +974,7 @@ covariance_indices = ParameterIndices.from_parameter_set(
     parameters_to_estimate_covariance,
     optical_observations_manager,
     harmonic_limits={SMALL_BODY_NAME: (MAX_DEGREE_TO_ESTIMATE, MAX_ORDER_TO_ESTIMATE)},
+    reference_radii={SMALL_BODY_NAME: small_body_radius},
 )
 truth_parameters = parameters_to_estimate_covariance.parameter_vector.copy()
 
@@ -1104,6 +1106,7 @@ estimation_indices = ParameterIndices.from_parameter_set(
     parameters_to_estimate,
     optical_observations_manager,
     harmonic_limits={SMALL_BODY_NAME: (MAX_DEGREE_TO_ESTIMATE, MAX_ORDER_TO_ESTIMATE)},
+    reference_radii={SMALL_BODY_NAME: small_body_radius},
 )
 
 pre_estimation_true_errors = parameters_to_estimate.parameter_vector - truth_parameters
@@ -1124,9 +1127,9 @@ inverse_apriori_covariance_per_type = {
         lambda: (1e-0*get_kaula_rule_coefficients(
             maximum_degree=MAX_DEGREE_TO_ESTIMATE,
             maximum_order=MAX_ORDER_TO_ESTIMATE,
-            K_rms=KAULA_RMS * kaula_conversion_factor, # All values from Hockman et al., 2022 - Gravity Poppers
+            K_rms=KAULA_RMS,
             alpha_rms=KAULA_ALPHA_RMS,
-            K_zonal=KAULA_ZONAL * kaula_conversion_factor,
+            K_zonal=KAULA_ZONAL,
             alpha_zonal=KAULA_ALPHA_ZONAL,
             minimum_degree=2,
             minimum_order=0,
@@ -1135,9 +1138,9 @@ inverse_apriori_covariance_per_type = {
         lambda: (1e-0*get_kaula_rule_coefficients(
             maximum_degree=MAX_DEGREE_TO_ESTIMATE,
             maximum_order=MAX_ORDER_TO_ESTIMATE,
-            K_rms=KAULA_RMS * kaula_conversion_factor, # All values from Hockman et al., 2022 - Gravity Poppers
+            K_rms=KAULA_RMS,
             alpha_rms=KAULA_ALPHA_RMS,
-            K_zonal=KAULA_ZONAL * kaula_conversion_factor,
+            K_zonal=KAULA_ZONAL,
             alpha_zonal=KAULA_ALPHA_ZONAL,
             minimum_degree=2,
             minimum_order=1,
@@ -1198,9 +1201,9 @@ inverse_apriori_covariance_per_type[
 ] = lambda: (1e-0*get_kaula_rule_coefficients(
             maximum_degree=MAX_DEGREE_TO_ESTIMATE,
             maximum_order=MAX_ORDER_TO_ESTIMATE,
-            K_rms=KAULA_RMS * kaula_conversion_factor, # All values from Hockman et al., 2022 - Gravity Poppers
+            K_rms=KAULA_RMS,
             alpha_rms=KAULA_ALPHA_RMS,
-            K_zonal=KAULA_ZONAL * kaula_conversion_factor,
+            K_zonal=KAULA_ZONAL,
             alpha_zonal=KAULA_ALPHA_ZONAL,
             minimum_degree=2,
             minimum_order=0,
@@ -1210,9 +1213,9 @@ inverse_apriori_covariance_per_type[
 ] = lambda: (1e-0*get_kaula_rule_coefficients(
             maximum_degree=MAX_DEGREE_TO_ESTIMATE,
             maximum_order=MAX_ORDER_TO_ESTIMATE,
-            K_rms=KAULA_RMS * kaula_conversion_factor, # All values from Hockman et al., 2022 - Gravity Poppers
+            K_rms=KAULA_RMS,
             alpha_rms=KAULA_ALPHA_RMS,
-            K_zonal=KAULA_ZONAL * kaula_conversion_factor,
+            K_zonal=KAULA_ZONAL,
             alpha_zonal=KAULA_ALPHA_ZONAL,
             minimum_degree=2,
             minimum_order=1,

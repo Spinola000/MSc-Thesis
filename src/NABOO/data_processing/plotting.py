@@ -27,6 +27,7 @@ from NABOO.data_processing.data_handling import (
     OpticalObservationCollectionManager,
     ParameterIndices,
     get_arc_short_string,
+    get_harmonic_magnitudes_per_degree,
     get_pixel_residual_components_per_arc,
     get_state_history_per_body,
 )
@@ -949,36 +950,6 @@ def _harmonic_block(
     return block
 
 
-def _spherical_harmonics_magnitudes_per_degree(
-    values: np.ndarray,
-    harmonic_block: HarmonicBlockIndices,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Per-degree zonal magnitude and tesseral/sectoral RMS of a flat parameter vector."""
-    cosine_start = harmonic_block.cosine_start
-    sine_start = harmonic_block.sine_start
-    maximum_degree = harmonic_block.maximum_degree
-    maximum_order = harmonic_block.maximum_order
-    zonal = np.full(maximum_degree - 1, np.nan)
-    tesseral_sectoral = np.full(maximum_degree - 1, np.nan)
-    for degree in range(2, maximum_degree + 1):
-        degree_index = degree - 2
-        order_count = min(degree, maximum_order)
-        cosine_offset = sum(min(k, maximum_order) + 1 for k in range(2, degree))
-        zonal[degree_index] = np.abs(values[cosine_start + cosine_offset])
-
-        if sine_start is not None:
-            sine_offset = sum(min(k, maximum_order) for k in range(2, degree))
-            cosine_slice = slice(
-                cosine_start + cosine_offset + 1,
-                cosine_start + cosine_offset + order_count + 1,
-            )
-            sine_slice = slice(sine_start + sine_offset, sine_start + sine_offset + order_count)
-            tesseral_sectoral[degree_index] = np.sqrt(np.mean(
-                values[cosine_slice] ** 2 + values[sine_slice] ** 2
-            ) / 2)
-    return zonal, tesseral_sectoral
-
-
 def plot_spherical_harmonics_SNR(
     estimated_parameters_set_per_case: dict[str, EstimatableParameterSet | ParameterIndices],
     noise_per_case: dict[str, np.ndarray],
@@ -1013,10 +984,10 @@ def plot_spherical_harmonics_SNR(
             estimated_parameters, central_body_name, maximum_degree, maximum_order
         )
         degrees = range(harmonic_block.minimum_degree, harmonic_block.maximum_degree + 1)
-        signal_zonal, signal_tess_sect = _spherical_harmonics_magnitudes_per_degree(
+        signal_zonal, signal_tess_sect = get_harmonic_magnitudes_per_degree(
             case_truth, harmonic_block
         )
-        noise_zonal, noise_tess_sect = _spherical_harmonics_magnitudes_per_degree(
+        noise_zonal, noise_tess_sect = get_harmonic_magnitudes_per_degree(
             noise_per_case[case], harmonic_block
         )
         ax[0].plot(degrees, np.abs(signal_zonal / noise_zonal), label=case, marker="o")
@@ -1240,10 +1211,10 @@ def plot_spherical_harmonics_true_to_formal_error_ratio(
             estimated_parameters, central_body_name, maximum_degree, maximum_order
         )
         degrees = range(harmonic_block.minimum_degree, harmonic_block.maximum_degree + 1)
-        true_zonal, true_tess_sect = _spherical_harmonics_magnitudes_per_degree(
+        true_zonal, true_tess_sect = get_harmonic_magnitudes_per_degree(
             true_errors_per_case[case], harmonic_block
         )
-        formal_zonal, formal_tess_sect = _spherical_harmonics_magnitudes_per_degree(
+        formal_zonal, formal_tess_sect = get_harmonic_magnitudes_per_degree(
             formal_errors_per_case[case], harmonic_block
         )
         ax[0].plot(degrees, true_zonal / formal_zonal, label=case, marker="o")
