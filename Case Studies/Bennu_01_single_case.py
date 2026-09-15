@@ -117,7 +117,7 @@ SRP_REFERENCE_AREA = np.pi * 0.03**2 # m^2
 TARGET_MASS = 0.2 # kg
 
 # Case geometry
-N_OBSERVERS = 2
+N_OBSERVERS = 1
 N_TARGETS = 100
 TIME_BETWEEN_TARGETS = 150.111111 # seconds
 TIME_UNTIL_FIRST_TARGET_LAUNCH = 10.0 # seconds, due to interpolation errors
@@ -146,6 +146,7 @@ MAX_ORDER = 20
 SIMULATE_ESTIMATION = True
 IOD_RUN = True
 ESTIMATE_SRP = True
+ECLIPSE_PERCENTAGE_THRESHOLD = 0.7
 MAX_DEGREE_TO_ESTIMATE = 20
 MAX_ORDER_TO_ESTIMATE = 20
 LIGHT_TIME_BUFFER = 1e-4 # seconds
@@ -216,6 +217,8 @@ def parameter_set_creator(
     propagator_settings_object: propagation_setup.propagator.PropagatorSettings,
     system_of_bodies: environment.SystemOfBodies,
     optical_observations_manager_object: OpticalObservationCollectionManager,
+    *,
+    bodies_to_estimate_srp: list[str]|None = None,
 ):
     parameter_settings = parameters_setup.initial_states(
         propagator_settings_object,
@@ -240,6 +243,8 @@ def parameter_set_creator(
         )]
     if ESTIMATE_SRP:
         for body in optical_observations_manager_object.all_observed_bodies:
+            if bodies_to_estimate_srp is not None and body not in bodies_to_estimate_srp:
+                continue
             parameter_settings += [parameters_setup.radiation_pressure_coefficient(body)]
     return parameters_setup.create_parameter_set(
         parameter_settings,
@@ -958,10 +963,21 @@ covariance_propagator_settings = create_optical_arcs_propagator(
     light_time_buffer=LIGHT_TIME_BUFFER
 )
 
+if ESTIMATE_SRP and IOD_RUN:
+    bodies_to_estimate_SRP = []
+    for arc, percentage in IOD_results.percentage_of_eclipse_per_arc.items():
+        body = optical_observations_manager.full_arc_dict[arc].observed_body
+        if percentage < ECLIPSE_PERCENTAGE_THRESHOLD:
+            bodies_to_estimate_SRP.append(body)
+else:
+    bodies_to_estimate_SRP = None
+
+
 parameters_to_estimate_covariance = parameter_set_creator(
     covariance_propagator_settings,
     bodies,
     optical_observations_manager,
+    bodies_to_estimate_srp=bodies_to_estimate_SRP
 )
 covariance_indices = ParameterIndices.from_parameter_set(
     parameters_to_estimate_covariance,
@@ -1067,6 +1083,7 @@ if SIMULATE_ESTIMATION:
         estimation_propagator_settings,
         bodies,
         optical_observations_manager,
+        bodies_to_estimate_srp=bodies_to_estimate_SRP
     )
 
     set_spherical_harmonic_coefficients_to_zero(

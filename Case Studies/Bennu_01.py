@@ -189,6 +189,8 @@ def parameter_set_creator(
     propagator_settings_object: propagation_setup.propagator.PropagatorSettings,
     system_of_bodies: environment.SystemOfBodies,
     optical_observations_manager_object: OpticalObservationCollectionManager,
+    *,
+    bodies_to_estimate_srp: list[str] | None = None,
 ):
     parameter_settings = parameters_setup.initial_states(
         propagator_settings_object,
@@ -213,6 +215,8 @@ def parameter_set_creator(
         )]
     if ESTIMATE_SRP:
         for body in optical_observations_manager_object.all_observed_bodies:
+            if bodies_to_estimate_srp is not None and body not in bodies_to_estimate_srp:
+                continue
             parameter_settings += [parameters_setup.radiation_pressure_coefficient(body)]
     return parameters_setup.create_parameter_set(
         parameter_settings,
@@ -712,6 +716,15 @@ def run_case(case: CaseDefinition):
         fig.savefig(CASE_OUTPUT / "IOD_errors_per_arc_length.svg", dpi=300)
 
 
+    if ESTIMATE_SRP and IOD_RUN:
+        bodies_to_estimate_SRP = []
+        for arc, percentage in IOD_results.percentage_of_eclipse_per_arc.items():
+            body = optical_observations_manager.full_arc_dict[arc].observed_body
+            if percentage < MAX_SRP_ECLIPSE_PERCENTAGE:
+                bodies_to_estimate_SRP.append(body)
+    else:
+        bodies_to_estimate_SRP = None
+
     ## Full covariance analysis phase
     full_covariance_propagator_settings = create_optical_arcs_propagator(
         optical_observations_manager=optical_observations_manager,
@@ -731,6 +744,7 @@ def run_case(case: CaseDefinition):
         full_covariance_propagator_settings,
         bodies,
         optical_observations_manager,
+        bodies_to_estimate_srp=bodies_to_estimate_SRP,
     )
     # taken before the arc removal below, which reshuffles the arc indices
     full_covariance_indices = ParameterIndices.from_parameter_set(
@@ -848,6 +862,7 @@ def run_case(case: CaseDefinition):
         covariance_propagator_settings,
         bodies,
         optical_observations_manager,
+        bodies_to_estimate_srp=bodies_to_estimate_SRP,
     )
     covariance_indices = ParameterIndices.from_parameter_set(
         parameters_to_estimate_covariance,
@@ -958,6 +973,7 @@ def run_case(case: CaseDefinition):
             estimation_propagator_settings,
             bodies,
             optical_observations_manager,
+            bodies_to_estimate_srp=bodies_to_estimate_SRP,
         )
 
         ## Set parameters to pre-estimation values
