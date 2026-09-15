@@ -1312,6 +1312,8 @@ class CaseResults:
     estimation_indices: ParameterIndices = None
     residuals_per_arc: dict[str, np.ndarray] = field(default_factory=dict)
 
+    case_label: str = field(default="")
+
     @property
     def iod_error_per_arc(self) -> dict[str, np.ndarray]:
         """Return a dictionary mapping arc identifiers to the IOD error for each arc."""

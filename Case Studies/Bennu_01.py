@@ -64,7 +64,7 @@ from NABOO.estimation.initial_orbit_determination import (
 from NABOO.simulation.observation_simulators import SimpleCameraPixelsSimulator
 from NABOO.simulation.simulation_inputs import (
     create_optical_arcs_propagator,
-    get_rnd_kaula_coeff_matrix,
+    get_rnd_kaula_coeff_matrices,
     get_rnd_surface_initial_states,
 )
 
@@ -112,8 +112,8 @@ OPTICAL_CENTER = (1296.0, 1096.0) # px
 
 # Optical target properties
 SRP_COEFFICIENT = 1.2
-SRP_REFERENCE_AREA = np.pi * 0.1**2 # m^2
-TARGET_MASS = 0.1 # kg
+SRP_REFERENCE_AREA = np.pi * 0.03**2 # m^2
+TARGET_MASS = 0.2 # kg
 
 # Simulation settings
 SEED = 42
@@ -152,7 +152,7 @@ PHASE_II_MAX_ITERATIONS = 10
 # Plotting
 VERBOSE_PLOTTING = True
 TRUE_TO_FORMAL_ERROR_RATIO_THRESHOLD = 10.0
-USE_KAULA_PRIORI_FOR_SNR = True
+USE_KAULA_PRIORI_FOR_SNR = False
 if "output_dir" in argument_ditc:
     CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
 else:
@@ -324,35 +324,21 @@ def run_case(case: CaseDefinition):
     )
 
     if USE_KAULA_GRAVITY:
-        normalized_cosine_coefficients = get_rnd_kaula_coeff_matrix(
-            max_degree=MAX_DEGREE,
-            max_order=MAX_ORDER,
-            K_zonal=KAULA_ZONAL,
-            std_K_zonal=STD_KAULA_ZONAL,
-            K_rms=KAULA_RMS,
-            std_K_rms=STD_KAULA_RMS,
-            alpha_rms=KAULA_ALPHA_RMS,
-            std_alpha_rms=STD_KAULA_ALPHA_RMS,
-            alpha_zonal=KAULA_ALPHA_ZONAL,
-            std_alpha_zonal=STD_KAULA_ALPHA_ZONAL,
-            min_degree=2,
-            min_order=0,
-            seed=SEED + 1,
-        )
-        normalized_sine_coefficients = get_rnd_kaula_coeff_matrix(
-            max_degree=MAX_DEGREE,
-            max_order=MAX_ORDER,
-            K_zonal=0.0,
-            std_K_zonal=0.0,
-            K_rms=KAULA_RMS,
-            std_K_rms=STD_KAULA_RMS,
-            alpha_rms=KAULA_ALPHA_RMS,
-            std_alpha_rms=STD_KAULA_ALPHA_RMS,
-            alpha_zonal=KAULA_ALPHA_ZONAL,
-            std_alpha_zonal=STD_KAULA_ALPHA_ZONAL,
-            min_degree=2,
-            min_order=1,
-            seed=SEED + 2,
+        normalized_cosine_coefficients, normalized_sine_coefficients = (
+            get_rnd_kaula_coeff_matrices(
+                max_degree=MAX_DEGREE,
+                max_order=MAX_ORDER,
+                K_zonal=KAULA_ZONAL,
+                std_K_zonal=STD_KAULA_ZONAL,
+                K_rms=KAULA_RMS,
+                std_K_rms=STD_KAULA_RMS,
+                alpha_rms=KAULA_ALPHA_RMS,
+                std_alpha_rms=STD_KAULA_ALPHA_RMS,
+                alpha_zonal=KAULA_ALPHA_ZONAL,
+                std_alpha_zonal=STD_KAULA_ALPHA_ZONAL,
+                min_degree=2,
+                seed=SEED + 1,
+            )
         )
         small_body_settings.gravity_field_settings = (
             environment_setup.gravity_field.spherical_harmonic(
