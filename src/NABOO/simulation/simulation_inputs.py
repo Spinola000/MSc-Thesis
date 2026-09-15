@@ -90,48 +90,56 @@ def get_rnd_surface_initial_states(
 
     return initial_states
 
-def get_rnd_kaula_coeff_matrix(
+def get_rnd_kaula_coeff_matrices(
     max_degree: int,
     max_order: int,
     K_rms: float,
-    std_K_rms: float,
     alpha_rms: float,
-    std_alpha_rms: float,
     K_zonal: float,
-    std_K_zonal: float,
     alpha_zonal: float,
-    std_alpha_zonal: float,
     *,
+    std_K_rms: float = 0.0,
+    std_alpha_rms: float = 0.0,
+    std_K_zonal: float = 0.0,
+    std_alpha_zonal: float = 0.0,
     min_degree: int = 2,
-    min_order: int = 0,
     seed: int|None = None
-) -> np.ndarray:
-    """Random normalized coefficient matrix drawn from a Kaula power law.
+) -> tuple[np.ndarray, np.ndarray]:
+    """Random normalized cosine and sine coefficient matrices drawn from a Kaula power law.
 
-    Every coefficient gets its own draw of the four power-law parameters and a random sign, so
-    the field is a sample of the rule rather than the rule itself. The standard deviations are
-    the spread of the fit, e.g. Table 2 of Hockman et al. (2022), Gravity Poppers, for Bennu.
+    The four power-law parameters are drawn once, so the whole field follows a single rule -
+    their standard deviations are the 1 sigma of the fit across the 250 perturbed Bennu shapes
+    of McMahon et al. (2018), The OSIRIS-REx Radio Science Experiment at Bennu, Table 4, and so
+    describe the body rather than any one degree. Left out, the parameters are used as given.
+    Every coefficient is then drawn from a normal distribution centred on zero whose standard
+    deviation is its degree's rule value, which makes the per-degree RMS follow the rule in
+    expectation.
+
+    Both matrices come from one call because they are two halves of the same field and have to
+    share the same draw of the parameters.
 
     The constants belong to the reference radius the field is given at; see
     `NABOO.estimation.estimation_input.get_kaula_rule_coefficients` for why they cannot be
     converted to another one.
     """
     rand_gen = rnd.default_rng(seed)
-    coeff_matrix = np.zeros((max_degree + 1, max_order + 1))
-    coeff_matrix[0, 0] = 1.0
+    K_zonal_value = rand_gen.normal(K_zonal, std_K_zonal)
+    alpha_zonal_value = rand_gen.normal(alpha_zonal, std_alpha_zonal)
+    K_rms_value = rand_gen.normal(K_rms, std_K_rms)
+    alpha_rms_value = rand_gen.normal(alpha_rms, std_alpha_rms)
+
+    cosine_matrix = np.zeros((max_degree + 1, max_order + 1))
+    sine_matrix = np.zeros((max_degree + 1, max_order + 1))
+    cosine_matrix[0, 0] = 1.0
     for n in range(min_degree, max_degree + 1):
-        for m in range(min_order, min(n, max_order) + 1):
-            K_rms_value = rand_gen.normal(K_rms, std_K_rms)
-            alpha_rms_value = rand_gen.normal(alpha_rms, std_alpha_rms)
-            K_zonal_value = rand_gen.normal(K_zonal, std_K_zonal)
-            alpha_zonal_value = rand_gen.normal(alpha_zonal, std_alpha_zonal)
-            if m == 0:
-                coeff_matrix[n, m] = (
-                    rand_gen.choice([1, -1]) * K_zonal_value / (n ** alpha_zonal_value)
-                )
-            else:
-                coeff_matrix[n, m] = rand_gen.choice([1, -1]) * K_rms_value / (n ** alpha_rms_value)
-    return coeff_matrix
+        cosine_matrix[n, 0] = rand_gen.normal(
+            0.0, K_zonal_value / (n ** alpha_zonal_value)
+        )
+        sigma_rms = K_rms_value / (n ** alpha_rms_value)
+        for m in range(1, min(n, max_order) + 1):
+            cosine_matrix[n, m] = rand_gen.normal(0.0, sigma_rms)
+            sine_matrix[n, m] = rand_gen.normal(0.0, sigma_rms)
+    return cosine_matrix, sine_matrix
 
 def create_single_acceleration_propagator_settings(
         bodies: SystemOfBodies,
