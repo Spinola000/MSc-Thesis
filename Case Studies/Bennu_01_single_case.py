@@ -59,6 +59,7 @@ from NABOO.estimation.estimation_input import (
     set_gravitational_parameter_to_value,
     set_spherical_harmonic_coefficients_to_zero,
 )
+from NABOO.estimation.estimation_processing import fit_arcs_to_field
 from NABOO.estimation.initial_orbit_determination import (
     IOD_N_Gooding,
     estimate_gravitational_parameter_and_observer_states,
@@ -157,28 +158,16 @@ LIGHT_TIME_BUFFER = 1e-4 # seconds
 # Arc removal - automatic, on the conditioning of the full covariance
 CONDITIONING_THRESHOLD = 5e4
 
+# Arc removal - range-basin scan at the end of the run, printed for the next run: arcs that are
+# ambiguous, cannot be fitted, or need a radiation pressure coefficient outside this range
+SCAN_SRP_COEFFICIENT_RANGE = (0.0, 3.0)
+
 # Arc removal - manual, filled in between runs from the diagnostics below
 ARCS_TO_REMOVE_CORR: list[str] = [
 ]
 ARCS_TO_REMOVE_IOD_STAB: list[str] = [
 ]
 ARCS_TO_REMOVE_HIGH_RES: list[str] = [
-    'Arc 109: (Probe-096 -> Observer-1 (Camera))',
-    'Arc 28: (Probe-027 -> Observer-1 (Camera))',
-    'Arc 56: (Probe-055 -> Observer-1 (Camera))',
-    'Arc 88: (Probe-085 -> Observer-1 (Camera))',
-    'Arc 67: (Probe-065 -> Observer-1 (Camera))',
-    'Arc 79: (Probe-076 -> Observer-1 (Camera))',
-    'Arc 105: (Probe-046 -> Observer-1 (Camera))',
-    'Arc 6: (Probe-006 -> Observer-1 (Camera))',
-    'Arc 107: (Probe-039 -> Observer-1 (Camera))',
-    'Arc 112: (Probe-071 -> Observer-1 (Camera))',
-    'Arc 34: (Probe-033 -> Observer-1 (Camera))',
-    'Arc 74: (Probe-071 -> Observer-1 (Camera))',
-    'Arc 97: (Probe-093 -> Observer-1 (Camera))',
-    'Arc 78: (Probe-075 -> Observer-1 (Camera))',
-    'Arc 11: (Probe-011 -> Observer-1 (Camera))',
-    'Arc 15: (Probe-015 -> Observer-1 (Camera))',
 ]
 # IOD settings
 IOD_INITIAL_GUESS_GRAVITATIONAL_PARAMETER = 3.0 # m^3/s^2
@@ -1610,6 +1599,59 @@ if SIMULATE_ESTIMATION:
     for arc_id, res in res_per_arc_scalar.items():
         if res > RESIDUAL_STD_THRESHOLD:
             print(f"{arc_id}: {res}")
+
+# %%
+# Do a post-fit for all arcs with fixed gravity field
+if SIMULATE_ESTIMATION:
+    estimation_analysis.Estimator(
+        bodies,
+        estimated_parameters=parameters_to_estimate,
+        observation_settings=camera_pixels_simulator.observation_settings,
+        propagator_settings=estimation_propagator_settings,
+    )
+    small_body_gravity_field = bodies.get(SMALL_BODY_NAME).gravity_field_model
+    range_scan = fit_arcs_to_field(
+        bodies,
+        SMALL_BODY_NAME,
+        {SMALL_BODY_NAME: (
+            small_body_gravity_field.cosine_coefficients,
+            small_body_gravity_field.sine_coefficients,
+        )},
+        get_values_per_arc(
+            phase_ii_output.final_parameters,
+            estimation_indices.arc_initial_state_indices,
+        ),
+        optical_observations_manager,
+        optical_target_acceleration_settings_est,
+        integrator_settings_multi_arcs,
+        bodies_to_estimate_srp=bodies_to_estimate_SRP or (),
+        srp_coefficient_guess=SRP_COEFFICIENT,
+        light_time_buffer=LIGHT_TIME_BUFFER,
+    )
+    arcs_with_unphysical_srp = [
+        arc_id for arc_id, srp_coefficient in range_scan.fitted_srp_coefficients.items()
+        if not SCAN_SRP_COEFFICIENT_RANGE[0] < srp_coefficient < SCAN_SRP_COEFFICIENT_RANGE[1]
+    ]
+    arcs_to_remove_next_run = sorted(
+        set(range_scan.ambiguous_arcs)
+        | set(range_scan.failed_arcs),
+        #| set(arcs_with_unphysical_srp),
+        key=lambda arc_id: int(arc_id.split(":")[0].split()[1]),
+    )
+
+    post_fit_errors = {
+        arc: range_scan.fitted_states[arc] - true_arc_initial_states[arc]
+        for arc in range_scan.fitted_states
+    }
+
+    print(
+        f"Range-basin scan: {len(range_scan.ambiguous_arcs)} ambiguous, "
+        f"{len(range_scan.failed_arcs)} failed, {len(arcs_with_unphysical_srp)} with Cr outside "
+        f"{SCAN_SRP_COEFFICIENT_RANGE}"
+    )
+    print("Arcs to remove next run:")
+    for arc_id in arcs_to_remove_next_run:
+        print(f"    '{arc_id}',")
 
 # %%
 run_time = time() - start_time

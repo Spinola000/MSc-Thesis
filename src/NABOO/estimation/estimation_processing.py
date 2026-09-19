@@ -1,7 +1,7 @@
 """Module to contain functions and classes for post-processing estimation results
 
 Functions:
-    scan_arc_range_basins: Refit every optical arc alone, from starts spread along the line of
+    fit_arcs_to_field: Refit every optical arc alone, from starts spread along the line of
         sight, with the gravity field and the observer trajectories held fixed.
 """
 from collections.abc import Sequence
@@ -19,7 +19,7 @@ from NABOO.data_processing.data_handling import OpticalObservationCollectionMana
 
 @dataclass(slots=True)
 class ArcRangeScanResult:
-    """Outcome of `scan_arc_range_basins`, keyed by arc identifier."""
+    """Outcome of `fit_arcs_to_field`, keyed by arc identifier."""
     fitted_states: dict[str, np.ndarray] = field(default_factory=dict)
     ambiguous_arcs: list[str] = field(default_factory=list)
     chi_squared_per_residual: dict[str, float] = field(default_factory=dict)
@@ -27,7 +27,7 @@ class ArcRangeScanResult:
     failed_arcs: list[str] = field(default_factory=list)
 
 
-def scan_arc_range_basins(
+def fit_arcs_to_field(
         bodies: SystemOfBodies,
         central_body: str,
         gravity_fields: dict[str, tuple[np.ndarray, np.ndarray]],
@@ -40,9 +40,9 @@ def scan_arc_range_basins(
         bodies_to_estimate_srp: Sequence[str] = (),
         srp_coefficient_guess: float = 1.0,
         srp_coefficient_sigma: float = 0.2,
-        range_shifts: Sequence[float] = (-150.0, -100.0, -50.0, 0.0, 50.0, 100.0, 150.0),
+        range_shifts: Sequence[float] = (-300, -150.0, -100.0, -50.0, -25, 0.0, 25, 50.0, 100.0, 150.0, 300),
         distinct_minimum_distance: float = 5.0,
-        ambiguity_threshold: float = 9.0,
+        ambiguity_threshold: float = 4.0,
         maximum_iterations: int = 15,
         light_time_buffer: float = 1e-4,
 ) -> ArcRangeScanResult:
