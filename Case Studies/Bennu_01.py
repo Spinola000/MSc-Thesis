@@ -1,5 +1,6 @@
 """ Case study Bennu 01"""
 import argparse
+from builtins import ValueError
 import ctypes
 import sys
 from pathlib import Path
@@ -115,6 +116,14 @@ SRP_COEFFICIENT = 1.2
 SRP_REFERENCE_AREA = np.pi * 0.03**2 # m^2
 TARGET_MASS = 0.2 # kg
 
+# Case geometry
+OBSERVER_SEMI_MAJOR_AXIS = 4000 # m
+OBSERVER_ECCENTRICITY = 0.1
+OBSERVER_INCLINATION = 62 # degrees
+OBSERVER_ARGUMENT_OF_PERIAPSIS = 97.15 # degrees
+OBSERVER_LONGITUDE_OF_ASCENDING_NODE = 164 # degrees
+OBSERVER_FIRST_TRUE_ANOMALY = 111 # degrees
+
 # Simulation settings
 SEED = 42
 RNG = np.random.default_rng(SEED)
@@ -134,14 +143,25 @@ MAX_ORDER = 20
 SIMULATE_ESTIMATION = False
 IOD_RUN = False
 ESTIMATE_SRP = True
-MAX_SRP_ECLIPSE_PERCENTAGE = 0.8
+ECLIPSE_PERCENTAGE_THRESHOLD = 0.7
 MAX_DEGREE_TO_ESTIMATE = 20
 MAX_ORDER_TO_ESTIMATE = 20
 LIGHT_TIME_BUFFER = 1e-4 # seconds
-CONDITIONING_THRESHOLD = 1e7
+
+# Arc removal - automatic, on the conditioning of the full covariance
+CONDITIONING_THRESHOLD = 5e4
+
+# IOD settings
+IOD_INITIAL_GUESS_GRAVITATIONAL_PARAMETER = 3.0 # m^3/s^2
+IOD_INITIAL_GUESS_J2 = 0.0
+IOD_MAX_DEGREE_TO_ESTIMATE = 4
+IOD_MAX_ORDER_TO_ESTIMATE = 4
+IOD_MAXIMUM_GOODING_DURATION = 1e5 # seconds
+IOD_OCCLUSION_PENALTY_WEIGHT = 1e2
+IOD_OBSERVER_STATE_PERTURBATION = [5, 5, 5, 0.01, 0.01, 0.01] # m and m/s
 
 # Phase - I
-MAX_RESIDUAL_MAGNITUDE = 20.0 # px
+MAX_RESIDUAL_MAGNITUDE = 25.0 # px
 PHASE_I_TRIES = 1
 PHASE_I_MAX_ITERATIONS = 10
 
@@ -396,12 +416,14 @@ def run_case(case: CaseDefinition):
 
         obs_angular_separation = case.observer_angular_separation
         observer_initial_states[observer] = keplerian_to_cartesian_elementwise(
-            semi_major_axis=4000, # m
-            eccentricity=0.1,
-            inclination=np.deg2rad(62), # rad
-            argument_of_periapsis=np.deg2rad(97.15), # rad
-            longitude_of_ascending_node=np.deg2rad(164), # rad
-            true_anomaly=np.deg2rad(111 + obs_angular_separation*i), # rad
+            semi_major_axis=OBSERVER_SEMI_MAJOR_AXIS, # m
+            eccentricity=OBSERVER_ECCENTRICITY,
+            inclination=np.deg2rad(OBSERVER_INCLINATION), # rad
+            argument_of_periapsis=np.deg2rad(OBSERVER_ARGUMENT_OF_PERIAPSIS), # rad
+            longitude_of_ascending_node=np.deg2rad(OBSERVER_LONGITUDE_OF_ASCENDING_NODE), # rad
+            true_anomaly=np.deg2rad(
+                OBSERVER_FIRST_TRUE_ANOMALY + obs_angular_separation*i
+            ), # rad
             gravitational_parameter=gravitational_parameter
         )
         kepler_ephemeris_settings = environment_setup.ephemeris.keplerian(
@@ -466,12 +488,12 @@ def run_case(case: CaseDefinition):
         surface_radius=small_body_radius + 5, # m
         latitude_range=(-90, 90), # degrees
         longitude_range=(-180, 180), # degrees
-        speed_mean=0.07, # m/s
-        speed_std=0.035, # m/s
+        speed_mean=0.1, # m/s
+        speed_std=0.03, # m/s
         speed_min = 0.02,
         speed_max = 0.9 * escape_velocity, # m/s
         flight_path_angle_range=(30, 90), # degrees
-        seed=SEED,
+        seed=SEED+2,
         first_obs_visible=True,
         sensor_size=SENSOR_SIZE,
         list_of_observers=[bodies.get(observer) for observer in observer_list],
@@ -666,10 +688,11 @@ def run_case(case: CaseDefinition):
 
     if IOD_RUN:
         ## General perturbations
-        initial_states_perturb = [5, 5, 5, 0.01, 0.01, 0.01] # m and m/s
         perturbations = {
             parameters_setup.EstimatableParameterTypes.initial_body_state_type:
-                lambda: RNG.normal(loc=0.0, scale=np.array(initial_states_perturb)*1e0, size=6),
+                lambda: RNG.normal(
+                    loc=0.0, scale=np.array(IOD_OBSERVER_STATE_PERTURBATION)*1e0, size=6
+                ),
             parameters_setup.EstimatableParameterTypes.gravitational_parameter_type:
                 lambda: RNG.normal(loc=0.0, scale=0.01, size=1), # m^3/s^2
         }
@@ -682,7 +705,7 @@ def run_case(case: CaseDefinition):
                 ]()
                 for state in observer_initial_states.values()
             ]),
-            initial_guess = 3,
+            initial_guess = IOD_INITIAL_GUESS_GRAVITATIONAL_PARAMETER,
             central_body_ephemeris = bodies.get(SMALL_BODY_NAME).ephemeris,
             central_body_name = SMALL_BODY_NAME,
         )
@@ -693,12 +716,12 @@ def run_case(case: CaseDefinition):
             gravitational_parameter = gravitational_parameter_IOD.estimated_gravitational_parameter,
             surface_radius = small_body_radius,
             enable_occlusion_penalty = True,
-            occlusion_penalty_weight = 1e2,
-            maximum_gooding_duration = 1e5,
+            occlusion_penalty_weight = IOD_OCCLUSION_PENALTY_WEIGHT,
+            maximum_gooding_duration = IOD_MAXIMUM_GOODING_DURATION,
             estimate_spherical_harmonics = True,
-            maximum_degree_to_estimate = 3,
-            maximum_order_to_estimate = 3,
-            initial_guess_J2 = -0.019,
+            maximum_degree_to_estimate = IOD_MAX_DEGREE_TO_ESTIMATE,
+            maximum_order_to_estimate = IOD_MAX_ORDER_TO_ESTIMATE,
+            initial_guess_J2 = IOD_INITIAL_GUESS_J2,
             use_triangulated_endpoints = True,
             reference_area_srp = SRP_REFERENCE_AREA,
             srp_coeff=SRP_COEFFICIENT,
@@ -720,7 +743,7 @@ def run_case(case: CaseDefinition):
         bodies_to_estimate_SRP = []
         for arc, percentage in IOD_results.percentage_of_eclipse_per_arc.items():
             body = optical_observations_manager.full_arc_dict[arc].observed_body
-            if percentage < MAX_SRP_ECLIPSE_PERCENTAGE:
+            if percentage < ECLIPSE_PERCENTAGE_THRESHOLD:
                 bodies_to_estimate_SRP.append(body)
     else:
         bodies_to_estimate_SRP = None

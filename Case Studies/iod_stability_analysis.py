@@ -39,7 +39,10 @@ from NABOO.estimation.initial_orbit_determination import (
     estimate_gravitational_parameter_and_observer_states,
 )
 from NABOO.simulation.observation_simulators import SimpleCameraPixelsSimulator
-from NABOO.simulation.simulation_inputs import get_rnd_surface_initial_states
+from NABOO.simulation.simulation_inputs import (
+    get_rnd_kaula_coeff_matrices,
+    get_rnd_surface_initial_states,
+)
 
 start_time = time()
 
@@ -50,10 +53,17 @@ start_time = time()
 # Small body properties
 SMALL_BODY_NAME = "Bennu"
 SPHERICAL_HARMONIC_FILE = DATA_DIR / "bennu_SH.txt"
+USE_KAULA_GRAVITY = True
+GRAVITATIONAL_PARAMETER = 4.8904496746
+REFERENCE_RADIUS = 246
 KAULA_ZONAL = 0.084
-KAULA_RMS = 0.026
-KAULA_ALPHA_RMS = 2.01
+STD_KAULA_ZONAL = 0.021
 KAULA_ALPHA_ZONAL = 2.08
+STD_KAULA_ALPHA_ZONAL = 0.13
+KAULA_RMS = 0.026
+STD_KAULA_RMS = 0.005
+KAULA_ALPHA_RMS = 2.01
+STD_KAULA_ALPHA_RMS = 0.12
 
 # Camera properties
 SENSOR_SIZE = (2592, 2192)
@@ -64,8 +74,8 @@ OPTICAL_CENTER = (1296.0, 1096.0)  # px
 
 # Optical target properties
 SRP_COEFFICIENT = 1.2
-SRP_REFERENCE_AREA = np.pi * 0.1**2  # m^2
-TARGET_MASS = 0.1  # kg
+SRP_REFERENCE_AREA = np.pi * 0.03**2  # m^2
+TARGET_MASS = 0.2  # kg
 
 # Case geometry
 N_OBSERVERS = 1
@@ -90,16 +100,16 @@ TIME_BETWEEN_OBSERVATIONS = 10.0  # seconds
 TIME_BETWEEN_CARTESIAN_OBSERVATIONS = 10.0 * 60  # seconds
 OPTICAL_NOISE_STD = 0.1  # px
 CARTESIAN_NOISE_STD = 5.0  # m
-MAX_DEGREE = 10
-MAX_ORDER = 10
+MAX_DEGREE = 20
+MAX_ORDER = 20
 LIGHT_TIME_BUFFER = 1e-4  # seconds
 
 # IOD settings
 ENABLE_IOD_N_GOODING_OVERLAY = True
 IOD_INITIAL_GUESS_GRAVITATIONAL_PARAMETER = 3.0  # m^3/s^2
-IOD_INITIAL_GUESS_J2 = -0.019
-IOD_MAX_DEGREE_TO_ESTIMATE = 3
-IOD_MAX_ORDER_TO_ESTIMATE = 3
+IOD_INITIAL_GUESS_J2 = 0.0
+IOD_MAX_DEGREE_TO_ESTIMATE = 4
+IOD_MAX_ORDER_TO_ESTIMATE = 4
 IOD_MAXIMUM_GOODING_DURATION = 1e5  # seconds
 IOD_OCCLUSION_PENALTY_WEIGHT = 1e2  # px
 IOD_OBSERVER_STATE_PERTURBATION = [5, 5, 5, 0.01, 0.01, 0.01]  # m and m/s
@@ -171,14 +181,41 @@ small_body_settings.rotation_model_settings = (
     )
 )
 
-small_body_settings.gravity_field_settings = (
-    environment_setup.gravity_field.from_file_spherical_harmonic(
-        file=str(SPHERICAL_HARMONIC_FILE),
-        maximum_degree=MAX_DEGREE,
-        maximum_order=MAX_ORDER,
-        associated_reference_frame=SMALL_BODY_NAME,
+if USE_KAULA_GRAVITY:
+    normalized_cosine_coefficients, normalized_sine_coefficients = (
+        get_rnd_kaula_coeff_matrices(
+            max_degree=MAX_DEGREE,
+            max_order=MAX_ORDER,
+            K_zonal=KAULA_ZONAL,
+            std_K_zonal=STD_KAULA_ZONAL,
+            K_rms=KAULA_RMS,
+            std_K_rms=STD_KAULA_RMS,
+            alpha_rms=KAULA_ALPHA_RMS,
+            std_alpha_rms=STD_KAULA_ALPHA_RMS,
+            alpha_zonal=KAULA_ALPHA_ZONAL,
+            std_alpha_zonal=STD_KAULA_ALPHA_ZONAL,
+            min_degree=2,
+            seed=SEED + 1,
+        )
     )
-)
+    small_body_settings.gravity_field_settings = (
+        environment_setup.gravity_field.spherical_harmonic(
+            gravitational_parameter=GRAVITATIONAL_PARAMETER,
+            reference_radius=REFERENCE_RADIUS,
+            normalized_cosine_coefficients=normalized_cosine_coefficients,
+            normalized_sine_coefficients=normalized_sine_coefficients,
+            associated_reference_frame=SMALL_BODY_NAME,
+        )
+    )
+else:
+    small_body_settings.gravity_field_settings = (
+        environment_setup.gravity_field.from_file_spherical_harmonic(
+            file=str(SPHERICAL_HARMONIC_FILE),
+            maximum_degree=MAX_DEGREE,
+            maximum_order=MAX_ORDER,
+            associated_reference_frame=SMALL_BODY_NAME,
+        )
+    )
 
 small_body_radius = small_body_settings.gravity_field_settings.reference_radius
 gravitational_parameter = small_body_settings.gravity_field_settings.gravitational_parameter
@@ -280,12 +317,12 @@ for target, target_initial_state in zip(target_list, get_rnd_surface_initial_sta
     surface_radius=small_body_radius + 5,  # m
     latitude_range=(-90, 90),  # degrees
     longitude_range=(-180, 180),  # degrees
-    speed_mean=0.06,  # m/s
-    speed_std=0.035,  # m/s
+    speed_mean=0.1,  # m/s
+    speed_std=0.03,  # m/s
     speed_min=0.02,
     speed_max=0.9 * escape_velocity,  # m/s
     flight_path_angle_range=(30, 90),  # degrees
-    seed=SEED,
+    seed=SEED + 2,
     first_obs_visible=True,
     sensor_size=SENSOR_SIZE,
     list_of_observers=[bodies.get(observer) for observer in observer_list],

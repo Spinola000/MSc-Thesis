@@ -434,6 +434,7 @@ def IOD_N_Gooding(
         gravitational_parameter: float,
         surface_radius: float,
         initial_guess_J2: float = -0.02,
+        initial_guess_zonals: dict[int, float] | None = None,
         enable_occlusion_penalty: bool = False,
         occlusion_penalty_weight: float = 100.0,
         *,
@@ -473,6 +474,9 @@ def IOD_N_Gooding(
         maximum_refinement_duration: Upper bound [s] on the refinement arc, measured from
             its first observation. None (default) uses the whole arc. Only a cap: an arc
             ending before the bound keeps its own end.
+        initial_guess_zonals: Normalised cosine zonal guesses keyed by degree, applied after
+            `initial_guess_J2` and overriding it at degree 2. Degrees outside
+            [2, maximum_degree_to_estimate] are ignored. None (default) leaves only J2 pre-set.
         initial_guess_J2: Initial guess for the central body's J2 coefficient used in
             the final refinement estimation (default -0.02). J2 is the *only*
             coefficient given a non-zero initial guess; every other spherical
@@ -935,7 +939,7 @@ def IOD_N_Gooding(
 
         print(f"Performing final refinement for probe {probe_name}")
         consider_srp = len(bodies.get(probe_name).radiation_pressure_target_models) > 0 and \
-            reference_area_srp is not None
+            reference_area_srp is not None and percentage_of_eclipse < 0.5
 
         # Phase - 2: Final refinement considering J2 term
         probe_observations = observation_manager.get_single_arc_observation_collection(
@@ -969,6 +973,9 @@ def IOD_N_Gooding(
         normalized_cosine_coefficients[0, 0] = 1.0
         if maximum_degree_to_estimate >= 2:
             normalized_cosine_coefficients[2, 0] = initial_guess_J2  # only pre-set harmonic
+        for zonal_degree, zonal_value in (initial_guess_zonals or {}).items():
+            if 2 <= zonal_degree <= maximum_degree_to_estimate:
+                normalized_cosine_coefficients[zonal_degree, 0] = zonal_value
         normalized_sine_coefficients = np.zeros((n_coefficients, n_coefficients))
         central_body_settings.gravity_field_settings = environment_setup.gravity_field.spherical_harmonic(
             gravitational_parameter,

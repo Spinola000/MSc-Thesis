@@ -146,13 +146,16 @@ MAX_ORDER = 20
 SIMULATE_ESTIMATION = True
 IOD_RUN = True
 ESTIMATE_SRP = True
+
 ECLIPSE_PERCENTAGE_THRESHOLD = 0.7
+USE_TRUE_SRP_KNOWLEDGE = True
+
 MAX_DEGREE_TO_ESTIMATE = 20
 MAX_ORDER_TO_ESTIMATE = 20
 LIGHT_TIME_BUFFER = 1e-4 # seconds
 
 # Arc removal - automatic, on the conditioning of the full covariance
-CONDITIONING_THRESHOLD = 1e7
+CONDITIONING_THRESHOLD = 5e4
 
 # Arc removal - manual, filled in between runs from the diagnostics below
 ARCS_TO_REMOVE_CORR: list[str] = [
@@ -160,20 +163,35 @@ ARCS_TO_REMOVE_CORR: list[str] = [
 ARCS_TO_REMOVE_IOD_STAB: list[str] = [
 ]
 ARCS_TO_REMOVE_HIGH_RES: list[str] = [
+    'Arc 109: (Probe-096 -> Observer-1 (Camera))',
+    'Arc 28: (Probe-027 -> Observer-1 (Camera))',
+    'Arc 56: (Probe-055 -> Observer-1 (Camera))',
+    'Arc 88: (Probe-085 -> Observer-1 (Camera))',
+    'Arc 67: (Probe-065 -> Observer-1 (Camera))',
+    'Arc 79: (Probe-076 -> Observer-1 (Camera))',
+    'Arc 105: (Probe-046 -> Observer-1 (Camera))',
+    'Arc 6: (Probe-006 -> Observer-1 (Camera))',
+    'Arc 107: (Probe-039 -> Observer-1 (Camera))',
+    'Arc 112: (Probe-071 -> Observer-1 (Camera))',
+    'Arc 34: (Probe-033 -> Observer-1 (Camera))',
+    'Arc 74: (Probe-071 -> Observer-1 (Camera))',
+    'Arc 97: (Probe-093 -> Observer-1 (Camera))',
+    'Arc 78: (Probe-075 -> Observer-1 (Camera))',
+    'Arc 11: (Probe-011 -> Observer-1 (Camera))',
+    'Arc 15: (Probe-015 -> Observer-1 (Camera))',
 ]
-
 # IOD settings
 IOD_INITIAL_GUESS_GRAVITATIONAL_PARAMETER = 3.0 # m^3/s^2
-IOD_INITIAL_GUESS_J2 = -0.019
-IOD_MAX_DEGREE_TO_ESTIMATE = 3
-IOD_MAX_ORDER_TO_ESTIMATE = 3
+IOD_INITIAL_GUESS_J2 = 0.0
+IOD_MAX_DEGREE_TO_ESTIMATE = 4
+IOD_MAX_ORDER_TO_ESTIMATE = 4
 IOD_MAXIMUM_GOODING_DURATION = 1e5 # seconds
 IOD_OCCLUSION_PENALTY_WEIGHT = 1e2
 IOD_OBSERVER_STATE_PERTURBATION = [5, 5, 5, 0.01, 0.01, 0.01] # m and m/s
 
 # Phase - I
-MAX_RESIDUAL_MAGNITUDE = 20.0 # px
-PHASE_I_TRIES = 1
+MAX_RESIDUAL_MAGNITUDE = 25.0 # px
+PHASE_I_TRIES = 2
 PHASE_I_MAX_ITERATIONS = 10
 
 # Phase - II
@@ -673,6 +691,8 @@ if IOD_RUN:
 
 # %%
 # Initial Orbit Determination - arc initial states
+truth_j2 = normalized_cosine_coefficients[2, 0]
+J2_GUESS = truth_j2 + RNG.normal(loc=0.0, scale=np.abs(truth_j2) * 1e-2, size=1)[0]
 if IOD_RUN:
     IOD_results = IOD_N_Gooding(
         optical_observations_manager,
@@ -682,10 +702,10 @@ if IOD_RUN:
         enable_occlusion_penalty = True,
         occlusion_penalty_weight = IOD_OCCLUSION_PENALTY_WEIGHT,
         maximum_gooding_duration = IOD_MAXIMUM_GOODING_DURATION,
-        estimate_spherical_harmonics = True,
+        estimate_spherical_harmonics = False,
         maximum_degree_to_estimate = IOD_MAX_DEGREE_TO_ESTIMATE,
         maximum_order_to_estimate = IOD_MAX_ORDER_TO_ESTIMATE,
-        initial_guess_J2 = IOD_INITIAL_GUESS_J2,
+        initial_guess_J2 = J2_GUESS,
         use_triangulated_endpoints = True,
         reference_area_srp = SRP_REFERENCE_AREA,
         srp_coeff = SRP_COEFFICIENT,
@@ -843,6 +863,7 @@ arcs_to_remove = (
     ARCS_TO_REMOVE_CORR + ARCS_TO_REMOVE_IOD_STAB + ARCS_TO_REMOVE_HIGH_RES
 )
 arcs_removed_by_conditioning = []
+arcs_removed_by_iod_stability = []
 arcs_not_found = list(arcs_to_remove)
 
 for arc_id, conditioning_data in conditioning_per_arc.items():
@@ -853,6 +874,12 @@ for arc_id, conditioning_data in conditioning_per_arc.items():
         print(f"{arc_id} has a high condition number. Marking for removal.")
         optical_observations_manager.arc_dict[arc_id].to_remove = True
         arcs_removed_by_conditioning.append(arc_id)
+
+for arc_id, res in IOD_results.residuals_std_per_arc.items():
+    if np.isnan(res):
+        print(f"{arc_id} has NaN residuals. Marking for removal.")
+        optical_observations_manager.arc_dict[arc_id].to_remove = True
+        arcs_removed_by_iod_stability.append(arc_id)
 
 for arc_id, arc in optical_observations_manager.arc_dict.items():
     if arc_id in arcs_to_remove:
@@ -897,11 +924,13 @@ if N_OBSERVERS == 1:
 # Removed arcs by reason, over the full arc list
 all_arcs = optical_observations_manager.full_arc_dict
 arcs_removed_by_conditioning_set = set(arcs_removed_by_conditioning)
+arcs_removed_by_iod_stability_set = set(arcs_removed_by_iod_stability)
 arcs_to_remove_corr_set = set(ARCS_TO_REMOVE_CORR)
 arcs_to_remove_iod_stab_set = set(ARCS_TO_REMOVE_IOD_STAB)
 arcs_to_remove_high_res_set = set(ARCS_TO_REMOVE_HIGH_RES)
 arcs_removed_any_reason_set = (
     arcs_removed_by_conditioning_set
+    | arcs_removed_by_iod_stability_set
     | arcs_to_remove_corr_set
     | arcs_to_remove_iod_stab_set
     | arcs_to_remove_high_res_set
@@ -969,6 +998,12 @@ if ESTIMATE_SRP and IOD_RUN:
         body = optical_observations_manager.full_arc_dict[arc].observed_body
         if percentage < ECLIPSE_PERCENTAGE_THRESHOLD:
             bodies_to_estimate_SRP.append(body)
+    if USE_TRUE_SRP_KNOWLEDGE:
+        bodies_to_estimate_SRP = [
+            body
+            for body, j in full_covariance_indices.radiation_pressure_indices.items()
+            if abs(full_covariance_output.normalization_terms[j]) > 1e-3
+        ]
 else:
     bodies_to_estimate_SRP = None
 
@@ -1200,6 +1235,34 @@ if SIMULATE_ESTIMATION:
         phase_i_output = estimator.perform_estimation(estimation_input)
 
         parameters_to_estimate.parameter_vector = phase_i_output.final_parameters
+
+    phase_i_true_errors = parameters_to_estimate.parameter_vector - truth_parameters
+    phase_i_states_per_arc = get_values_per_arc(
+        parameters_to_estimate.parameter_vector,
+        estimation_indices.arc_initial_state_indices,
+    )
+    phase_i_errors_per_arc = {
+        arc_id: state - true_arc_initial_states[arc_id]
+        for arc_id, state in phase_i_states_per_arc.items()
+    }
+    phase_i_errors_per_arc_mags = {
+        arc_id: (np.linalg.norm(error[:3]), np.linalg.norm(error[3:]))
+        for arc_id, error in phase_i_errors_per_arc.items()
+    }
+    phase_i_gravitational_parameter_error = (
+        parameters_to_estimate.parameter_vector[
+            estimation_indices.gravitational_parameter_indices[SMALL_BODY_NAME]
+        ] - gravitational_parameter_IOD.estimated_gravitational_parameter
+    )
+    phase_i_cossine_harmonics_errors = phase_i_output.final_parameters[
+        estimation_indices.harmonic_blocks[SMALL_BODY_NAME].cosine_start:
+        estimation_indices.harmonic_blocks[SMALL_BODY_NAME].cosine_start +
+        estimation_indices.harmonic_blocks[SMALL_BODY_NAME].cosine_size
+    ] - parameters_to_estimate.parameter_vector[
+        estimation_indices.harmonic_blocks[SMALL_BODY_NAME].cosine_start:
+        estimation_indices.harmonic_blocks[SMALL_BODY_NAME].cosine_start +
+        estimation_indices.harmonic_blocks[SMALL_BODY_NAME].cosine_size
+    ]
 
 # %%
 # Phase II - a priori covariance, loosened on the states and the gravitational parameter

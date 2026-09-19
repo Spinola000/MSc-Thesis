@@ -241,6 +241,7 @@ class ParameterIndices:
     next to the indices taken from the same set.
     """
     parameter_set_size: int
+    observer_indices: dict[str, int] = field(default_factory=dict)
     arc_initial_state_indices: dict[str, int] = field(default_factory=dict)
     gravitational_parameter_indices: dict[str, int] = field(default_factory=dict)
     harmonic_blocks: dict[str, HarmonicBlockIndices] = field(default_factory=dict)
@@ -298,13 +299,40 @@ class ParameterIndices:
             get_arc_indices_from_parameter_set(parameter_set, optical_observations_manager)
             if optical_observations_manager is not None else {}
         )
+        observer_indices = (
+            get_observer_indices_from_parameter_set(parameter_set, optical_observations_manager)
+            if optical_observations_manager is not None else {}
+        )
         return cls(
             parameter_set_size=int(parameter_set.parameter_set_size),
             arc_initial_state_indices=arc_initial_state_indices,
             gravitational_parameter_indices=gravitational_parameter_indices,
             harmonic_blocks=harmonic_blocks,
             radiation_pressure_indices=radiation_pressure_indices,
+            observer_indices=observer_indices,
         )
+
+    @property
+    def parameters_per_indice(self) -> dict[int, str]:
+        """Reverse mapping of the indices to a human-readable description of the parameter."""
+        parameter_per_indice = {}
+        for body_name, index_start in self.arc_initial_state_indices.items():
+            for index in range(index_start, index_start + 6):
+                parameter_per_indice[index] = f"initial state of {body_name}"
+        for body_name, index in self.gravitational_parameter_indices.items():
+            parameter_per_indice[index] = f"gravitational parameter of {body_name}"
+        for body_name, block in self.harmonic_blocks.items():
+            for (coefficient_type, degree, order), index in block.index_per_coefficient.items():
+                parameter_per_indice[index] = (
+                    f"{coefficient_type} coefficient of degree {degree}, order {order} "
+                    f"of {body_name}"
+                )
+        for body_name, index in self.radiation_pressure_indices.items():
+            parameter_per_indice[index] = f"radiation pressure coefficient of {body_name}"
+        for observer, index_start in self.observer_indices.items():
+            for index in range(index_start, index_start + 3):
+                parameter_per_indice[index] = f"observer {observer}"
+        return parameter_per_indice
 
 
 @dataclass(slots=True)
@@ -827,6 +855,11 @@ class OpticalObservationCollectionManager:
         return {observer[0] for arc_info in self.arcs_info for observer in arc_info.observer_list}
 
     @property
+    def all_observers_with_cameras(self) -> set[tuple[str, str]]:
+        """Return a set of all unique observers with their camera names in the collection."""
+        return {observer for arc_info in self.arcs_info for observer in arc_info.observer_list}
+
+    @property
     def all_observed_bodies(self) -> set[str]:
         """Return a set of all unique observed bodies in the collection."""
         return {arc_info.observed_body for arc_info in self.arcs_info}
@@ -1180,6 +1213,25 @@ def get_arc_indices_from_parameter_set(
                 f"No arc initial state found for target {target} in parameter set."
             )
     return arc_initial_state_indices
+
+def get_observer_indices_from_parameter_set(
+        parameter_set: EstimatableParameterSet,
+        optical_observations_manager: OpticalObservationCollectionManager,
+) -> dict[str, int]:
+    """Get observer station indices from parameter set.
+
+    Args:
+        parameter_set: The parameter set containing the observer stations.
+        optical_observations_manager: The optical observations manager containing the arcs.
+    """
+    observer_indices = {}
+    for observer in optical_observations_manager.all_observers_with_cameras:
+        indices_groups = parameter_set.indices_for_parameter_type((
+            parameters_setup.EstimatableParameterTypes.initial_body_state_type,
+            (observer[0], "")
+        ))
+        observer_indices[observer] = indices_groups[0][0]
+    return observer_indices
 
 def get_values_per_arc(
         parameter_data: np.ndarray,

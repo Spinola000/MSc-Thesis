@@ -6,34 +6,28 @@ This aims to ensure that most information is not coming from the observer
 position observations.
 """
 
-import numpy as np
 import matplotlib.pyplot as plt
-
-from tudatpy.astro.time_representation import DateTime
+import numpy as np
 from tudatpy.astro.element_conversion import keplerian_to_cartesian_elementwise
-from tudatpy.interface import spice
+from tudatpy.astro.time_representation import DateTime
+from tudatpy.dynamics import environment_setup, parameters_setup, propagation_setup
 from tudatpy.dynamics.simulator import create_variational_equations_solver
-from tudatpy.dynamics import environment_setup
-from tudatpy.dynamics import propagation_setup
-from tudatpy.dynamics import parameters_setup
-
-from tudatpy.estimation import observable_models_setup, observations_setup
-from tudatpy.estimation import estimation_analysis
+from tudatpy.estimation import estimation_analysis, observable_models_setup, observations_setup
 
 from NABOO import DATA_DIR
 from NABOO.data_processing.data_handling import (
-    load_all_spice_kernels,
     get_data_per_harmonic_parameter,
+    load_all_spice_kernels,
 )
 from NABOO.data_processing.plotting import (
     plot_covariance_matrix,
-    trajectory_3d,
     plot_spherical_harmonics_SNR,
+    trajectory_3d,
 )
 from NABOO.estimation.estimation_input import (
-    perturb_parameter_set,
     get_inverse_apriori_covariance_matrix,
     get_kaula_rule_coefficients,
+    perturb_parameter_set,
 )
 
 load_all_spice_kernels()
@@ -45,8 +39,8 @@ small_body_name = "Bennu"
 t_init = DateTime(2026, 4, 14 , 12, 0, 0).to_epoch()
 t_final = t_init + 3600*24
 
-time_between_observations = 10*60
-noise_level = 5.0 #m
+time_between_observations = 60
+noise_level = 15.0 #m
 maximum_degree_to_estimate = 4
 maximum_order_to_estimate = 4
 
