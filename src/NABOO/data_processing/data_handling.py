@@ -890,7 +890,61 @@ class OpticalObservationCollectionManager:
                 global_final_time = max(global_final_time, obs_set_final_time)
             
         return global_final_time
-    
+
+    @property
+    def pixel_observation_settings(
+        self,
+    ) -> list[observable_models_setup.model_settings.ObservationModelSettings]:
+        """Pixel-coordinate observation model settings for every observed body and camera.
+
+        Built as `SimpleCameraPixelsSimulator` builds them (no light-time corrections or biases).
+        """
+        link_ends = [
+            {
+                observable_models_setup.links.LinkEndType.receiver:
+                observable_models_setup.links.body_reference_point_link_end_id(observer, camera),
+                observable_models_setup.links.LinkEndType.transmitter:
+                observable_models_setup.links.body_origin_link_end_id(target),
+            }
+            for target in sorted(self.all_observed_bodies)
+            for observer, camera in sorted(self.all_observers_with_cameras)
+        ]
+        link_definitions = [
+            observable_models_setup.links.LinkDefinition(link_ends=link_end)
+            for link_end in link_ends
+        ]
+        return [
+            observable_models_setup.model_settings.pixel_coordinates(link_ends=link_definition)
+            for link_definition in link_definitions
+        ]
+
+    @property
+    def observation_settings(
+        self,
+    ) -> list[observable_models_setup.model_settings.ObservationModelSettings]:
+        """Observation model settings for the whole collection: the pixel coordinates and, when
+        the collection has position observations, the observers' Cartesian positions."""
+        link_ends = []
+        if (
+            observable_models_setup.model_settings.position_observable_type
+            in self.observation_collection.observable_type_start_index_and_size
+        ):
+            link_ends = [
+                {
+                    observable_models_setup.links.LinkEndType.observed_body:
+                    observable_models_setup.links.body_origin_link_end_id(observer),
+                }
+                for observer in sorted(self.all_observers)
+            ]
+        link_definitions = [
+            observable_models_setup.links.LinkDefinition(link_ends=link_end)
+            for link_end in link_ends
+        ]
+        return self.pixel_observation_settings + [
+            observable_models_setup.model_settings.cartesian_position(link_ends=link_definition)
+            for link_definition in link_definitions
+        ]
+
 def get_arc_parser(
     arc_info: OpticalObservationArcInfo
 ) -> observations_processing.ObservationCollectionParser:
@@ -926,7 +980,7 @@ def get_arc_short_string(arc_info: OpticalObservationArcInfo, arc_number: int | 
     return (
         f"{arc_info.observed_body} -> "
         f"{', '.join([f'{observer[0]} ({observer[1]})'for observer in arc_info.observer_list])}"
-    )
+    )   
 
 @dataclass(slots=True)
 class ArcConditioningInfo:
