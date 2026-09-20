@@ -1208,7 +1208,7 @@ if SIMULATE_ESTIMATION:
 
     for _ in range(PHASE_I_TRIES):
 
-        for _ in range(PHASE_I_MAX_FAILS):
+        for i in range(PHASE_I_MAX_FAILS + 1):
             try:
                 residual_reduced_observations = (
                     optical_observations_manager.get_residual_reduced_observation_collection(
@@ -1218,7 +1218,10 @@ if SIMULATE_ESTIMATION:
                         bodies = bodies,
                     )
                 )
+                continue
             except RuntimeError:
+                if i == PHASE_I_MAX_FAILS:
+                    raise
                 convergence_checker = estimation_analysis.estimation_convergence_checker(
                     maximum_iterations=PHASE_I_FAIL_ITERATIONS,
                 )
