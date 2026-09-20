@@ -177,6 +177,7 @@ IOD_MAX_ORDER_TO_ESTIMATE = 4
 IOD_MAXIMUM_GOODING_DURATION = 1e5 # seconds
 IOD_OCCLUSION_PENALTY_WEIGHT = 1e2
 IOD_OBSERVER_STATE_PERTURBATION = [5, 5, 5, 0.01, 0.01, 0.01] # m and m/s
+IOD_RESIDUAL_LIMIT = 5
 
 # Phase - I
 MAX_RESIDUAL_MAGNITUDE = 15.0 # px
@@ -869,6 +870,10 @@ for arc_id, conditioning_data in conditioning_per_arc.items():
 for arc_id, res in IOD_results.residuals_std_per_arc.items():
     if np.isnan(res):
         print(f"{arc_id} has NaN residuals. Marking for removal.")
+        optical_observations_manager.arc_dict[arc_id].to_remove = True
+        arcs_removed_by_iod_stability.append(arc_id)
+    if res > IOD_RESIDUAL_LIMIT:
+        print(f"{arc_id} has extremelly excessive residuals. Marking for removal.")
         optical_observations_manager.arc_dict[arc_id].to_remove = True
         arcs_removed_by_iod_stability.append(arc_id)
 
