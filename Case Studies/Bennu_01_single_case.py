@@ -131,7 +131,7 @@ OBSERVER_LONGITUDE_OF_ASCENDING_NODE = 164 # degrees
 OBSERVER_FIRST_TRUE_ANOMALY = 111 # degrees
 
 # Simulation settings
-SEED = 42
+SEED = 7
 RNG = np.random.default_rng(SEED)
 SIM_START = DateTime(2026, 4, 14 , 12, 0, 0).to_epoch()
 SIM_MIN_DURATION = 24 * 3600 # seconds (Simulation can continue past if targets stay alive)
@@ -156,7 +156,7 @@ MAX_ORDER_TO_ESTIMATE = 20
 LIGHT_TIME_BUFFER = 1e-4 # seconds
 
 # Arc removal - automatic, on the conditioning of the full covariance
-CONDITIONING_THRESHOLD = 5e4
+CONDITIONING_THRESHOLD = 1e5
 
 # Arc removal - range-basin scan at the end of the run, printed for the next run: arcs that are
 # ambiguous, cannot be fitted, or need a radiation pressure coefficient outside this range
@@ -179,9 +179,11 @@ IOD_OCCLUSION_PENALTY_WEIGHT = 1e2
 IOD_OBSERVER_STATE_PERTURBATION = [5, 5, 5, 0.01, 0.01, 0.01] # m and m/s
 
 # Phase - I
-MAX_RESIDUAL_MAGNITUDE = 25.0 # px
+MAX_RESIDUAL_MAGNITUDE = 15.0 # px
 PHASE_I_TRIES = 2
 PHASE_I_MAX_ITERATIONS = 10
+PHASE_I_MAX_FAILS = 3
+PHASE_I_FAIL_ITERATIONS = 4
 
 # Phase - II
 PHASE_II_MAX_ITERATIONS = 10
@@ -1200,14 +1202,33 @@ if SIMULATE_ESTIMATION:
     )
 
     for _ in range(PHASE_I_TRIES):
-        residual_reduced_observations = (
-            optical_observations_manager.get_residual_reduced_observation_collection(
-                max_residual = MAX_RESIDUAL_MAGNITUDE,
-                min_number_of_observations = MIN_NUMBER_OF_OBSERVATIONS,
-                observations_simulators = estimator.observation_simulators,
-                bodies = bodies,
-            )
-        )
+
+        for _ in range(PHASE_I_MAX_FAILS):
+            try:
+                residual_reduced_observations = (
+                    optical_observations_manager.get_residual_reduced_observation_collection(
+                        max_residual = MAX_RESIDUAL_MAGNITUDE,
+                        min_number_of_observations = MIN_NUMBER_OF_OBSERVATIONS,
+                        observations_simulators = estimator.observation_simulators,
+                        bodies = bodies,
+                    )
+                )
+            except RuntimeError:
+                convergence_checker = estimation_analysis.estimation_convergence_checker(
+                    maximum_iterations=PHASE_I_FAIL_ITERATIONS,
+                )
+                estimation_input = estimation_analysis.EstimationInput(
+                    residual_reduced_observations,
+                    convergence_checker=convergence_checker,
+                    inverse_apriori_covariance=inverse_apriori_covariance,
+                )
+                estimation_input.define_estimation_settings(
+                    reintegrate_variational_equations=True,
+                )
+        
+                phase_i_output = estimator.perform_estimation(estimation_input)
+        
+                parameters_to_estimate.parameter_vector = phase_i_output.final_parameters
 
         convergence_checker = estimation_analysis.estimation_convergence_checker(
             maximum_iterations=PHASE_I_MAX_ITERATIONS,
