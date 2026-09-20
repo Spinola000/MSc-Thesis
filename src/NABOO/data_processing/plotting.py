@@ -1242,6 +1242,7 @@ def plot_zonal_coefficients_per_iteration(
     maximum_degree: int | None = None,
     maximum_order: int | None = None,
     *,
+    formal_errors: np.ndarray | None = None,
     symlog: bool = False,
     show_formal_errors: bool = True,
 ) -> tuple[plt.Figure, plt.Axes]:
@@ -1316,7 +1317,8 @@ def plot_zonal_coefficients_per_iteration(
     )
 
     if show_formal_errors:
-        formal_errors = np.asarray(estimation_output.formal_errors)
+        if formal_errors is None:
+            formal_errors = np.asarray(estimation_output.formal_errors)
         _check_case_vector_length(
             "parameter history", "formal error vector", formal_errors, parameter_count
         )

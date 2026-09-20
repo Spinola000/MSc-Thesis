@@ -1587,6 +1587,7 @@ if SIMULATE_ESTIMATION:
         maximum_degree=MAX_DEGREE_TO_ESTIMATE,
         maximum_order=MAX_ORDER_TO_ESTIMATE,
         symlog=True,
+        formal_errors=covariance_output.formal_errors
     )
     fig.show()
     fig.savefig(CASE_STUDY_OUTPUT / "zonal_coefficients_per_iteration.svg", dpi=300)
