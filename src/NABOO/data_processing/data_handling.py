@@ -573,6 +573,11 @@ class OpticalObservationCollectionManager:
         default_factory=list,
         repr=False
     )
+    residual_reduced_collecion: ObservationCollection | None = field(
+        init=False,
+        default=None,
+        repr=False
+    )
 
     def __post_init__(self):
         self.original_observation_collection = observations.create_new_observation_collection(
@@ -754,6 +759,8 @@ class OpticalObservationCollectionManager:
             observation_set_splitter=obs_splitter,
             observation_parser=pixels_parser,
         )
+
+        self.residual_reduced_collecion = observation_collection
 
         return observation_collection
 
@@ -1077,9 +1084,14 @@ def get_conditioning_per_arc(
 
 def get_observation_indices_per_arc(
     observation_manager: OpticalObservationCollectionManager,
+    *,
+    use_residual_reduced_observations: bool = False,
 ) -> dict[str, np.ndarray]:
     """Return per arc id the indices of its observations in the full observation vector."""
-    collection = observation_manager.observation_collection
+    collection = (
+        observation_manager.observation_collection if not use_residual_reduced_observations
+        else observation_manager.residual_reduced_collecion
+    )
     start_and_size = collection.observation_set_start_index_and_size
     indices_per_arc = {arc_id: [] for arc_id in observation_manager.arc_dict}
     for observable_type, sets_per_link in collection.sorted_observation_sets.items():
@@ -1167,6 +1179,8 @@ def get_information_gain_ratio_per_degree_per_arc(
 def get_pixel_residual_components_per_arc(
         estimation_output: estimation_analysis.EstimationOutput,
         observation_manager: OpticalObservationCollectionManager,
+        *,
+        use_residual_reduced_observations: bool = False,
     ) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]]:
     """Return the signed pixel residuals per arc, per estimation iteration.
 
@@ -1196,7 +1210,11 @@ def get_pixel_residual_components_per_arc(
         shaped (number of observations, number of iterations) - and the observation times.
     """
     residuals_history = np.asarray(estimation_output.residual_history)
-    collection = observation_manager.observation_collection
+    collection = (
+        observation_manager.observation_collection if not use_residual_reduced_observations
+        else observation_manager.residual_reduced_collecion
+    )
+
     observation_times = np.asarray(collection.concatenated_times)
     if residuals_history.shape[0] != observation_times.size:
         raise ValueError(
@@ -1206,7 +1224,9 @@ def get_pixel_residual_components_per_arc(
         )
 
     components_per_arc = {}
-    for arc_id, indices in get_observation_indices_per_arc(observation_manager).items():
+    for arc_id, indices in get_observation_indices_per_arc(
+        observation_manager, use_residual_reduced_observations=use_residual_reduced_observations
+    ).items():
         if indices.size == 0:
             continue
         horizontal_indices = indices[0::2]
@@ -1222,13 +1242,17 @@ def get_pixel_residual_components_per_arc(
 def get_pixel_residuals_per_arc(
         estimation_output: estimation_analysis.EstimationOutput,
         observation_manager: OpticalObservationCollectionManager,
+        *,
+        use_residual_reduced_observations: bool = False,
     ) -> dict[str, np.ndarray]:
     """Return the pixel residual magnitudes per arc, per estimation iteration."""
     return {
         arc_id: np.hypot(horizontal_residuals, vertical_residuals)
         for arc_id, (horizontal_residuals, vertical_residuals, _) in
         get_pixel_residual_components_per_arc(
-            estimation_output, observation_manager
+            estimation_output,
+            observation_manager,
+            use_residual_reduced_observations=use_residual_reduced_observations
         ).items()
     }
 

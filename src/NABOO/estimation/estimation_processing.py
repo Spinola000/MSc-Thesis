@@ -41,8 +41,8 @@ def fit_arcs_to_field(
         srp_coefficient_guess: float = 1.0,
         srp_coefficient_sigma: float = 0.2,
         range_shifts: Sequence[float] = (-300, -150.0, -100.0, -50.0, -25, 0.0, 25, 50.0, 100.0, 150.0, 300),
-        distinct_minimum_distance: float = 5.0,
-        ambiguity_threshold: float = 4.0,
+        distinct_minimum_distance: float = 15.0,
+        ambiguity_threshold: float = 9.0,
         maximum_iterations: int = 15,
         light_time_buffer: float = 1e-4,
 ) -> ArcRangeScanResult:

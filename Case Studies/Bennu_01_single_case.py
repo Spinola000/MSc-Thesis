@@ -864,17 +864,17 @@ for arc_id, conditioning_data in conditioning_per_arc.items():
         conditioning_data.velocity_condition_number > CONDITIONING_THRESHOLD
     ):
         print(f"{arc_id} has a high condition number. Marking for removal.")
-        optical_observations_manager.arc_dict[arc_id].to_remove = True
+        arcs_to_remove.append(arc_id)
         arcs_removed_by_conditioning.append(arc_id)
 
 for arc_id, res in IOD_results.residuals_std_per_arc.items():
     if np.isnan(res):
         print(f"{arc_id} has NaN residuals. Marking for removal.")
-        optical_observations_manager.arc_dict[arc_id].to_remove = True
+        arcs_to_remove.append(arc_id)
         arcs_removed_by_iod_stability.append(arc_id)
     if res > IOD_RESIDUAL_LIMIT:
         print(f"{arc_id} has extremelly excessive residuals. Marking for removal.")
-        optical_observations_manager.arc_dict[arc_id].to_remove = True
+        arcs_to_remove.append(arc_id)
         arcs_removed_by_iod_stability.append(arc_id)
 
 arcs_not_found = list(arcs_to_remove)
@@ -997,10 +997,12 @@ if ESTIMATE_SRP and IOD_RUN:
         if percentage < ECLIPSE_PERCENTAGE_THRESHOLD:
             bodies_to_estimate_SRP.append(body)
     if USE_TRUE_SRP_KNOWLEDGE:
+        full_design_matrix = full_covariance_output.design_matrix
         bodies_to_estimate_SRP = [
             body
             for body, j in full_covariance_indices.radiation_pressure_indices.items()
             if abs(full_covariance_output.normalization_terms[j]) > 1e-3
+            and np.linalg.norm(full_design_matrix[:, j]) > 0.0
         ]
 else:
     bodies_to_estimate_SRP = None
@@ -1256,33 +1258,42 @@ if SIMULATE_ESTIMATION:
 
         parameters_to_estimate.parameter_vector = phase_i_output.final_parameters
 
-    phase_i_true_errors = parameters_to_estimate.parameter_vector - truth_parameters
-    phase_i_states_per_arc = get_values_per_arc(
-        parameters_to_estimate.parameter_vector,
-        estimation_indices.arc_initial_state_indices,
-    )
-    phase_i_errors_per_arc = {
-        arc_id: state - true_arc_initial_states[arc_id]
-        for arc_id, state in phase_i_states_per_arc.items()
-    }
-    phase_i_errors_per_arc_mags = {
-        arc_id: (np.linalg.norm(error[:3]), np.linalg.norm(error[3:]))
-        for arc_id, error in phase_i_errors_per_arc.items()
-    }
-    phase_i_gravitational_parameter_error = (
-        parameters_to_estimate.parameter_vector[
-            estimation_indices.gravitational_parameter_indices[SMALL_BODY_NAME]
-        ] - gravitational_parameter_IOD.estimated_gravitational_parameter
-    )
-    phase_i_cossine_harmonics_errors = phase_i_output.final_parameters[
-        estimation_indices.harmonic_blocks[SMALL_BODY_NAME].cosine_start:
-        estimation_indices.harmonic_blocks[SMALL_BODY_NAME].cosine_start +
-        estimation_indices.harmonic_blocks[SMALL_BODY_NAME].cosine_size
-    ] - parameters_to_estimate.parameter_vector[
-        estimation_indices.harmonic_blocks[SMALL_BODY_NAME].cosine_start:
-        estimation_indices.harmonic_blocks[SMALL_BODY_NAME].cosine_start +
-        estimation_indices.harmonic_blocks[SMALL_BODY_NAME].cosine_size
-    ]
+        phase_i_true_errors = parameters_to_estimate.parameter_vector - truth_parameters
+        phase_i_states_per_arc = get_values_per_arc(
+            parameters_to_estimate.parameter_vector,
+            estimation_indices.arc_initial_state_indices,
+        )
+        phase_i_errors_per_arc = {
+            arc_id: state - true_arc_initial_states[arc_id]
+            for arc_id, state in phase_i_states_per_arc.items()
+        }
+        phase_i_errors_per_arc_mags = {
+            arc_id: (np.linalg.norm(error[:3]), np.linalg.norm(error[3:]))
+            for arc_id, error in phase_i_errors_per_arc.items()
+        }
+        phase_i_gravitational_parameter_error = (
+            parameters_to_estimate.parameter_vector[
+                estimation_indices.gravitational_parameter_indices[SMALL_BODY_NAME]
+            ] - gravitational_parameter_IOD.estimated_gravitational_parameter
+        )
+        phase_i_cossine_harmonics_errors = phase_i_output.final_parameters[
+            estimation_indices.harmonic_blocks[SMALL_BODY_NAME].cosine_start:
+            estimation_indices.harmonic_blocks[SMALL_BODY_NAME].cosine_start +
+            estimation_indices.harmonic_blocks[SMALL_BODY_NAME].cosine_size
+        ] - parameters_to_estimate.parameter_vector[
+            estimation_indices.harmonic_blocks[SMALL_BODY_NAME].cosine_start:
+            estimation_indices.harmonic_blocks[SMALL_BODY_NAME].cosine_start +
+            estimation_indices.harmonic_blocks[SMALL_BODY_NAME].cosine_size
+        ]
+        phase_i_res_per_arc = res_per_arc = get_pixel_residuals_per_arc(
+            phase_i_output,
+            optical_observations_manager,
+            use_residual_reduced_observations=True
+        )
+        phase_i_res_per_arc_avg = {
+            arc_id: (np.average(res_per_it**2, axis=0))**0.5
+            for arc_id, res_per_it in phase_i_res_per_arc.items()
+        }
 
 # %%
 # Phase II - a priori covariance, loosened on the states and the gravitational parameter
@@ -1341,6 +1352,66 @@ if SIMULATE_ESTIMATION:
 
     phase_ii_output = estimator.perform_estimation(estimation_input)
     parameters_to_estimate.parameter_vector = phase_ii_output.final_parameters
+
+# %%
+# Phase III - Try convergence again after arc re-fit
+# Do a post-fit for all arcs with fixed gravity field
+if SIMULATE_ESTIMATION and PHASE_III_ACTIVE:
+    estimation_analysis.Estimator(
+        bodies,
+        estimated_parameters=parameters_to_estimate,
+        observation_settings=camera_pixels_simulator.observation_settings,
+        propagator_settings=estimation_propagator_settings,
+    )
+    small_body_gravity_field = bodies.get(SMALL_BODY_NAME).gravity_field_model
+    range_scan = fit_arcs_to_field(
+        bodies,
+        SMALL_BODY_NAME,
+        {SMALL_BODY_NAME: (
+            small_body_gravity_field.cosine_coefficients,
+            small_body_gravity_field.sine_coefficients,
+        )},
+        get_values_per_arc(
+            phase_ii_output.final_parameters,
+            estimation_indices.arc_initial_state_indices,
+        ),
+        optical_observations_manager,
+        optical_target_acceleration_settings_est,
+        integrator_settings_multi_arcs,
+        bodies_to_estimate_srp=bodies_to_estimate_SRP or (),
+        srp_coefficient_guess=SRP_COEFFICIENT,
+        light_time_buffer=LIGHT_TIME_BUFFER,
+    )
+
+    post_fit_errors = {
+        arc: range_scan.fitted_states[arc] - true_arc_initial_states[arc]
+        for arc in range_scan.fitted_states
+    }
+
+    parameters_to_estimate.parameter_vector = phase_ii_output.final_parameters
+    set_arc_initial_states_to_IOD_values(
+        parameters_to_estimate,
+        optical_observations_manager,
+        range_scan.fitted_states
+    )
+
+    convergence_checker = estimation_analysis.estimation_convergence_checker(
+        maximum_iterations=PHASE_II_MAX_ITERATIONS,
+    )
+    estimation_input = estimation_analysis.EstimationInput(
+        optical_observations_manager.observation_collection,
+        convergence_checker=convergence_checker,
+        inverse_apriori_covariance=inverse_apriori_covariance,
+        apply_final_parameter_correction=False,
+    )
+    estimation_input.define_estimation_settings(
+        reintegrate_variational_equations=True,
+    )
+
+    # Phase II naming used for compatibility with inactive Phase III
+    phase_ii_output = estimator.perform_estimation(estimation_input)
+    parameters_to_estimate.parameter_vector = phase_ii_output.final_parameters
+
 
 # %%
 # Residual magnitudes per arc at the best iteration
@@ -1632,8 +1703,7 @@ if SIMULATE_ESTIMATION:
         if res > RESIDUAL_STD_THRESHOLD:
             print(f"{arc_id}: {res}")
 
-# %%
-# Do a post-fit for all arcs with fixed gravity field
+# %% Last fit and prepare for next run
 if SIMULATE_ESTIMATION:
     estimation_analysis.Estimator(
         bodies,
@@ -1660,25 +1730,21 @@ if SIMULATE_ESTIMATION:
         srp_coefficient_guess=SRP_COEFFICIENT,
         light_time_buffer=LIGHT_TIME_BUFFER,
     )
-    arcs_with_unphysical_srp = [
-        arc_id for arc_id, srp_coefficient in range_scan.fitted_srp_coefficients.items()
-        if not SCAN_SRP_COEFFICIENT_RANGE[0] < srp_coefficient < SCAN_SRP_COEFFICIENT_RANGE[1]
+
+    arcs_with_large_chi = [
+        arc for arc, chi_2 in range_scan.chi_squared_per_residual.items() if chi_2 > 3
     ]
     arcs_to_remove_next_run = sorted(
         set(range_scan.ambiguous_arcs)
-        | set(range_scan.failed_arcs),
-        #| set(arcs_with_unphysical_srp),
+        | set(range_scan.failed_arcs)
+        | set(arcs_with_large_chi),
         key=lambda arc_id: int(arc_id.split(":")[0].split()[1]),
     )
 
-    post_fit_errors = {
-        arc: range_scan.fitted_states[arc] - true_arc_initial_states[arc]
-        for arc in range_scan.fitted_states
-    }
 
     print(
         f"Range-basin scan: {len(range_scan.ambiguous_arcs)} ambiguous, "
-        f"{len(range_scan.failed_arcs)} failed, {len(arcs_with_unphysical_srp)} with Cr outside "
+        f"{len(range_scan.failed_arcs)} failed, {len(arcs_with_large_chi)} with high chi "
         f"{SCAN_SRP_COEFFICIENT_RANGE}"
     )
     print("Arcs to remove next run:")
