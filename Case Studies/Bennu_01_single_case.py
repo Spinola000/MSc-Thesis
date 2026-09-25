@@ -131,7 +131,8 @@ OBSERVER_LONGITUDE_OF_ASCENDING_NODE = 164 # degrees
 OBSERVER_FIRST_TRUE_ANOMALY = 111 # degrees
 
 # Simulation settings
-SEED = 7
+SEED = 2004
+GRAVITY_FIELD_SEED = 42
 RNG = np.random.default_rng(SEED)
 SIM_START = DateTime(2026, 4, 14 , 12, 0, 0).to_epoch()
 SIM_MIN_DURATION = 24 * 3600 # seconds (Simulation can continue past if targets stay alive)
@@ -322,7 +323,7 @@ if USE_KAULA_GRAVITY:
             alpha_zonal=KAULA_ALPHA_ZONAL,
             std_alpha_zonal=STD_KAULA_ALPHA_ZONAL,
             min_degree=2,
-            seed=SEED + 1,
+            seed=GRAVITY_FIELD_SEED,
         )
     )
     small_body_settings.gravity_field_settings = (
