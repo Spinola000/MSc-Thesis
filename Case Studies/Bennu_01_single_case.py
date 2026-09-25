@@ -857,7 +857,6 @@ arcs_to_remove = (
 )
 arcs_removed_by_conditioning = []
 arcs_removed_by_iod_stability = []
-arcs_not_found = list(arcs_to_remove)
 
 for arc_id, conditioning_data in conditioning_per_arc.items():
     if (
@@ -877,6 +876,8 @@ for arc_id, res in IOD_results.residuals_std_per_arc.items():
         print(f"{arc_id} has extremelly excessive residuals. Marking for removal.")
         optical_observations_manager.arc_dict[arc_id].to_remove = True
         arcs_removed_by_iod_stability.append(arc_id)
+
+arcs_not_found = list(arcs_to_remove)
 
 for arc_id, arc in optical_observations_manager.arc_dict.items():
     if arc_id in arcs_to_remove:
