@@ -1039,7 +1039,7 @@ covariance_input = estimation_analysis.CovarianceAnalysisInput(
 )
 covariance_input.define_covariance_settings(
     reintegrate_variational_equations=False,
-    save_design_matrix=False,
+    save_design_matrix=True,
 )
 
 print("Running covariance analysis after arc removal")
