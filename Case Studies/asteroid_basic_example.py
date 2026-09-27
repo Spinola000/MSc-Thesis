@@ -29,7 +29,6 @@ from NABOO.data_processing.data_handling import (
     load_all_spice_kernels,
 )
 from NABOO.data_processing.plotting import (
-    plot_arc_removal_analysis_single_observer,
     plot_covariance_matrix,
     plot_IOD_errors_per_arc_length,
     plot_kepler_deviation_per_arc,
@@ -478,19 +477,6 @@ for identifier, arc in optical_observations_manager.arc_dict.items():
 for identifier, arc in optical_observations_manager.removed_arc_dict.items():
     true_arc_initial_states[identifier] = bodies.get(arc.observed_body).ephemeris.cartesian_state(
         arc.arc_start_time
-    )
-
-if n_observers == 1:
-    *_, observability_figures, observability_metrics_per_arc = (
-        plot_arc_removal_analysis_single_observer(
-            optical_observations_manager,
-            true_arc_initial_states,
-            bodies,
-            small_body_name,
-            pixel_noise=noise_level_pixels,
-            srp_area_over_mass=reference_area / probe_mass if consider_srp else None,
-            radiation_pressure_coefficient=solar_radiation_pressure_coefficient,
-        )
     )
 
 

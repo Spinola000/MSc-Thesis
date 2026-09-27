@@ -36,7 +36,6 @@ from NABOO.data_processing.data_handling import (
     load_all_spice_kernels,
 )
 from NABOO.data_processing.plotting import (
-    plot_arc_removal_analysis_single_observer,
     plot_covariance_matrix,
     plot_information_gain_per_degree,
     plot_IOD_errors_per_arc_length,
@@ -906,23 +905,6 @@ fig, ax = plot_information_gain_per_degree(
 )
 fig.show()
 fig.savefig(CASE_STUDY_OUTPUT / "information_gain_per_degree.svg", dpi=300)
-
-
-# %%
-# Arc removal diagnostics, on the geometry of each arc, kept against removed
-if N_OBSERVERS == 1:
-    *_, observability_figures, observability_metrics_per_arc = (
-        plot_arc_removal_analysis_single_observer(
-            optical_observations_manager,
-            true_arc_initial_states,
-            bodies,
-            SMALL_BODY_NAME,
-            pixel_noise=OPTICAL_NOISE_STD,
-            srp_area_over_mass=SRP_REFERENCE_AREA / TARGET_MASS,
-            radiation_pressure_coefficient=SRP_COEFFICIENT,
-            correlation_per_arc=correlation_per_arc,
-        )
-    )
 
 # %%
 # Removed arcs by reason, over the full arc list
