@@ -181,14 +181,17 @@ IOD_OBSERVER_STATE_PERTURBATION = [5, 5, 5, 0.01, 0.01, 0.01] # m and m/s
 IOD_RESIDUAL_LIMIT = 5
 
 # Phase - I
-MAX_RESIDUAL_MAGNITUDE = 15.0 # px
+MAX_RESIDUAL_MAGNITUDE = 25.0 # px
 PHASE_I_TRIES = 2
-PHASE_I_MAX_ITERATIONS = 10
+PHASE_I_MAX_ITERATIONS = 15
 PHASE_I_MAX_FAILS = 3
 PHASE_I_FAIL_ITERATIONS = 4
 
 # Phase - II
 PHASE_II_MAX_ITERATIONS = 10
+
+# Phase - III
+PHASE_III_ACTIVE = True
 
 # Plotting and reporting
 TRUE_TO_FORMAL_ERROR_RATIO_THRESHOLD = 10.0
@@ -197,7 +200,9 @@ USE_KAULA_PRIORI_FOR_SNR = False
 if "output_dir" in argument_ditc:
     CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
 else:
-    CASE_STUDY_OUTPUT = OUTPUT_DIR / "Bennu_01_single_case"
+    CASE_STUDY_OUTPUT = (
+        OUTPUT_DIR / ("Bennu_01_single_case_" + str(SEED) + "_" + str(GRAVITY_FIELD_SEED))
+    )
 CASE_STUDY_OUTPUT.mkdir(parents=True, exist_ok=True)
 
 if SIMULATE_ESTIMATION and not IOD_RUN:
@@ -706,6 +711,7 @@ if IOD_RUN:
         kaula_K_rms = KAULA_RMS,
         kaula_alpha_rms = KAULA_ALPHA_RMS,
         kaula_alpha_zonal = KAULA_ALPHA_ZONAL,
+        seed_from_previous_arc=True,
     )
 
     IOD_errors_per_arc = {
@@ -768,7 +774,7 @@ cov_inverse_apriori_covariance_per_type = {
     parameters_setup.EstimatableParameterTypes.radiation_pressure_coefficient_type:
         lambda: [0.2**-2],
     parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type:
-        lambda: (1e2*get_kaula_rule_coefficients(
+        lambda: (1e0*get_kaula_rule_coefficients(
             maximum_degree=MAX_DEGREE_TO_ESTIMATE,
             maximum_order=MAX_ORDER_TO_ESTIMATE,
             K_rms=KAULA_RMS,
@@ -779,7 +785,7 @@ cov_inverse_apriori_covariance_per_type = {
             minimum_order=0,
         ))**-2,
     parameters_setup.EstimatableParameterTypes.spherical_harmonics_sine_coefficient_block_type:
-        lambda: (1e2*get_kaula_rule_coefficients(
+        lambda: (1e0*get_kaula_rule_coefficients(
             maximum_degree=MAX_DEGREE_TO_ESTIMATE,
             maximum_order=MAX_ORDER_TO_ESTIMATE,
             K_rms=KAULA_RMS,
@@ -1164,14 +1170,14 @@ if SIMULATE_ESTIMATION:
     inverse_apriori_covariance_per_type = {
         parameters_setup.EstimatableParameterTypes.gravitational_parameter_type:
             lambda: [(
-                gravitational_parameter_IOD.formal_error_gravitational_parameter*1e1
+                gravitational_parameter_IOD.formal_error_gravitational_parameter*1e0
             )**-2],
         parameters_setup.EstimatableParameterTypes.initial_body_state_type:
-            lambda: (gravitational_parameter_IOD.initial_state_formal_errors[:6]*1e-3)**-2,
+            lambda: (gravitational_parameter_IOD.initial_state_formal_errors[:6]*1e-2)**-2,
         parameters_setup.EstimatableParameterTypes.arc_wise_initial_body_state_type:
-            lambda: [200**-2]*3 + [0.2**-2]*3,
+            lambda: [200**-2]*3 + [(0.5*escape_velocity)**-2]*3,
         parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type:
-            lambda: (1e-0*get_kaula_rule_coefficients(
+            lambda: (1e-1*get_kaula_rule_coefficients(
                 maximum_degree=MAX_DEGREE_TO_ESTIMATE,
                 maximum_order=MAX_ORDER_TO_ESTIMATE,
                 K_rms=KAULA_RMS,
@@ -1182,7 +1188,7 @@ if SIMULATE_ESTIMATION:
                 minimum_order=0,
             ))**-2,
         parameters_setup.EstimatableParameterTypes.spherical_harmonics_sine_coefficient_block_type:
-            lambda: (1e-0*get_kaula_rule_coefficients(
+            lambda: (1e-1*get_kaula_rule_coefficients(
                 maximum_degree=MAX_DEGREE_TO_ESTIMATE,
                 maximum_order=MAX_ORDER_TO_ESTIMATE,
                 K_rms=KAULA_RMS,
@@ -1712,7 +1718,7 @@ if SIMULATE_ESTIMATION:
         propagator_settings=estimation_propagator_settings,
     )
     small_body_gravity_field = bodies.get(SMALL_BODY_NAME).gravity_field_model
-    range_scan = fit_arcs_to_field(
+    final_range_scan = fit_arcs_to_field(
         bodies,
         SMALL_BODY_NAME,
         {SMALL_BODY_NAME: (
@@ -1732,11 +1738,11 @@ if SIMULATE_ESTIMATION:
     )
 
     arcs_with_large_chi = [
-        arc for arc, chi_2 in range_scan.chi_squared_per_residual.items() if chi_2 > 3
+        arc for arc, chi_2 in final_range_scan.chi_squared_per_residual.items() if chi_2 > 3
     ]
     arcs_to_remove_next_run = sorted(
-        set(range_scan.ambiguous_arcs)
-        | set(range_scan.failed_arcs)
+        set(final_range_scan.ambiguous_arcs)
+        | set(final_range_scan.failed_arcs)
         | set(arcs_with_large_chi),
         key=lambda arc_id: int(arc_id.split(":")[0].split()[1]),
     )
@@ -1745,7 +1751,6 @@ if SIMULATE_ESTIMATION:
     print(
         f"Range-basin scan: {len(range_scan.ambiguous_arcs)} ambiguous, "
         f"{len(range_scan.failed_arcs)} failed, {len(arcs_with_large_chi)} with high chi "
-        f"{SCAN_SRP_COEFFICIENT_RANGE}"
     )
     print("Arcs to remove next run:")
     for arc_id in arcs_to_remove_next_run:

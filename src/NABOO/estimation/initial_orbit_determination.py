@@ -454,6 +454,7 @@ def IOD_N_Gooding(
         pixel_noise: float = 0.1,
         maximum_depth_sigma: float = 1.0,
         surface_departure_over_triangulation: bool = False,
+        seed_from_previous_arc: bool = True,
     ) -> IOD_Result:
     """Perform Initial Orbit Determination (IOD) using N-Gooding's method.
 
@@ -525,6 +526,12 @@ def IOD_N_Gooding(
         surface_departure_over_triangulation: At a first-detection start seen by several
             observers, prefer the surface-intersection pin over triangulation. Default
             False, i.e. triangulation (a measurement) wins over the surface assumption.
+        seed_from_previous_arc: For an arc whose probe was already solved in an earlier arc,
+            propagate that solution (with the earlier arc's refinement dynamics) to this
+            arc's first and last observations and use the predicted ranges as Gooding's
+            starting ranges. A later arc starts mid-flight, so the surface intersection is
+            a poor seed for it, and its own angles fix the range only weakly. If the seeded
+            solve does not converge, the surface seed is used as usual.
 
     Returns:
         IOD_Result object containing the results of the IOD process.
@@ -555,6 +562,34 @@ def IOD_N_Gooding(
             "rotation_model": observer_body.rotation_model,
             "ephemeris": observer_body.ephemeris,
         }
+
+    # Latest solution per probe, with the refinement environment it was estimated in
+    previous_solution_per_probe = {}
+
+    def predict_from_previous_solution(probe_name: str, epoch: float) -> np.ndarray | None:
+        """State of the probe at `epoch`, propagated from its latest earlier solution."""
+        solution = previous_solution_per_probe.get(probe_name)
+        if solution is None or solution["epoch"] >= epoch:
+            return None
+        prediction_settings = propagation_setup.propagator.translational(
+            central_bodies=[solution["central_body"]],
+            acceleration_models=solution["acceleration_models"],
+            bodies_to_integrate=[probe_name],
+            initial_states=solution["state"],
+            initial_time=solution["epoch"],
+            integrator_settings=solution["integrator_settings"],
+            termination_settings=propagation_setup.propagator.time_termination(
+                epoch, terminate_exactly_on_final_condition=True
+            ),
+            propagator=propagation_setup.propagator.cowell,
+        )
+        try:
+            history = simulator.create_dynamics_simulator(
+                solution["bodies"], prediction_settings
+            ).propagation_results.state_history
+        except RuntimeError:
+            return None
+        return np.asarray(history[max(history)])
 
     for arc_label, arc in observation_manager.arc_dict.items():
         probe_name = arc.observed_body
@@ -897,7 +932,23 @@ def IOD_N_Gooding(
                 )
             gooding_initial_state, best_residuals_avg = best_solution
         else:
-            solution = solve_from(rhos)
+            predicted_initial = predicted_final = None
+            if seed_from_previous_arc:
+                predicted_initial = predict_from_previous_solution(probe_name, initial_time)
+                predicted_final = predict_from_previous_solution(probe_name, final_time)
+            solution = None
+            if predicted_initial is not None and predicted_final is not None:
+                seeded_ranges = clamp_to_limits(np.array([
+                    (predicted_initial[:3] - initial_position) @ initial_line,
+                    (predicted_final[:3] - final_position) @ final_line,
+                ]))
+                print(
+                    f"Gooding seeded from the previous solution of probe {probe_name}: "
+                    f"ranges {seeded_ranges}"
+                )
+                solution = solve_from(seeded_ranges)
+            if solution is None:
+                solution = solve_from(rhos)
             for seed_scale in (0.5, 2.0):
                 if solution is not None:
                     break
@@ -1175,6 +1226,14 @@ def IOD_N_Gooding(
             residuals_std_per_arc[arc_label] = np.nan
             state_std_per_arc[arc_label] = np.full(6, np.nan)
             print(f"!!!Using results from Gooding directly!!!")
+            previous_solution_per_probe[probe_name] = {
+                "epoch": i_time - 1e-4,
+                "state": gooding_initial_state,
+                "central_body": central_body_name,
+                "bodies": bodies_estimation,
+                "acceleration_models": acceleration_models,
+                "integrator_settings": integrator_settings,
+            }
             continue
 
         # Debug check: flag states where the line of sight from an observer to the
@@ -1240,6 +1299,14 @@ def IOD_N_Gooding(
         initial_times_per_arc[arc_label] = i_time
         residuals_std_per_arc[arc_label] = np.std(estimation_output.final_residuals)
         state_std_per_arc[arc_label] = estimation_output.formal_errors[:6]
+        previous_solution_per_probe[probe_name] = {
+            "epoch": i_time - 1e-4,
+            "state": estimation_output.final_parameters[:6],
+            "central_body": central_body_name,
+            "bodies": bodies_estimation,
+            "acceleration_models": acceleration_models,
+            "integrator_settings": integrator_settings,
+        }
         print("\n")
 
     return IOD_Result(
