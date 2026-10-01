@@ -53,7 +53,8 @@ def estimate_gravitational_parameter_and_observer_states(
     integrator_type: propagation_setup.integrator.CoefficientSets = propagation_setup.integrator.rk_4,
     time_step: float = 100,
     central_body_ephemeris: environment.Ephemeris = None,
-    central_body_name: str = "CentralBody"
+    central_body_name: str = "CentralBody",
+    final_time: float | None = None,
 ) -> ObserverIODResult:
     """Estimate the gravitational parameter of a central body from observations.
 
@@ -67,6 +68,8 @@ def estimate_gravitational_parameter_and_observer_states(
         integrator_type: Integrator type to use (default rk_4)
         time_step: Integration time step in seconds (default 100)
         central_body_ephemeris: Ephemeris of the central body. If None, a default ephemeris is used.
+        final_time: Propagate the observers at least up to this epoch, so the returned
+            ephemerides also cover observations of other types past the last position one.
 
     Returns:
         ObserverIODResult with the estimated gravitational parameter, its formal
@@ -99,6 +102,8 @@ def estimate_gravitational_parameter_and_observer_states(
     all_observation_times = np.array(all_observation_times)
     t_init = np.min(all_observation_times)
     t_final = np.max(all_observation_times)
+    if final_time is not None:
+        t_final = max(t_final, final_time)
 
     body_settings = environment_setup.get_default_body_settings(
         ["Sun"],
@@ -334,10 +339,20 @@ def is_in_eclipse(source_position: np.ndarray, target_position: np.ndarray, cent
 
 @dataclass(slots = True)
 class IOD_Result:
-    """Data class to hold the results of the IOD process."""
+    """Data class to hold the results of the IOD process.
+
+    Every state is at the arc's first observation. `final_states_N_Good_per_arc` is the
+    two-range (first and last observation) Gooding state, `patched_lambert_states_per_arc` the
+    patched-Lambert state (ranges at every knot; only arcs where that fit ran and succeeded),
+    and `initial_states_per_arc` the refined state, from whichever candidate
+    `refinement_candidate_per_arc` names ("Gooding" or "patched Lambert").
+    """
     initial_times_per_arc: dict[str, float] = field(default_factory=dict)
     initial_states_per_arc: dict[str, np.ndarray] = field(default_factory=dict)
     final_states_N_Good_per_arc: dict[str, np.ndarray] = field(default_factory=dict)
+    patched_lambert_states_per_arc: dict[str, np.ndarray] = field(default_factory=dict)
+    refinement_candidate_per_arc: dict[str, str] = field(default_factory=dict)
+    refined_rms_per_candidate_per_arc: dict[str, dict[str, float]] = field(default_factory=dict)
     residuals_std_per_arc: dict[str, float] = field(default_factory=dict)
     state_std_per_arc: dict[str, np.ndarray] = field(default_factory=dict)
     percentage_of_eclipse_per_arc: dict[str, float] = field(default_factory=dict)
@@ -672,6 +687,9 @@ def IOD_N_Gooding(
     initial_times_per_arc = {}
 
     final_states_N_Good_per_arc = {}
+    patched_lambert_states_per_arc = {}
+    refinement_candidate_per_arc = {}
+    refined_rms_per_candidate_per_arc = {}
     percentage_of_eclipse_per_arc = {}
     gooding_residuals_per_arc = {}
 
@@ -1092,6 +1110,7 @@ def IOD_N_Gooding(
             )
             if patched_state is not None:
                 candidate_states["patched Lambert"] = patched_state
+                patched_lambert_states_per_arc[arc_label] = patched_state
 
         # Sampled over the refinement arc, which is what the SRP decision applies to
         percentage_of_eclipse = 0
@@ -1371,8 +1390,12 @@ def IOD_N_Gooding(
                 continue
             candidate_rms = np.sqrt(np.mean(np.asarray(candidate_output.final_residuals) ** 2))
             print(f"Refinement from the {candidate_name} state: {candidate_rms:.4f} px RMS")
+            refined_rms_per_candidate_per_arc.setdefault(arc_label, {})[candidate_name] = (
+                candidate_rms
+            )
             if candidate_rms < best_rms:
                 estimation_output, best_rms = candidate_output, candidate_rms
+                refinement_candidate_per_arc[arc_label] = candidate_name
         if estimation_output is not None:
             parameters_to_estimate.parameter_vector = estimation_output.final_parameters
         else:
@@ -1471,6 +1494,9 @@ def IOD_N_Gooding(
         residuals_std_per_arc=residuals_std_per_arc,
         state_std_per_arc=state_std_per_arc,
         final_states_N_Good_per_arc=final_states_N_Good_per_arc,
+        patched_lambert_states_per_arc=patched_lambert_states_per_arc,
+        refinement_candidate_per_arc=refinement_candidate_per_arc,
+        refined_rms_per_candidate_per_arc=refined_rms_per_candidate_per_arc,
         percentage_of_eclipse_per_arc=percentage_of_eclipse_per_arc,
         gooding_residuals_per_arc=gooding_residuals_per_arc
     )

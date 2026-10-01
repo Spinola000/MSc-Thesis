@@ -298,39 +298,62 @@ def plot_IOD_errors_per_arc_length(
     iod_result: IOD_Result,
     optical_observations_manager: OpticalObservationCollectionManager,
     bodies: SystemOfBodies,
-) -> tuple[plt.Figure, np.ndarray, dict[str, tuple[float, float, float, float, float]]]:
-    """Plot the N-Gooding state errors, before and after refinement, against the arc length.
+    *,
+    plot_both_lambert_solutions: bool = False,
+) -> tuple[plt.Figure, np.ndarray]:
+    """Plot the IOD state errors against the arc length, before and after refinement.
+
+    Before refinement, each arc shows the Lambert solution the refinement kept: the two-range
+    Gooding state (ranges at the first and last observation) or the patched-Lambert state
+    (ranges at every knot). An arc whose refinement failed shows the Gooding state.
 
     Args:
         iod_result: Output of `IOD_N_Gooding`.
         optical_observations_manager: Manager holding the arcs the IOD was run on.
         bodies: System of bodies, used for the true probe states.
-
-    Returns:
-        The figure, the axes, and the (arc length, position and velocity errors before
-        refinement, position and velocity errors after refinement) of each arc.
+        plot_both_lambert_solutions: Draw the Gooding and patched-Lambert states as two
+            series, for every arc, instead of only the one the refinement kept.
     """
-    errors_per_arc = {}
+    if plot_both_lambert_solutions:
+        states_per_stage = {
+            "Gooding, first and last range": (
+                iod_result.final_states_N_Good_per_arc, "tab:blue"
+            ),
+            "Patched Lambert, knot ranges": (
+                iod_result.patched_lambert_states_per_arc, "tab:green"
+            ),
+        }
+    else:
+        kept_lambert_states = {
+            identifier: (
+                iod_result.patched_lambert_states_per_arc[identifier]
+                if iod_result.refinement_candidate_per_arc.get(identifier) == "patched Lambert"
+                else gooding_state
+            )
+            for identifier, gooding_state in iod_result.final_states_N_Good_per_arc.items()
+        }
+        states_per_stage = {"Lambert, kept for refinement": (kept_lambert_states, "tab:blue")}
+    states_per_stage["Refined"] = (iod_result.initial_states_per_arc, "tab:orange")
     arc_dict = optical_observations_manager.arc_dict
-    for identifier, initial_time in iod_result.initial_times_per_arc.items():
-        arc = arc_dict[identifier]
-        true_state = bodies.get(arc.observed_body).ephemeris.cartesian_state(initial_time)
-        gooding_error = iod_result.final_states_N_Good_per_arc[identifier] - true_state
-        refined_error = iod_result.initial_states_per_arc[identifier] - true_state
-        errors_per_arc[identifier] = (
-            arc.length,
-            float(np.linalg.norm(gooding_error[:3])),
-            float(np.linalg.norm(gooding_error[3:])),
-            float(np.linalg.norm(refined_error[:3])),
-            float(np.linalg.norm(refined_error[3:])),
-        )
-
-    errors = np.array(list(errors_per_arc.values()))
 
     fig, ax = plt.subplots(2, 1, figsize=(10, 8), dpi=150, sharex=True)
-    for row, label, color in ((1, "Before refinement", "tab:blue"), (3, "After refinement", "tab:orange")):  # noqa: E501
-        ax[0].scatter(errors[:, 0], errors[:, row], color=color, s=25, alpha=0.8, label=label)
-        ax[1].scatter(errors[:, 0], errors[:, row + 1], color=color, s=25, alpha=0.8, label=label)
+    for label, (states_per_arc, color) in states_per_stage.items():
+        errors = []
+        for identifier, state in states_per_arc.items():
+            arc = arc_dict[identifier]
+            true_state = bodies.get(arc.observed_body).ephemeris.cartesian_state(
+                iod_result.initial_times_per_arc[identifier]
+            )
+            errors.append([
+                arc.length,
+                np.linalg.norm(state[:3] - true_state[:3]),
+                np.linalg.norm(state[3:] - true_state[3:]),
+            ])
+        if not errors:
+            continue
+        errors = np.array(errors)
+        ax[0].scatter(errors[:, 0], errors[:, 1], color=color, s=25, alpha=0.7, label=label)
+        ax[1].scatter(errors[:, 0], errors[:, 2], color=color, s=25, alpha=0.7, label=label)
     ax[0].set_ylabel("Position error [m]")
     ax[1].set_ylabel("Velocity error [m/s]")
     ax[1].set_xlabel("Arc length [s]")
@@ -339,7 +362,7 @@ def plot_IOD_errors_per_arc_length(
         axis.set_yscale("log")
         axis.grid(True, which="both", alpha=0.3)
         axis.legend(loc="best")
-    ax[0].set_title("N-Gooding IOD errors")
+    ax[0].set_title("IOD errors per stage")
 
     return fig, ax
 
@@ -1493,6 +1516,8 @@ def plot_arc_orbit_data_historiogram(
             "Hop velocity [cm/s]": spherical_elements[3] * 100,
             "Azimuth [deg]": np.degrees(spherical_elements[5]),
             "Launch elevation [deg]": np.degrees(spherical_elements[4]),
+            "Inclination [deg]": np.degrees(keplerian_elements[2]),
+            "Right ascension of ascending node [deg]": np.degrees(keplerian_elements[4]),
         }
 
     grouped_arcs = {group: list(arc_ids) for group, arc_ids in arcs_per_group.items()}
@@ -1504,7 +1529,7 @@ def plot_arc_orbit_data_historiogram(
         if ungrouped_arcs:
             grouped_arcs["Ungrouped"] = ungrouped_arcs
 
-    fig, axes = plt.subplots(2, 3, figsize=(15, 8), dpi=200, constrained_layout=True)
+    fig, axes = plt.subplots(2, 4, figsize=(20, 8), dpi=200, constrained_layout=True)
     for ax, quantity in zip(axes.flat, next(iter(data_per_arc.values()))):
         values_per_group = []
         for arc_ids in grouped_arcs.values():

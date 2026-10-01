@@ -755,7 +755,7 @@ arcs_with_low_iod_error =[]
 for arc_id in optical_observations_manager.full_arc_dict:
     if IOD_errors_per_arc_mags[arc_id][0] > 50 or IOD_errors_per_arc_mags[arc_id][1] > 0.1:
         arcs_with_large_iod_error.append(arc_id)
-    elif IOD_errors_per_arc_mags[arc_id][0] > 20 or IOD_errors_per_arc_mags[arc_id][1] > 0.05:
+    elif IOD_errors_per_arc_mags[arc_id][0] > 0.1*small_body_radius or IOD_errors_per_arc_mags[arc_id][1] > 0.2*escape_velocity:
         arcs_with_medium_iod_error.append(arc_id)
     else:
         arcs_with_low_iod_error.append(arc_id)
