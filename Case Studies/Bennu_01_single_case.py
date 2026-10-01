@@ -36,6 +36,8 @@ from NABOO.data_processing.data_handling import (
     load_all_spice_kernels,
 )
 from NABOO.data_processing.plotting import (
+    plot_arc_orbit_data_historiogram,
+    plot_arc_pixel_coordinates_with_gradient,
     plot_covariance_matrix,
     plot_information_gain_per_degree,
     plot_IOD_errors_per_arc_length,
@@ -46,6 +48,7 @@ from NABOO.data_processing.plotting import (
     plot_pixels_residuals_history_per_arc,
     plot_spherical_harmonics_SNR,
     plot_spherical_harmonics_true_to_formal_error_ratio,
+    plot_straight_line_deviation_per_arc,
     plot_zonal_coefficients_per_iteration,
     trajectory_3d,
     trajectory_3d_no_identification,
@@ -130,7 +133,7 @@ OBSERVER_LONGITUDE_OF_ASCENDING_NODE = 164 # degrees
 OBSERVER_FIRST_TRUE_ANOMALY = 111 # degrees
 
 # Simulation settings
-SEED = 2004
+SEED = 2026
 GRAVITY_FIELD_SEED = 42
 RNG = np.random.default_rng(SEED)
 SIM_START = DateTime(2026, 4, 14 , 12, 0, 0).to_epoch()
@@ -177,7 +180,9 @@ IOD_MAX_ORDER_TO_ESTIMATE = 4
 IOD_MAXIMUM_GOODING_DURATION = 1e5 # seconds
 IOD_OCCLUSION_PENALTY_WEIGHT = 1e2
 IOD_OBSERVER_STATE_PERTURBATION = [5, 5, 5, 0.01, 0.01, 0.01] # m and m/s
-IOD_RESIDUAL_LIMIT = 5
+IOD_RESIDUAL_LIMIT = 1.5
+IOD_PATCHED_SEGMENT_LENGTH = 400.0 # seconds, None refines the two-range Gooding state only
+IOD_PATCHED_SIGMA_DV = 1e-4 # m/s
 
 # Phase - I
 MAX_RESIDUAL_MAGNITUDE = 25.0 # px
@@ -629,6 +634,16 @@ fig.show()
 fig.savefig(CASE_STUDY_OUTPUT / "kepler_deviation_per_arc.svg", dpi=300)
 
 # %%
+# Departure from straight-line motion over each observed arc
+fig, ax = plot_straight_line_deviation_per_arc(
+    state_history_per_body,
+    optical_observations_manager,
+    central_body_name=SMALL_BODY_NAME,
+)
+fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "straight_line_deviation_per_arc.svg", dpi=300)
+
+# %%
 # Plot the pixel coordinates of the simulated observations
 fig, ax = plot_pixel_coordinates(
     optical_observations_manager.observation_collection, color_skip=N_OBSERVERS
@@ -711,6 +726,8 @@ if IOD_RUN:
         kaula_alpha_rms = KAULA_ALPHA_RMS,
         kaula_alpha_zonal = KAULA_ALPHA_ZONAL,
         seed_from_previous_arc=True,
+        patched_segment_length = IOD_PATCHED_SEGMENT_LENGTH,
+        patched_sigma_dv = IOD_PATCHED_SIGMA_DV,
     )
 
     IOD_errors_per_arc = {
@@ -729,6 +746,47 @@ if IOD_RUN:
         arc_id: (np.linalg.norm(error[:3]), np.linalg.norm(error[3:]))
         for arc_id, error in IOD_N_Gooding_errors_per_arc.items()
     }
+
+# %%
+# IOD errors orbit data
+arcs_with_large_iod_error = []
+arcs_with_medium_iod_error = []
+arcs_with_low_iod_error =[]
+for arc_id in optical_observations_manager.full_arc_dict:
+    if IOD_errors_per_arc_mags[arc_id][0] > 50 or IOD_errors_per_arc_mags[arc_id][1] > 0.1:
+        arcs_with_large_iod_error.append(arc_id)
+    elif IOD_errors_per_arc_mags[arc_id][0] > 20 or IOD_errors_per_arc_mags[arc_id][1] > 0.05:
+        arcs_with_medium_iod_error.append(arc_id)
+    else:
+        arcs_with_low_iod_error.append(arc_id)
+
+fig, ax = plot_arc_orbit_data_historiogram(
+    optical_observations_manager,
+    true_arc_initial_states,
+    {
+        "High IOD error": arcs_with_large_iod_error,
+        "Medium IOD error": arcs_with_medium_iod_error,
+        "Low IOD error": arcs_with_low_iod_error,
+    },
+    gravitational_parameter,
+    small_body_radius,
+)
+fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "arc_orbit_data_iod_error_histogram.svg", dpi=300)
+
+# %%
+# Plot iod error coefficient
+iod_error_coefficient = {
+    arc_id: np.log(pos_err/small_body_radius + vel_err/escape_velocity)
+    for arc_id, (pos_err, vel_err) in  IOD_errors_per_arc_mags.items()
+}
+fig, axes = plot_arc_pixel_coordinates_with_gradient(
+    optical_observations_manager,
+    iod_error_coefficient,
+    "IOD error coefficient"
+)
+fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "arc_orbit_data_iod_error_gradient.svg", dpi=300)
 
 # %%
 # IOD errors against the arc length
@@ -1191,16 +1249,15 @@ if SIMULATE_ESTIMATION:
 # %%
 # Phase I - estimation on the residual-reduced observations
 if SIMULATE_ESTIMATION:
-    estimator = estimation_analysis.Estimator(
-        bodies,
-        estimated_parameters=parameters_to_estimate,
-        observation_settings=camera_pixels_simulator.observation_settings,
-        propagator_settings=estimation_propagator_settings,
-    )
-
     residual_reduced_observations = None
     for i in range(PHASE_I_TRIES):
         for j in range(PHASE_I_MAX_FAILS + 1):
+            estimator = estimation_analysis.Estimator(
+                bodies,
+                estimated_parameters=parameters_to_estimate,
+                observation_settings=camera_pixels_simulator.observation_settings,
+                propagator_settings=estimation_propagator_settings,
+            )
             try:
                 residual_reduced_observations = (
                     optical_observations_manager.get_residual_reduced_observation_collection(
@@ -1282,6 +1339,22 @@ if SIMULATE_ESTIMATION:
             arc_id: (np.average(res_per_it**2, axis=0))**0.5
             for arc_id, res_per_it in phase_i_res_per_arc.items()
         }
+
+        fig, ax = plot_zonal_coefficients_per_iteration(
+            phase_i_output,
+            parameters_to_estimate,
+            truth_parameters,
+            SMALL_BODY_NAME,
+            maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+            maximum_order=MAX_ORDER_TO_ESTIMATE,
+            symlog=True,
+            formal_errors=covariance_output.formal_errors
+        )
+        fig.show()
+        fig.savefig(
+            CASE_STUDY_OUTPUT / ("zonal_coefficients_per_iteration_phase_i_" + f"{i}_" + ".svg"),
+            dpi=300,
+        )
 
 # %%
 # Phase II - a priori covariance, loosened on the states and the gravitational parameter
@@ -1680,6 +1753,30 @@ if SIMULATE_ESTIMATION:
     fig.savefig(CASE_STUDY_OUTPUT / "low_high_true_to_formal_error_ratio_arcs.svg", dpi=300)
 
 # %%
+# Plot historiogram with true to formal error ratio separation
+if SIMULATE_ESTIMATION:
+    fig, ax = plot_arc_orbit_data_historiogram(
+        optical_observations_manager,
+        true_arc_initial_states,
+        {
+            "High true to formal": [
+                arc_id for arc_id, arc in optical_observations_manager.arc_dict.items()
+                if arc in high_true_to_formal
+            ],
+            "Low true to formal": [
+                arc_id for arc_id, arc in optical_observations_manager.arc_dict.items()
+                if arc in low_true_to_formal
+            ]
+        },
+        gravitational_parameter,
+        small_body_radius,
+    )
+    fig.show()
+    fig.savefig(
+        CASE_STUDY_OUTPUT / "arc_orbit_data_true_to_formal_histogram.svg", dpi=300
+    )
+
+# %%
 # Arcs still carrying residuals at the end of the estimation - candidates for
 # ARCS_TO_REMOVE_HIGH_RES on the next run
 if SIMULATE_ESTIMATION:
@@ -1707,10 +1804,10 @@ if SIMULATE_ESTIMATION:
             small_body_gravity_field.cosine_coefficients,
             small_body_gravity_field.sine_coefficients,
         )},
-        get_values_per_arc(
-            phase_ii_output.final_parameters,
-            estimation_indices.arc_initial_state_indices,
-        ),
+        {
+            arc_id: estimated_states_per_arc.get(arc_id, state)
+            for arc_id, state in IOD_results.initial_states_per_arc.items()
+        },
         optical_observations_manager,
         optical_target_acceleration_settings_est,
         integrator_settings_multi_arcs,
@@ -1737,6 +1834,36 @@ if SIMULATE_ESTIMATION:
     print("Arcs to remove next run:")
     for arc_id in arcs_to_remove_next_run:
         print(f"    '{arc_id}',")
+
+# %%
+# Plot final estimation error coefficient
+if SIMULATE_ESTIMATION:
+    estimation_error_coefficient = {
+        arc_id: np.log(pos_err/small_body_radius + vel_err/escape_velocity)
+        for arc_id, (pos_err, vel_err) in true_errors_per_arc_mags.items()
+    }
+    fig, axes = plot_arc_pixel_coordinates_with_gradient(
+        optical_observations_manager,
+        estimation_error_coefficient,
+        "Estimation error coefficient"
+    )
+    fig.show()
+    fig.savefig(CASE_STUDY_OUTPUT / "arc_orbit_data_estimation_error_gradient.svg", dpi=300)
+
+# %%
+# Plot final true to formal error ratio
+if SIMULATE_ESTIMATION:
+    log_true_to_formal_ratio = {
+        arc_id: np.log10(max(pos_ratio, vel_ratio))
+        for arc_id, (pos_ratio, vel_ratio) in true_to_formal_error_ratio_per_arc.items()
+    }
+    fig, axes = plot_arc_pixel_coordinates_with_gradient(
+        optical_observations_manager,
+        log_true_to_formal_ratio,
+        "log10 true to formal error ratio [-]"
+    )
+    fig.show()
+    fig.savefig(CASE_STUDY_OUTPUT / "arc_true_to_formal_ratio_gradient.svg", dpi=300)
 
 # %%
 run_time = time() - start_time

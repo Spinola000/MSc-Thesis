@@ -5,6 +5,8 @@ This module contains functions for performing initial orbit determination (IOD)
 from dataclasses import dataclass, field
 
 import numpy as np
+from scipy.optimize import least_squares  # type: ignore[import-untyped]
+from scipy.sparse import lil_matrix  # type: ignore[import-untyped]
 from tudatpy.astro.element_conversion import cartesian_to_keplerian, keplerian_to_cartesian
 from tudatpy.astro.two_body_dynamics import LambertTargeterIzzo, propagate_kepler_orbit
 from tudatpy.dynamics import (
@@ -27,9 +29,6 @@ from NABOO.estimation.estimation_input import (
 # Epoch-comparison epsilon [s], far below the observation cadence. Groups observations that
 # two observers take at the same instant, and deduplicates shared epochs.
 EPOCH_TOLERANCE = 1e-6
-
-# Gauss-Newton stops once the accepted range step [m] falls below this.
-GOODING_RANGE_STEP_TOLERANCE = 1e-3
 
 
 class _ProbeBehindCamera(Exception):
@@ -428,6 +427,130 @@ def triangulation_depth_sigma(
     return sigma_angular * max_range / np.sqrt(min_eigenvalue)
 
 
+def patched_lambert_initial_state(
+    observations: dict[str, np.ndarray],
+    gravitational_parameter: float,
+    surface_radius: float,
+    segment_length: float,
+    sigma_dv: float,
+    pixel_noise: float,
+) -> np.ndarray | None:
+    """Departure state at the first observation from a patched-Lambert range fit.
+
+    Ranges are estimated at knots roughly every `segment_length` along the arc, with one
+    Keplerian Lambert arc between consecutive knots, so the Kepler model only has to hold
+    over one segment. The velocity jump at every interior knot enters the fit as a
+    residual with 1-sigma `sigma_dv`; without it the segments decouple and the ranges drift.
+
+    Args:
+        observations: Time-sorted per-observation arrays: `times` (n,), `pixels` (n, 2),
+            `lines` (n, 3) inertial unit lines of sight, `inertial_to_camera` (n, 3, 3),
+            `positions` (n, 3) observer positions, `focal_lengths` (n, 2, 2) and
+            `optical_centers` (n, 2).
+        gravitational_parameter: Gravitational parameter of the central body.
+        surface_radius: Radius of the central body, for the range seeds and bounds.
+        segment_length: Target knot spacing [s]. A tail shorter than half of it is merged.
+        sigma_dv: 1-sigma velocity discontinuity at a knot [m/s].
+        pixel_noise: 1-sigma pixel noise [px], weighting the pixel residuals.
+
+    Returns:
+        The (6,) state at the first observation, or None if the fit fails.
+    """
+    times = observations["times"]
+    n_obs = times.size
+    knots = [0] + [
+        int(np.searchsorted(times, t))
+        for t in np.arange(times[0], times[-1], segment_length)[1:]
+    ] + [n_obs - 1]
+    knots = np.unique(knots)
+    if knots.size > 2 and times[knots[-1]] - times[knots[-2]] < 0.5 * segment_length:
+        knots = np.delete(knots, -2)
+    n_segments = knots.size - 1
+    segment_of = np.clip(np.searchsorted(knots, np.arange(n_obs), "right") - 1, 0, n_segments - 1)
+    knot_positions = observations["positions"][knots]
+    knot_lines = observations["lines"][knots]
+
+    # Seed and bound each knot range like the two-range solve: near-side body intersection
+    position_norms = np.linalg.norm(knot_positions, axis=1)
+    cos_alpha = np.einsum("ij,ij->i", knot_lines, -knot_positions) / position_norms
+    off_disc = surface_radius**2 - position_norms**2 * (1 - cos_alpha**2)
+    rho_seed = position_norms * cos_alpha - np.sqrt(np.maximum(0, off_disc))
+    upper = np.where(off_disc >= (0.05 * surface_radius) ** 2, rho_seed, 1e5)
+    lower = np.ones(knots.size)
+    rho_seed = np.clip(rho_seed, lower + 1e-3, upper - 1e-3)
+
+    def lambert_segments(rho):
+        endpoints = knot_positions + rho[:, None] * knot_lines
+        segments = []
+        for j in range(n_segments):
+            lambert = LambertTargeterIzzo(
+                departure_position=endpoints[j],
+                arrival_position=endpoints[j + 1],
+                time_of_flight=times[knots[j + 1]] - times[knots[j]],
+                gravitational_parameter=gravitational_parameter,
+                is_retrograde=np.cross(endpoints[j], endpoints[j + 1])[2] < 0,
+                tolerance=1e-12,
+            )
+            segments.append((
+                endpoints[j],
+                np.array(lambert.get_departure_velocity()),
+                np.array(lambert.get_arrival_velocity()),
+            ))
+        return segments
+
+    n_residuals = 2 * n_obs + 3 * (n_segments - 1)
+
+    def residuals(rho):
+        try:
+            segments = lambert_segments(rho)
+        except RuntimeError:
+            return np.full(n_residuals, 1e3)
+        pixel_residuals = np.full((n_obs, 2), 50.0)
+        for j, (position, velocity, _) in enumerate(segments):
+            kepler_elements = cartesian_to_keplerian(
+                np.concatenate([position, velocity]), gravitational_parameter
+            )
+            for k in np.flatnonzero(segment_of == j):
+                state = keplerian_to_cartesian(
+                    propagate_kepler_orbit(
+                        kepler_elements, times[k] - times[knots[j]], gravitational_parameter
+                    ),
+                    gravitational_parameter,
+                )
+                relative_position = observations["inertial_to_camera"][k] @ (
+                    state[:3] - observations["positions"][k]
+                )
+                if relative_position[2] <= 0:
+                    continue  # behind the camera: keep the flat penalty
+                projection = relative_position[:2] / relative_position[2]
+                pixel_residuals[k] = (
+                    observations["focal_lengths"][k] @ projection
+                    + observations["optical_centers"][k] - observations["pixels"][k]
+                )
+        kinks = [segments[j][2] - segments[j + 1][1] for j in range(n_segments - 1)]
+        stacked = np.concatenate(
+            [pixel_residuals.ravel() / pixel_noise] + [np.ravel(kinks) / sigma_dv]
+        )
+        return stacked if np.all(np.isfinite(stacked)) else np.full(n_residuals, 1e3)
+
+    # Each observation sees its segment's two knots; each kink its three neighbouring knots
+    sparsity = lil_matrix((n_residuals, knots.size), dtype=int)
+    for k in range(n_obs):
+        sparsity[2 * k: 2 * k + 2, segment_of[k]: segment_of[k] + 2] = 1
+    for j in range(n_segments - 1):
+        sparsity[2 * n_obs + 3 * j: 2 * n_obs + 3 * j + 3, j: j + 3] = 1
+
+    try:
+        solution = least_squares(
+            residuals, rho_seed, bounds=(lower, upper), method="trf", jac_sparsity=sparsity,
+            x_scale=10.0, diff_step=2.5e-5, xtol=1e-10, ftol=1e-10, gtol=1e-10, max_nfev=300,
+        )
+        position, velocity, _ = lambert_segments(solution.x)[0]
+    except (RuntimeError, ValueError):
+        return None
+    return np.concatenate([position, velocity])
+
+
 def IOD_N_Gooding(
         observation_manager: OpticalObservationCollectionManager,
         bodies: SystemOfBodies,
@@ -455,6 +578,8 @@ def IOD_N_Gooding(
         maximum_depth_sigma: float = 1.0,
         surface_departure_over_triangulation: bool = False,
         seed_from_previous_arc: bool = True,
+        patched_segment_length: float | None = None,
+        patched_sigma_dv: float = 1e-4,
     ) -> IOD_Result:
     """Perform Initial Orbit Determination (IOD) using N-Gooding's method.
 
@@ -532,6 +657,11 @@ def IOD_N_Gooding(
             starting ranges. A later arc starts mid-flight, so the surface intersection is
             a poor seed for it, and its own angles fix the range only weakly. If the seeded
             solve does not converge, the surface seed is used as usual.
+        patched_segment_length: If set, also fit a patched-Lambert state (see
+            `patched_lambert_initial_state`) with knots this far apart [s] over the Gooding
+            window. Both it and the two-range Gooding state are refined, and the refinement
+            with the lower pixel RMS is kept. None (default) refines the Gooding state only.
+        patched_sigma_dv: 1-sigma velocity jump at a patched-Lambert knot [m/s].
 
     Returns:
         IOD_Result object containing the results of the IOD process.
@@ -678,7 +808,7 @@ def IOD_N_Gooding(
             alpha = np.arccos(np.dot(line, -position) / position_norm)
             off_disc = surface_radius**2 - position_norm**2 * np.sin(alpha)**2
             rhos[k] = position_norm * np.cos(alpha) - np.sqrt(max(0, off_disc))
-            if off_disc >= SURFACE_DISTANCE_TOLERANCE**2 * surface_radius**2:
+            if off_disc >= SURFACE_DISTANCE_TOLERANCE**2 * surface_radius**2 and rhos[k] > 0:
                 limits_rho[k] = rhos[k]
 
         # Surface departure pins the initial range only for the probe's first detection;
@@ -832,84 +962,63 @@ def IOD_N_Gooding(
                     residuals.extend(pixel_residual)
             return gooding_initial_state, np.array(residuals)
 
-        def solve_from(initial_rhos, maximum_iterations: int = 100):
-            """Damped Gauss-Newton on the (initial, final) range pair.
+        def solve_from(initial_rhos):
+            """Bounded least-squares fit of the free ranges; a fixed end stays put.
 
             Restartable from different range guesses. Returns None if the seed itself puts
             the probe behind a camera, so the caller can retry from another seed.
             """
-            rhos = np.asarray(initial_rhos, dtype=float).copy()
-            best_residuals_avg = np.inf
-            best_state = None
-            best_residuals = np.inf
-            damping_factor = 1.0
-            drhos = np.zeros(2)
-            residuals = None
+            free_axes = [a for a, free in enumerate((free_initial, free_final)) if free]
+            upper = np.array([np.inf if limit is None else limit for limit in limits_rho])
+            ranges = np.clip(np.asarray(initial_rhos, dtype=float), 0.0, upper)
 
-            new_rhos = rhos.copy()
-            for _ in range(maximum_iterations):
-                endpoints = endpoints_from_ranges(new_rhos)
+            def evaluate(free_ranges: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+                trial = ranges.copy()
+                trial[free_axes] = free_ranges
+                endpoints = endpoints_from_ranges(trial)
                 is_retrograde = np.cross(endpoints[0], endpoints[-1])[2] < 0
+                return lambert_departure_and_residuals(endpoints, is_retrograde)
+
+            try:
+                n_residuals = evaluate(ranges[free_axes])[1].size
+            except _ProbeBehindCamera:
+                return None  # seed infeasible; caller retries
+
+            def residuals(free_ranges: np.ndarray) -> np.ndarray:
                 try:
-                    state, new_residuals = lambert_departure_and_residuals(endpoints, is_retrograde)
+                    return evaluate(free_ranges)[1]
                 except _ProbeBehindCamera:
-                    if residuals is None:
-                        return None  # seed infeasible; caller retries
-                    damping_factor *= 0.5
-                    new_rhos = clamp_to_limits(rhos + np.clip(drhos * damping_factor, -10, 10))
-                    continue
-                if residuals is None:
-                    residuals = new_residuals.copy()
+                    # Far above any feasible cost, so the trust region rejects the step
+                    return np.full(n_residuals, 1e6)
 
-                if np.linalg.norm(new_residuals) > np.linalg.norm(residuals):
-                    damping_factor *= 0.5
-                else:
-                    damping_factor = min(damping_factor * 1.5, 1.0)
-                    residuals = new_residuals.copy()
-                    rhos = new_rhos.copy()
+            def jacobian(free_ranges: np.ndarray) -> np.ndarray:
+                """Central differences, one-sided where a perturbed end goes behind a camera."""
+                delta = 0.1
+                columns = []
+                for direction in np.eye(free_ranges.size):
+                    perturbed = {}
+                    for sign in (1.0, -1.0):
+                        try:
+                            perturbed[sign] = evaluate(free_ranges + sign * delta * direction)[1]
+                        except _ProbeBehindCamera:
+                            perturbed[sign] = None
+                    if perturbed[1.0] is not None and perturbed[-1.0] is not None:
+                        columns.append((perturbed[1.0] - perturbed[-1.0]) / (2 * delta))
+                    elif perturbed[1.0] is not None:
+                        columns.append((perturbed[1.0] - residuals(free_ranges)) / delta)
+                    elif perturbed[-1.0] is not None:
+                        columns.append((residuals(free_ranges) - perturbed[-1.0]) / delta)
+                    else:
+                        columns.append(np.zeros(n_residuals))
+                return np.stack(columns, axis=1)
 
-                    if np.linalg.norm(residuals) < best_residuals:
-                        best_residuals = np.linalg.norm(residuals)
-                        best_residuals_avg = np.sqrt(np.mean(residuals**2))
-                        best_state = state
-
-                    delta = 0.1
-
-                    def range_partial(direction: np.ndarray) -> np.ndarray:
-                        """Residual difference along one range component (central if feasible)."""
-                        perturbed = {}
-                        for sign in (1.0, -1.0):
-                            positions = endpoints_from_ranges(rhos + sign * delta * direction)
-                            retrograde = np.cross(positions[0], positions[-1])[2] < 0
-                            try:
-                                _, diff = lambert_departure_and_residuals(positions, retrograde)
-                                perturbed[sign] = diff
-                            except _ProbeBehindCamera:
-                                perturbed[sign] = None
-                        if perturbed[1.0] is not None and perturbed[-1.0] is not None:
-                            return (perturbed[1.0] - perturbed[-1.0]) / (2 * delta)
-                        if perturbed[1.0] is not None:
-                            return (perturbed[1.0] - residuals) / delta
-                        if perturbed[-1.0] is not None:
-                            return (residuals - perturbed[-1.0]) / delta
-                        return np.zeros_like(residuals)
-
-                    # One Jacobian column per free range; a fixed end takes no step.
-                    free_axes = [a for a, free in enumerate((free_initial, free_final)) if free]
-                    columns = [range_partial(np.eye(2)[axis]) for axis in free_axes]
-                    free_step = np.linalg.lstsq(
-                        np.stack(columns, axis=1), -residuals, rcond=None
-                    )[0]
-                    drhos = np.zeros(2)
-                    drhos[free_axes] = free_step
-
-                step = np.clip(drhos * damping_factor, -10, 10)
-                new_rhos = clamp_to_limits(rhos + step)
-                if np.linalg.norm(step) < GOODING_RANGE_STEP_TOLERANCE or damping_factor < 1e-4:
-                    break
-            if residuals is None:
-                return None
-            return best_state, best_residuals_avg, rhos
+            solution = least_squares(
+                residuals, ranges[free_axes], jac=jacobian, method="trf", max_nfev=100,
+                bounds=(np.zeros(len(free_axes)), upper[free_axes]),
+            )
+            ranges[free_axes] = solution.x
+            state, final_residuals = evaluate(solution.x)
+            return state, np.sqrt(np.mean(final_residuals**2)), ranges
 
         if not free_initial and not free_final:
             # Both endpoints triangulated: no ranges to fit, so one Lambert solve per branch.
@@ -956,6 +1065,33 @@ def IOD_N_Gooding(
             if solution is None:
                 raise RuntimeError(f"Failed to converge Gooding for probe {probe_name} arc {arc_label}")
             gooding_initial_state, best_residuals_avg, rhos = solution
+
+        candidate_states = {"Gooding": gooding_initial_state}
+        if patched_segment_length is not None:
+            merged = {
+                field: np.concatenate([obs[field] for obs in observations_per_observer.values()])
+                for field in ("times", "pixels", "lines", "inertial_to_camera", "positions")
+            }
+            for field, attribute in (("focal_lengths", "focal_lengths"),
+                                     ("optical_centers", "optical_center")):
+                merged[field] = np.concatenate([
+                    np.repeat(
+                        np.asarray(getattr(observer_models[name]["camera"], attribute))[None],
+                        obs["times"].size, axis=0,
+                    )
+                    for name, obs in observations_per_observer.items()
+                ])
+            order = np.argsort(merged["times"], kind="stable")
+            patched_state = patched_lambert_initial_state(
+                {field: values[order] for field, values in merged.items()},
+                gravitational_parameter,
+                surface_radius,
+                patched_segment_length,
+                patched_sigma_dv,
+                pixel_noise,
+            )
+            if patched_state is not None:
+                candidate_states["patched Lambert"] = patched_state
 
         # Sampled over the refinement arc, which is what the SRP decision applies to
         percentage_of_eclipse = 0
@@ -1217,10 +1353,30 @@ def IOD_N_Gooding(
             save_state_history_per_iteration=False,
         )
 
-        try:
-            estimation_output = estimator.perform_estimation(estimation_input)
-        except RuntimeError as e:
-            print(f"Refined estimation failed for probe {probe_name} at time {i_time}: {e}")
+        # Refine every candidate from the same a priori values; keep the lowest pixel RMS
+        initial_parameters = parameters_to_estimate.parameter_vector
+        estimation_output = None
+        best_rms = np.inf
+        for candidate_name, candidate_state in candidate_states.items():
+            parameters_to_estimate.parameter_vector = np.concatenate(
+                [candidate_state, initial_parameters[6:]]
+            )
+            try:
+                candidate_output = estimator.perform_estimation(estimation_input)
+            except RuntimeError as e:
+                print(
+                    f"Refined estimation from the {candidate_name} state failed for probe "
+                    f"{probe_name} at time {i_time}: {e}"
+                )
+                continue
+            candidate_rms = np.sqrt(np.mean(np.asarray(candidate_output.final_residuals) ** 2))
+            print(f"Refinement from the {candidate_name} state: {candidate_rms:.4f} px RMS")
+            if candidate_rms < best_rms:
+                estimation_output, best_rms = candidate_output, candidate_rms
+        if estimation_output is not None:
+            parameters_to_estimate.parameter_vector = estimation_output.final_parameters
+        else:
+            print(f"Refined estimation failed for probe {probe_name} at time {i_time}")
             initial_states_per_arc[arc_label] = gooding_initial_state
             initial_times_per_arc[arc_label] = i_time
             residuals_std_per_arc[arc_label] = np.nan
