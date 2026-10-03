@@ -875,11 +875,11 @@ for stage_name, errors_per_arc in errors_per_table_row.items():
         IOD_error_statistics[stage_name][quantity] = {
             "mean": float(values.mean()) if values.size else np.nan,
             "median": float(np.median(values)) if values.size else np.nan,
-            "p90": float(np.percentile(values, 90)) if values.size else np.nan,
+            "p90": float(np.percentile(values, 95)) if values.size else np.nan,
             "max": float(values.max()) if values.size else np.nan,
         }
 
-statistics_header = f"{'mean':>8} {'median':>8} {'p90':>8} {'max':>8}"
+statistics_header = f"{'mean':>8} {'median':>8} {'p95':>8} {'max':>8}"
 print(f"\nIOD run time: {iod_run_time/60:.2f} minutes")
 print(f"{'Stage':<16} {'arcs':>4} | {'position error [m]':^35} | {'velocity error [mm/s]':^35}")
 print(f"{'':<16} {'':>4} | {statistics_header} | {statistics_header}")

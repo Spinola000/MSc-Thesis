@@ -134,7 +134,7 @@ OBSERVER_FIRST_TRUE_ANOMALY = 111 # degrees
 
 # Simulation settings
 SEED = 2026
-GRAVITY_FIELD_SEED = 42
+GRAVITY_FIELD_SEED = 2003
 RNG = np.random.default_rng(SEED)
 SIM_START = DateTime(2026, 4, 14 , 12, 0, 0).to_epoch()
 SIM_MIN_DURATION = 24 * 3600 # seconds (Simulation can continue past if targets stay alive)
@@ -192,10 +192,10 @@ PHASE_I_MAX_FAILS = 3
 PHASE_I_FAIL_ITERATIONS = 4
 
 # Phase - II
-PHASE_II_MAX_ITERATIONS = 10
+PHASE_II_MAX_ITERATIONS = 15
 
 # Phase - III
-PHASE_III_ACTIVE = True
+PHASE_III_ACTIVE = False
 
 # Plotting and reporting
 TRUE_TO_FORMAL_ERROR_RATIO_THRESHOLD = 10.0
@@ -691,6 +691,7 @@ if IOD_RUN:
         initial_guess = IOD_INITIAL_GUESS_GRAVITATIONAL_PARAMETER,
         central_body_ephemeris = bodies.get(SMALL_BODY_NAME).ephemeris,
         central_body_name = SMALL_BODY_NAME,
+        final_time = optical_observations_manager.global_final_time,
     )
 
     for observer, ephemeris in gravitational_parameter_IOD.observers_ephemeris.items():
@@ -753,7 +754,7 @@ arcs_with_large_iod_error = []
 arcs_with_medium_iod_error = []
 arcs_with_low_iod_error =[]
 for arc_id in optical_observations_manager.full_arc_dict:
-    if IOD_errors_per_arc_mags[arc_id][0] > 50 or IOD_errors_per_arc_mags[arc_id][1] > 0.1:
+    if IOD_errors_per_arc_mags[arc_id][0] > 0.25*small_body_radius or IOD_errors_per_arc_mags[arc_id][1] > 0.5*escape_velocity:
         arcs_with_large_iod_error.append(arc_id)
     elif IOD_errors_per_arc_mags[arc_id][0] > 0.1*small_body_radius or IOD_errors_per_arc_mags[arc_id][1] > 0.2*escape_velocity:
         arcs_with_medium_iod_error.append(arc_id)
@@ -1213,11 +1214,11 @@ if SIMULATE_ESTIMATION:
                 gravitational_parameter_IOD.formal_error_gravitational_parameter*1e0
             )**-2],
         parameters_setup.EstimatableParameterTypes.initial_body_state_type:
-            lambda: (gravitational_parameter_IOD.initial_state_formal_errors[:6]*1e-2)**-2,
+            lambda: (gravitational_parameter_IOD.initial_state_formal_errors[:6]*1e0)**-2,
         parameters_setup.EstimatableParameterTypes.arc_wise_initial_body_state_type:
             lambda: [200**-2]*3 + [(0.5*escape_velocity)**-2]*3,
         parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type:
-            lambda: (1e-1*get_kaula_rule_coefficients(
+            lambda: (1e0*get_kaula_rule_coefficients(
                 maximum_degree=MAX_DEGREE_TO_ESTIMATE,
                 maximum_order=MAX_ORDER_TO_ESTIMATE,
                 K_rms=KAULA_RMS,
@@ -1228,7 +1229,7 @@ if SIMULATE_ESTIMATION:
                 minimum_order=0,
             ))**-2,
         parameters_setup.EstimatableParameterTypes.spherical_harmonics_sine_coefficient_block_type:
-            lambda: (1e-1*get_kaula_rule_coefficients(
+            lambda: (1e0*get_kaula_rule_coefficients(
                 maximum_degree=MAX_DEGREE_TO_ESTIMATE,
                 maximum_order=MAX_ORDER_TO_ESTIMATE,
                 K_rms=KAULA_RMS,
@@ -1241,7 +1242,7 @@ if SIMULATE_ESTIMATION:
         parameters_setup.EstimatableParameterTypes.radiation_pressure_coefficient_type:
             lambda: [0.2**-2],
     }
-    inverse_apriori_covariance = get_inverse_apriori_covariance_matrix(
+    inverse_apriori_covariance = 1e4*get_inverse_apriori_covariance_matrix(
         parameters_to_estimate,
         inverse_apriori_covariance_per_type
     )
@@ -1357,6 +1358,46 @@ if SIMULATE_ESTIMATION:
         )
 
 # %%
+# Phase II - Fit arc states to the field from phase I
+if SIMULATE_ESTIMATION:
+    estimation_analysis.Estimator(
+        bodies,
+        estimated_parameters=parameters_to_estimate,
+        observation_settings=camera_pixels_simulator.observation_settings,
+        propagator_settings=estimation_propagator_settings,
+    )
+    small_body_gravity_field = bodies.get(SMALL_BODY_NAME).gravity_field_model
+    range_scan = fit_arcs_to_field(
+        bodies,
+        SMALL_BODY_NAME,
+        {SMALL_BODY_NAME: (
+            small_body_gravity_field.cosine_coefficients,
+            small_body_gravity_field.sine_coefficients,
+        )},
+        get_values_per_arc(
+            phase_i_output.final_parameters,
+            estimation_indices.arc_initial_state_indices,
+        ),
+        optical_observations_manager,
+        optical_target_acceleration_settings_est,
+        integrator_settings_multi_arcs,
+        bodies_to_estimate_srp=bodies_to_estimate_SRP or (),
+        srp_coefficient_guess=SRP_COEFFICIENT,
+        light_time_buffer=LIGHT_TIME_BUFFER,
+    )
+
+    post_fit_errors = {
+        arc: range_scan.fitted_states[arc] - true_arc_initial_states[arc]
+        for arc in range_scan.fitted_states
+    }
+
+    parameters_to_estimate.parameter_vector = phase_i_output.final_parameters
+    set_arc_initial_states_to_IOD_values(
+        parameters_to_estimate,
+        optical_observations_manager,
+        range_scan.fitted_states
+    )
+# %%
 # Phase II - a priori covariance, loosened on the states and the gravitational parameter
 if SIMULATE_ESTIMATION:
     inverse_apriori_covariance_per_type[
@@ -1367,7 +1408,7 @@ if SIMULATE_ESTIMATION:
     ] = lambda: [((gravitational_parameter_IOD.formal_error_gravitational_parameter*1e3)**-2)]
     inverse_apriori_covariance_per_type[
         parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type
-    ] = lambda: (1e-0*get_kaula_rule_coefficients(
+    ] = lambda: (1e0*get_kaula_rule_coefficients(
                 maximum_degree=MAX_DEGREE_TO_ESTIMATE,
                 maximum_order=MAX_ORDER_TO_ESTIMATE,
                 K_rms=KAULA_RMS,
@@ -1379,7 +1420,7 @@ if SIMULATE_ESTIMATION:
     ))**-2
     inverse_apriori_covariance_per_type[
         parameters_setup.EstimatableParameterTypes.spherical_harmonics_sine_coefficient_block_type
-    ] = lambda: (1e-0*get_kaula_rule_coefficients(
+    ] = lambda: (1e0*get_kaula_rule_coefficients(
                 maximum_degree=MAX_DEGREE_TO_ESTIMATE,
                 maximum_order=MAX_ORDER_TO_ESTIMATE,
                 K_rms=KAULA_RMS,
