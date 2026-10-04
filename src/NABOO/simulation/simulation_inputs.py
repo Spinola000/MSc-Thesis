@@ -8,20 +8,19 @@ Currently available functions:
 """
 import numpy as np
 import numpy.random as rnd
-
 from tudatpy.astro import element_conversion
-from tudatpy.dynamics.environment import SystemOfBodies
+from tudatpy.dynamics import propagation_setup
+from tudatpy.dynamics.environment import Body, SystemOfBodies
+from tudatpy.dynamics.propagation_setup.acceleration import AccelerationSettings
+from tudatpy.dynamics.propagation_setup.integrator import IntegratorSettings
 from tudatpy.dynamics.propagation_setup.propagator import (
     PropagatorSettings,
 )
-from tudatpy.dynamics.propagation_setup.integrator import IntegratorSettings
-from tudatpy.dynamics.propagation_setup.acceleration import (
-    AccelerationSettings
-    )
-import tudatpy.dynamics.propagation_setup as propagation_setup
-from tudatpy.dynamics.environment import Body
 
-def gen_rnd_surface_initial_states(
+from NABOO.data_processing.data_handling import OpticalObservationCollectionManager
+
+
+def get_rnd_surface_initial_states(
     number_of_initial_states: int,
     surface_radius: float,
     *,
@@ -30,6 +29,7 @@ def gen_rnd_surface_initial_states(
     speed_mean: float = 0.1,
     speed_std: float = 0.02,
     speed_min: float = 0.01,
+    speed_max: float|None = None,
     flight_path_angle_range: tuple[float, float] = (10, 30),
     heading_angle_range: tuple[float, float] = (0, 360),
     seed: int|None = None,
@@ -57,7 +57,7 @@ def gen_rnd_surface_initial_states(
                 radial_distance=surface_radius,
                 latitude=latitude,
                 longitude=np.deg2rad(rand_gen.uniform(*longitude_range)),
-                speed=np.clip(rand_gen.normal(speed_mean, speed_std), speed_min, None),
+                speed=np.clip(rand_gen.normal(speed_mean, speed_std), speed_min, speed_max),
                 flight_path_angle=np.arcsin(rand_gen.uniform(
                     np.sin(np.deg2rad(flight_path_angle_range[0])),
                     np.sin(np.deg2rad(flight_path_angle_range[1]))
@@ -89,6 +89,57 @@ def gen_rnd_surface_initial_states(
         initial_states.append(initial_state)
 
     return initial_states
+
+def get_rnd_kaula_coeff_matrices(
+    max_degree: int,
+    max_order: int,
+    K_rms: float,
+    alpha_rms: float,
+    K_zonal: float,
+    alpha_zonal: float,
+    *,
+    std_K_rms: float = 0.0,
+    std_alpha_rms: float = 0.0,
+    std_K_zonal: float = 0.0,
+    std_alpha_zonal: float = 0.0,
+    min_degree: int = 2,
+    seed: int|None = None
+) -> tuple[np.ndarray, np.ndarray]:
+    """Random normalized cosine and sine coefficient matrices drawn from a Kaula power law.
+
+    The four power-law parameters are drawn once, so the whole field follows a single rule -
+    their standard deviations are the 1 sigma of the fit across the 250 perturbed Bennu shapes
+    of McMahon et al. (2018), The OSIRIS-REx Radio Science Experiment at Bennu, Table 4, and so
+    describe the body rather than any one degree. Left out, the parameters are used as given.
+    Every coefficient is then drawn from a normal distribution centred on zero whose standard
+    deviation is its degree's rule value, which makes the per-degree RMS follow the rule in
+    expectation.
+
+    Both matrices come from one call because they are two halves of the same field and have to
+    share the same draw of the parameters.
+
+    The constants belong to the reference radius the field is given at; see
+    `NABOO.estimation.estimation_input.get_kaula_rule_coefficients` for why they cannot be
+    converted to another one.
+    """
+    rand_gen = rnd.default_rng(seed)
+    K_zonal_value = rand_gen.normal(K_zonal, std_K_zonal)
+    alpha_zonal_value = rand_gen.normal(alpha_zonal, std_alpha_zonal)
+    K_rms_value = rand_gen.normal(K_rms, std_K_rms)
+    alpha_rms_value = rand_gen.normal(alpha_rms, std_alpha_rms)
+
+    cosine_matrix = np.zeros((max_degree + 1, max_order + 1))
+    sine_matrix = np.zeros((max_degree + 1, max_order + 1))
+    cosine_matrix[0, 0] = 1.0
+    for n in range(min_degree, max_degree + 1):
+        cosine_matrix[n, 0] = rand_gen.normal(
+            0.0, K_zonal_value / (n ** alpha_zonal_value)
+        )
+        sigma_rms = K_rms_value / (n ** alpha_rms_value)
+        for m in range(1, min(n, max_order) + 1):
+            cosine_matrix[n, m] = rand_gen.normal(0.0, sigma_rms)
+            sine_matrix[n, m] = rand_gen.normal(0.0, sigma_rms)
+    return cosine_matrix, sine_matrix
 
 def create_single_acceleration_propagator_settings(
         bodies: SystemOfBodies,
@@ -232,5 +283,93 @@ def create_single_acceleration_propagator_settings(
         multi_arc_settings=multi_arc_propagator_settings,
     )
 
+    hybrid_arc_propagator_settings.processing_settings.set_integrated_result = True
+    return hybrid_arc_propagator_settings
+
+def create_optical_arcs_propagator(
+    optical_observations_manager: OpticalObservationCollectionManager,
+    bodies: SystemOfBodies,
+    central_body: str,
+    acceleration_settings: dict[str, list[AccelerationSettings]],
+    targets_initial_states: dict[str, np.ndarray],
+    observers_initial_states: dict[str, np.ndarray],
+    integrator_settings_multi_arcs: IntegratorSettings,
+    integrator_settings_single_arc: IntegratorSettings,
+    *,
+    acceleration_settings_targets: dict[str, list[AccelerationSettings]]|None = None,
+    acceleration_settings_observers: dict[str, list[AccelerationSettings]]|None = None,
+    light_time_buffer: float = 1e-4,
+) -> PropagatorSettings:
+    """Creates a hybrid arc propagator for optical arcs.
+
+    Only considers non-removed arcs from the optical observations manager.
+    Observer are all set into a single arc, while targets are set into multi-arcs.
+
+    Returns:
+        HybridArcPropagator: The hybrid arc propagator for optical arcs.
+    """
+    if acceleration_settings_targets is None:
+        acceleration_settings_targets = acceleration_settings
+    if acceleration_settings_observers is None:
+        acceleration_settings_observers = acceleration_settings
+
+    multi_arc_propagator_settings_list = []
+    for arc_id, arc in optical_observations_manager.arc_dict.items():
+        body = arc.observed_body
+        acceleration_models = propagation_setup.create_acceleration_models(
+            bodies,
+            {body: acceleration_settings_targets},
+            bodies_to_propagate=[body],
+            central_bodies=[central_body]
+        )
+        termination_settings = propagation_setup.propagator.time_termination(
+            arc.arc_end_time
+        )
+        multi_arc_propagator_settings_list.append(
+            propagation_setup.propagator.translational(
+                central_bodies=[central_body],
+                acceleration_models=acceleration_models,
+                bodies_to_integrate=[body],
+                initial_states=targets_initial_states[arc_id],
+                initial_time=arc.arc_start_time - light_time_buffer,
+                integrator_settings=integrator_settings_multi_arcs,
+                termination_settings=termination_settings,
+                propagator=propagation_setup.propagator.cowell,
+            )
+        )
+
+    multi_arc_propagator_settings = propagation_setup.propagator.multi_arc(
+        multi_arc_propagator_settings_list
+    )
+
+    # Sorted, not set order: set iteration depends on Python's per-process string hashing, which
+    # would otherwise permute the observer states in the parameter vector from one run to the next.
+    all_observers = sorted(optical_observations_manager.all_observers)
+    single_arc_acceleration_models = propagation_setup.create_acceleration_models(
+        bodies,
+        {body: acceleration_settings_observers for body in all_observers},
+        bodies_to_propagate=list(all_observers),
+        central_bodies=[central_body]*len(all_observers)
+    )
+
+    single_arc_propagator_settings = propagation_setup.propagator.translational(
+        central_bodies=[central_body]*len(all_observers),
+        acceleration_models=single_arc_acceleration_models,
+        bodies_to_integrate=list(all_observers),
+        initial_states=np.concatenate(
+            [observers_initial_states[body] for body in all_observers]
+        ),
+        initial_time=optical_observations_manager.global_initial_time,
+        integrator_settings=integrator_settings_single_arc,
+        termination_settings=propagation_setup.propagator.time_termination(
+            optical_observations_manager.global_final_time
+        ),
+        propagator=propagation_setup.propagator.cowell,
+    )
+
+    hybrid_arc_propagator_settings = propagation_setup.propagator.hybrid_arc(
+        single_arc_settings=single_arc_propagator_settings,
+        multi_arc_settings=multi_arc_propagator_settings,
+    )
     hybrid_arc_propagator_settings.processing_settings.set_integrated_result = True
     return hybrid_arc_propagator_settings

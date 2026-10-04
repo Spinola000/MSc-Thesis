@@ -11,3 +11,4 @@ from pathlib import Path
 
 DATA_DIR = Path(__file__).parent.parent.parent / "data"
 OUTPUT_DIR = Path(__file__).parent.parent.parent / "output"
+INPUT_DIR = Path(__file__).parent.parent.parent / "input"

@@ -3,102 +3,124 @@
 The purpose of this script is to analyze the stability of the Initial Orbit Determination
 through a grid search with the initial and final range and the lambert solver.
 
-This script mimics asteroid_basic_example.py up to the IOD phase, then performs a grid search
-on the initial and final range estimates instead of using IOD_N_Gooding. For each probe, a 
-heatmap is generated showing residuals across all range combinations.
+This script mimics Bennu_01_single_case.py up to the IOD phase, and shares its settings, then
+performs a grid search on the initial and final range estimates instead of using IOD_N_Gooding.
+For each arc, a heatmap is generated showing residuals across all range combinations.
+
+The grid search keeps the truth gravitational parameter, so that the residual surface it maps
+is not confounded with the error of the estimated one; the IOD_N_Gooding overlay uses the
+estimated value, exactly as Bennu_01_single_case.py does.
 """
 
 # %% IMPORTS
-import numpy as np
-import matplotlib.pyplot as plt
 from time import time
 
-from tudatpy.astro.time_representation import DateTime
+import matplotlib.pyplot as plt
+import numpy as np
 from tudatpy.astro.element_conversion import (
     cartesian_to_keplerian,
-    keplerian_to_cartesian_elementwise,
     keplerian_to_cartesian,
+    keplerian_to_cartesian_elementwise,
 )
-from tudatpy.interface import spice
-from tudatpy.dynamics import environment_setup
-from tudatpy.dynamics import propagation_setup
+from tudatpy.astro.time_representation import DateTime
 from tudatpy.astro.two_body_dynamics import LambertTargeterIzzo, propagate_kepler_orbit
-from tudatpy.dynamics.environment_setup.vehicle_systems import pinhole_camera
-
+from tudatpy.dynamics import environment_setup, parameters_setup, propagation_setup
 from tudatpy.estimation import observable_models_setup
 from tudatpy.estimation.observations import observations_processing
 
 from NABOO import DATA_DIR
 from NABOO.data_processing.data_handling import (
-    load_all_spice_kernels,
     OpticalObservationCollectionManager,
+    load_all_spice_kernels,
 )
 from NABOO.data_processing.plotting import plot_IOD_errors_per_arc_length
-from NABOO.simulation.simulation_inputs import (
-    gen_rnd_surface_initial_states,
+from NABOO.estimation.initial_orbit_determination import (
+    IOD_N_Gooding,
+    estimate_gravitational_parameter_and_observer_states,
 )
 from NABOO.simulation.observation_simulators import SimpleCameraPixelsSimulator
-from NABOO.estimation.initial_orbit_determination import IOD_N_Gooding
+from NABOO.simulation.simulation_inputs import (
+    get_rnd_kaula_coeff_matrices,
+    get_rnd_surface_initial_states,
+)
 
 start_time = time()
 
 # %% ==============================================================================
-# CONFIGURATION PARAMETERS - Easily customizable
+# CONFIGURATION PARAMETERS - kept in step with Bennu_01_single_case.py
 # ==============================================================================
 
-# Random seed for reproducibility
-RANDOM_SEED = 42
-
-# Small body related inputs
+# Small body properties
 SMALL_BODY_NAME = "Bennu"
-GRAVITATIONAL_PARAMETER = 4.89044967462
+SPHERICAL_HARMONIC_FILE = DATA_DIR / "bennu_SH.txt"
+USE_KAULA_GRAVITY = True
+GRAVITATIONAL_PARAMETER = 4.8904496746
+REFERENCE_RADIUS = 246
+KAULA_ZONAL = 0.084
+STD_KAULA_ZONAL = 0.021
+KAULA_ALPHA_ZONAL = 2.08
+STD_KAULA_ALPHA_ZONAL = 0.13
+KAULA_RMS = 0.026
+STD_KAULA_RMS = 0.005
+KAULA_ALPHA_RMS = 2.01
+STD_KAULA_ALPHA_RMS = 0.12
 
-# Camera properties related inputs
-CAMERA_SENSOR_SIZE = (2592, 2192)
+# Camera properties
+SENSOR_SIZE = (2592, 2192)
 PIXEL_SIZE = 6.5e-3  # mm
 FOCAL_LENGTH_MM = 85  # mm
 FOCAL_LENGTHS = (FOCAL_LENGTH_MM/PIXEL_SIZE, FOCAL_LENGTH_MM/PIXEL_SIZE)  # px
 OPTICAL_CENTER = (1296.0, 1096.0)  # px
 
-# Settings for PROBES/Optical targets
-NUMBER_OF_PROBES = 100
+# Optical target properties
+SRP_COEFFICIENT = 1.2
+SRP_REFERENCE_AREA = np.pi * 0.03**2  # m^2
+TARGET_MASS = 0.2  # kg
+
+# Case geometry
 N_OBSERVERS = 1
-TIME_SEPARATION_BETWEEN_PROBES = 150.1111111  # seconds
-TIME_UNTIL_FIRST_LAUNCH = 10  # seconds, due to interpolation errors
-MINIMUM_NUMBER_OF_OBSERVATIONS = 50
+N_TARGETS = 100
+TIME_BETWEEN_TARGETS = 150.111111  # seconds
+TIME_UNTIL_FIRST_TARGET_LAUNCH = 10.0  # seconds, due to interpolation errors
+OBSERVER_ANGULAR_SEPARATION = 20.0  # degrees of true anomaly between consecutive observers
+OBSERVER_SEMI_MAJOR_AXIS = 4000  # m
+OBSERVER_ECCENTRICITY = 0.1
+OBSERVER_INCLINATION = 62  # degrees
+OBSERVER_ARGUMENT_OF_PERIAPSIS = 97.15  # degrees
+OBSERVER_LONGITUDE_OF_ASCENDING_NODE = 164  # degrees
+OBSERVER_FIRST_TRUE_ANOMALY = 111  # degrees
 
-# Initial and final epochs of the simulation
-T_INIT = DateTime(2026, 4, 14, 12, 0, 0).to_epoch()
-DURATION = max((NUMBER_OF_PROBES - 1) * TIME_SEPARATION_BETWEEN_PROBES + 2*3600, 86400)
-T_FINAL = T_INIT + DURATION
-
-# Observation settings
+# Simulation settings
+SEED = 42
+RNG = np.random.default_rng(SEED)
+SIM_START = DateTime(2026, 4, 14, 12, 0, 0).to_epoch()
+SIM_MIN_DURATION = 24 * 3600  # seconds (Simulation can continue past if targets stay alive)
+MIN_NUMBER_OF_OBSERVATIONS = 50
 TIME_BETWEEN_OBSERVATIONS = 10.0  # seconds
-TIME_BETWEEN_POSITION_OBSERVATIONS = 10*60  # seconds
-NOISE_LEVEL_PIXELS = 0.1  # px
-NOISE_LEVEL_CARTESIAN = 5  # m
+TIME_BETWEEN_CARTESIAN_OBSERVATIONS = 10.0 * 60  # seconds
+OPTICAL_NOISE_STD = 0.1  # px
+CARTESIAN_NOISE_STD = 5.0  # m
+MAX_DEGREE = 20
+MAX_ORDER = 20
+LIGHT_TIME_BUFFER = 1e-4  # seconds
+
+# IOD settings
+ENABLE_IOD_N_GOODING_OVERLAY = True
+IOD_INITIAL_GUESS_GRAVITATIONAL_PARAMETER = 3.0  # m^3/s^2
+IOD_INITIAL_GUESS_J2 = 0.0
+IOD_MAX_DEGREE_TO_ESTIMATE = 4
+IOD_MAX_ORDER_TO_ESTIMATE = 4
+IOD_MAXIMUM_GOODING_DURATION = 1e5  # seconds
+IOD_OCCLUSION_PENALTY_WEIGHT = 1e2  # px
+IOD_OBSERVER_STATE_PERTURBATION = [5, 5, 5, 0.01, 0.01, 0.01]  # m and m/s
 
 # Grid search parameters
 GRID_DENSITY = 10  # meters - distance between grid points
 MIN_RANGE = 3500  # meters
 MAX_RANGE = 4500  # meters
 
-# Optional IOD_N_Gooding overlay on stability maps
-ENABLE_IOD_N_GOODING_OVERLAY = True
-IOD_N_GOODING_DURATION = 10000
-IOD_N_GOODING_INITIAL_GUESS_J2 = -0.019
-IOD_N_GOODING_ASSUME_SURFACE_DEPARTURE = True
-IOD_N_GOODING_MAX_DEGREE = 3
-IOD_N_GOODING_MAX_ORDER = 3
-
-# Radiation pressure related settings
-CONSIDER_SRP = True
-SOLAR_RADIATION_PRESSURE_COEFFICIENT = 1.2
-PROBE_REFERENCE_AREA = np.pi * 0.1**2  # m^2
-PROBE_MASS = 0.1  # kg
-
-# Occlusion penalty: adds a smooth cost for any propagated arc segment whose line of sight
-# from observer to probe passes through (or inside) the asteroid sphere.
+# Occlusion penalty for the grid search: adds a smooth cost for any propagated arc segment
+# whose line of sight from observer to probe passes through (or inside) the asteroid sphere.
 # The penalty per occluded observation is ((R - min_clearance) / R)^2, summed over all
 # observations and scaled by OCCLUSION_PENALTY_WEIGHT [px].  Tune the weight so that a
 # single fully-occluded observation contributes a cost comparable to a bad pixel residual.
@@ -106,7 +128,7 @@ ENABLE_OCCLUSION_PENALTY = True
 OCCLUSION_PENALTY_WEIGHT = 100.0  # px
 
 # %% ==============================================================================
-# SETUP PHASE - Mimic asteroid_basic_example.py
+# SETUP PHASE - Mimic Bennu_01_single_case.py
 # ==============================================================================
 
 print("=" * 80)
@@ -115,180 +137,231 @@ print("=" * 80)
 print(f"Grid density: {GRID_DENSITY} m")
 print(f"Range: {MIN_RANGE} - {MAX_RANGE} m")
 print(f"IOD_N_Gooding overlay enabled: {ENABLE_IOD_N_GOODING_OVERLAY}")
-print(f"Solar radiation pressure enabled: {CONSIDER_SRP}")
 print(f"Occlusion penalty enabled: {ENABLE_OCCLUSION_PENALTY}" +
       (f" (weight={OCCLUSION_PENALTY_WEIGHT} px)" if ENABLE_OCCLUSION_PENALTY else ""))
 print("=" * 80)
-
-# Create random generator
-rng = np.random.default_rng(seed=RANDOM_SEED)
 
 # Load SPICE kernels
 print("Loading SPICE kernels...")
 load_all_spice_kernels()
 
-# Create observer initial states
-observer_initial_states = {
-    f"Observer-{i+1}": keplerian_to_cartesian_elementwise(
-        semi_major_axis=4000,  # m
-        eccentricity=0.1,
-        inclination=np.deg2rad(62),  # rad
-        argument_of_periapsis=np.deg2rad(97.15),  # rad
-        longitude_of_ascending_node=np.deg2rad(164),  # rad
-        true_anomaly=np.deg2rad(111 + 20*i),  # rad
-        gravitational_parameter=GRAVITATIONAL_PARAMETER
-    ) for i in range(N_OBSERVERS)
-}
+target_list = [f"Probe-{i+1:0{len(str(N_TARGETS))}d}" for i in range(N_TARGETS)]
+observer_list = [f"Observer-{i+1:0{len(str(N_OBSERVERS))}d}" for i in range(N_OBSERVERS)]
 
-# Get Bennu radius
-R_SMALL_BODY = spice.get_average_radius(SMALL_BODY_NAME) + 30
-
-# Create probe names
-probes = [f"Probe-{i+1:0{int(np.log10(NUMBER_OF_PROBES))+1}d}"
-          for i in range(NUMBER_OF_PROBES)]
-
-probe_initial_times = {
-    probe: T_INIT + TIME_UNTIL_FIRST_LAUNCH + i*TIME_SEPARATION_BETWEEN_PROBES
-    for i, probe in enumerate(probes)
-}
+sim_end = SIM_START + max(
+    SIM_MIN_DURATION, TIME_BETWEEN_TARGETS * (N_TARGETS - 1) + 2 * 3600
+)
 
 # Setup environment and bodies
 print("Setting up environment and bodies...")
-bodies_to_create = ["Sun", "Earth"]
+solar_system_bodies = ["Sun"]
 global_frame_origin = SMALL_BODY_NAME
 global_frame_orientation = "J2000"
 
 body_settings = environment_setup.get_default_body_settings(
-    bodies_to_create,
-    global_frame_origin,
-    global_frame_orientation
+    bodies=solar_system_bodies,
+    base_frame_origin=global_frame_origin,
+    base_frame_orientation=global_frame_orientation,
 )
 
-# Add Bennu
+# Small body settings
 body_settings.add_empty_settings(SMALL_BODY_NAME)
-bennu_settings = body_settings.get(SMALL_BODY_NAME)
+small_body_settings = body_settings.get(SMALL_BODY_NAME)
 
-bennu_settings.ephemeris_settings = environment_setup.ephemeris.direct_spice(
-    frame_orientation="J2000"
+small_body_settings.ephemeris_settings = environment_setup.ephemeris.direct_spice(
+    frame_orientation=global_frame_orientation
 )
 
-bennu_settings.rotation_model_settings = environment_setup.rotation_model.simple_from_spice(
-    "J2000",
-    SMALL_BODY_NAME,
-    "IAU_Bennu",
-    T_INIT
+small_body_settings.rotation_model_settings = (
+    environment_setup.rotation_model.simple_from_spice(
+        base_frame=global_frame_orientation,
+        target_frame=SMALL_BODY_NAME,
+        target_frame_spice="IAU_" + SMALL_BODY_NAME,
+        initial_time=SIM_START,
+    )
 )
 
-bennu_settings.shape_settings = environment_setup.shape.spherical(R_SMALL_BODY)
+if USE_KAULA_GRAVITY:
+    normalized_cosine_coefficients, normalized_sine_coefficients = (
+        get_rnd_kaula_coeff_matrices(
+            max_degree=MAX_DEGREE,
+            max_order=MAX_ORDER,
+            K_zonal=KAULA_ZONAL,
+            std_K_zonal=STD_KAULA_ZONAL,
+            K_rms=KAULA_RMS,
+            std_K_rms=STD_KAULA_RMS,
+            alpha_rms=KAULA_ALPHA_RMS,
+            std_alpha_rms=STD_KAULA_ALPHA_RMS,
+            alpha_zonal=KAULA_ALPHA_ZONAL,
+            std_alpha_zonal=STD_KAULA_ALPHA_ZONAL,
+            min_degree=2,
+            seed=SEED + 1,
+        )
+    )
+    small_body_settings.gravity_field_settings = (
+        environment_setup.gravity_field.spherical_harmonic(
+            gravitational_parameter=GRAVITATIONAL_PARAMETER,
+            reference_radius=REFERENCE_RADIUS,
+            normalized_cosine_coefficients=normalized_cosine_coefficients,
+            normalized_sine_coefficients=normalized_sine_coefficients,
+            associated_reference_frame=SMALL_BODY_NAME,
+        )
+    )
+else:
+    small_body_settings.gravity_field_settings = (
+        environment_setup.gravity_field.from_file_spherical_harmonic(
+            file=str(SPHERICAL_HARMONIC_FILE),
+            maximum_degree=MAX_DEGREE,
+            maximum_order=MAX_ORDER,
+            associated_reference_frame=SMALL_BODY_NAME,
+        )
+    )
 
-bennu_settings.gravity_field_settings = (
-    environment_setup.gravity_field.from_file_spherical_harmonic(
-        str(DATA_DIR / "bennu_SH.txt"), 10, 10, SMALL_BODY_NAME
-    ))
+small_body_radius = small_body_settings.gravity_field_settings.reference_radius
+gravitational_parameter = small_body_settings.gravity_field_settings.gravitational_parameter
 
-# Add observers
+small_body_settings.shape_settings = environment_setup.shape.spherical(
+    radius=small_body_radius
+)
 
-camera_settings = pinhole_camera(
+# Observer settings
+camera_settings = [environment_setup.vehicle_systems.pinhole_camera(
     camera_name="Camera",
     boresight_euler_angles=np.array([
         np.deg2rad(0),  # RA
         np.deg2rad(0),  # DEC
-        np.deg2rad(0)   # Twist
+        np.deg2rad(0),  # Twist
     ]),
-    focal_lengths=FOCAL_LENGTHS,  # px
-    optical_center=OPTICAL_CENTER,  # px
-)
+    focal_lengths=FOCAL_LENGTHS,
+    optical_center=OPTICAL_CENTER,
+)]
 
-for observer, state in observer_initial_states.items():
+observer_initial_states = {}
+for i, observer in enumerate(observer_list):
     body_settings.add_empty_settings(observer)
     observer_settings = body_settings.get(observer)
-    observer_settings.camera_settings = [camera_settings]
+
+    observer_settings.camera_settings = camera_settings
+
+    observer_initial_states[observer] = keplerian_to_cartesian_elementwise(
+        semi_major_axis=OBSERVER_SEMI_MAJOR_AXIS,  # m
+        eccentricity=OBSERVER_ECCENTRICITY,
+        inclination=np.deg2rad(OBSERVER_INCLINATION),  # rad
+        argument_of_periapsis=np.deg2rad(OBSERVER_ARGUMENT_OF_PERIAPSIS),  # rad
+        longitude_of_ascending_node=np.deg2rad(OBSERVER_LONGITUDE_OF_ASCENDING_NODE),  # rad
+        true_anomaly=np.deg2rad(
+            OBSERVER_FIRST_TRUE_ANOMALY + OBSERVER_ANGULAR_SEPARATION*i
+        ),  # rad
+        gravitational_parameter=gravitational_parameter
+    )
     kepler_ephemeris_settings = environment_setup.ephemeris.keplerian(
         initial_keplerian_state=cartesian_to_keplerian(
-            state,
-            gravitational_parameter=GRAVITATIONAL_PARAMETER
+            observer_initial_states[observer],
+            gravitational_parameter=gravitational_parameter,
         ),
-        initial_state_epoch=T_INIT,
-        central_body_gravitational_parameter=GRAVITATIONAL_PARAMETER,
+        initial_state_epoch=SIM_START,
+        central_body_gravitational_parameter=gravitational_parameter,
         frame_origin=global_frame_origin,
         frame_orientation=global_frame_orientation,
     )
+
     observer_settings.ephemeris_settings = environment_setup.ephemeris.tabulated_from_existing(
         ephemeris_settings=kepler_ephemeris_settings,
-        start_time=T_INIT,
-        end_time=T_FINAL,
+        start_time=SIM_START,
+        end_time=sim_end,
         time_step=10.0,
     )
+
     observer_settings.rotation_model_settings = environment_setup.rotation_model.synchronous(
-        SMALL_BODY_NAME, global_frame_orientation, observer,
+        central_body_name=SMALL_BODY_NAME,
+        base_frame=global_frame_orientation,
+        target_frame=observer,
     )
 
-# Add probes
-for probe in probes:
-    body_settings.add_empty_settings(probe)
-    probe_settings = body_settings.get(probe)
-    probe_settings.rigid_body_settings = (
+# Target settings
+for target in target_list:
+    body_settings.add_empty_settings(target)
+    target_settings = body_settings.get(target)
+
+    target_settings.rigid_body_settings = (
         environment_setup.rigid_body.constant_rigid_body_properties(
-            mass=PROBE_MASS,
+            mass=TARGET_MASS,
         )
     )
-    if CONSIDER_SRP:
-        probe_settings.radiation_pressure_target_settings = (
-            environment_setup.radiation_pressure.cannonball_radiation_target(
-                reference_area=PROBE_REFERENCE_AREA,
-                radiation_pressure_coefficient=(
-                    SOLAR_RADIATION_PRESSURE_COEFFICIENT
-                ),
-                per_source_occulting_bodies={
-                    "Sun": [SMALL_BODY_NAME]
-                },
-            )
+
+    target_settings.radiation_pressure_target_settings = (
+        environment_setup.radiation_pressure.cannonball_radiation_target(
+            reference_area=SRP_REFERENCE_AREA,
+            radiation_pressure_coefficient=SRP_COEFFICIENT,
+            per_source_occulting_bodies={
+                "Sun": [SMALL_BODY_NAME]
+            },
         )
+    )
 
 # Create system of bodies
 bodies = environment_setup.create_system_of_bodies(body_settings)
 
-# Create probe initial states
-print("Generating probe initial states...")
-probe_initial_states = {
-    probe: probe_initial_state
-    for probe, probe_initial_state in zip(probes, gen_rnd_surface_initial_states(
-        number_of_initial_states=NUMBER_OF_PROBES,
-        surface_radius=R_SMALL_BODY,
-        latitude_range=(-90, 90),
-        longitude_range=(-180, 180),
-        speed_mean=0.06,  # m/s
-        speed_std=0.04,  # m/s
-        speed_min=0.02,
-        flight_path_angle_range=(30, 90),
-        seed=2003,
-        first_obs_visible=True,
-        sensor_size=(CAMERA_SENSOR_SIZE[0], CAMERA_SENSOR_SIZE[1]),
-        list_of_observers=[bodies.get(observer) for observer in observer_initial_states.keys()],
-        initial_times=list(probe_initial_times.values()),
-    ))
+# Target initial states and launch times
+print("Generating target initial states...")
+target_initial_times = {
+    target: SIM_START + TIME_UNTIL_FIRST_TARGET_LAUNCH + i * TIME_BETWEEN_TARGETS
+    for i, target in enumerate(target_list)
 }
 
-# Setup propagator settings
-simulation_body_acceleration_settings = {
-    SMALL_BODY_NAME: [propagation_setup.acceleration.spherical_harmonic_gravity(10, 10)],
-    "Sun": [propagation_setup.acceleration.point_mass_gravity()],
-    "Earth": [propagation_setup.acceleration.point_mass_gravity()]
-}
+escape_velocity = np.sqrt(2 * gravitational_parameter / small_body_radius)
 
-observer_body_acceleration_settings = {
-    SMALL_BODY_NAME: [propagation_setup.acceleration.spherical_harmonic_gravity(10, 10)],
-    "Sun": [propagation_setup.acceleration.point_mass_gravity()],
-    "Earth": [propagation_setup.acceleration.point_mass_gravity()]
-}
+target_initial_states = {target: target_initial_state
+for target, target_initial_state in zip(target_list, get_rnd_surface_initial_states(
+    number_of_initial_states=N_TARGETS,
+    surface_radius=small_body_radius + 5,  # m
+    latitude_range=(-90, 90),  # degrees
+    longitude_range=(-180, 180),  # degrees
+    speed_mean=0.1,  # m/s
+    speed_std=0.03,  # m/s
+    speed_min=0.02,
+    speed_max=0.9 * escape_velocity,  # m/s
+    flight_path_angle_range=(30, 90),  # degrees
+    seed=SEED + 2,
+    first_obs_visible=True,
+    sensor_size=SENSOR_SIZE,
+    list_of_observers=[bodies.get(observer) for observer in observer_list],
+    initial_times=list(target_initial_times.values()),
+))}
 
-if CONSIDER_SRP:
-    simulation_body_acceleration_settings["Sun"] += [
+# Acceleration settings - truth model
+observer_acceleration_settings = {
+    SMALL_BODY_NAME: [
+        propagation_setup.acceleration.spherical_harmonic_gravity(
+            maximum_degree=MAX_DEGREE,
+            maximum_order=MAX_ORDER,
+        )
+    ]
+}
+optical_target_acceleration_settings = {
+    SMALL_BODY_NAME: [
+        propagation_setup.acceleration.spherical_harmonic_gravity(
+            maximum_degree=MAX_DEGREE,
+            maximum_order=MAX_ORDER,
+        )
+    ],
+    "Sun": [
+        propagation_setup.acceleration.point_mass_gravity(),
         propagation_setup.acceleration.radiation_pressure()
     ]
+}
+
+for SS_body in solar_system_bodies:
+    observer_acceleration_settings[SS_body] = [
+        propagation_setup.acceleration.point_mass_gravity()
+    ]
+    if SS_body != "Sun":
+        optical_target_acceleration_settings[SS_body] = [
+            propagation_setup.acceleration.point_mass_gravity()
+        ]
 
 integrator_settings_multi_arcs = propagation_setup.integrator.runge_kutta_fixed_step_size(
-    initial_time_step=20.0,
+    initial_time_step=50.0,
     coefficient_set=propagation_setup.integrator.rkf_45,
     order_to_use=propagation_setup.integrator.OrderToIntegrate.higher
 )
@@ -304,25 +377,26 @@ print("Simulating observations...")
 camera_pixels_simulator = SimpleCameraPixelsSimulator(
     bodies=bodies,
     central_body_name=SMALL_BODY_NAME,
-    global_initial_time=T_INIT,
-    global_final_time=T_FINAL,
-    optical_targets_initial_times=probe_initial_times,
-    optical_targets_initial_states=probe_initial_states,
+    global_initial_time=SIM_START,
+    global_final_time=sim_end,
+    optical_targets_initial_times=target_initial_times,
+    optical_targets_initial_states=target_initial_states,
     observers_initial_states=observer_initial_states,
-    general_acceleration_settings=simulation_body_acceleration_settings,
+    general_acceleration_settings=observer_acceleration_settings,
     integrator_settings_multi_arcs=integrator_settings_multi_arcs,
     integrator_settings_single_arc=integrator_settings_single_arc,
     observer_positions_available=True,
-    observer_acceleration_settings=observer_body_acceleration_settings,
+    optical_target_acceleration_settings=optical_target_acceleration_settings,
 )
 
 # Simulate observations
 simulated_observations = camera_pixels_simulator.simulate_observations(
-    noise_level=NOISE_LEVEL_PIXELS,
+    noise_level=OPTICAL_NOISE_STD,
     time_between_observations=TIME_BETWEEN_OBSERVATIONS,
-    camera_sensor_size=CAMERA_SENSOR_SIZE,
-    noise_level_observer_positions=NOISE_LEVEL_CARTESIAN,
-    time_between_position_observations=TIME_BETWEEN_POSITION_OBSERVATIONS,
+    camera_sensor_size=SENSOR_SIZE,
+    noise_level_observer_positions=CARTESIAN_NOISE_STD,
+    observation_times_buffer=LIGHT_TIME_BUFFER,
+    time_between_position_observations=TIME_BETWEEN_CARTESIAN_OBSERVATIONS,
 )
 
 # Add weights to observations
@@ -335,8 +409,8 @@ cartesian_parser = observations_processing.observation_parser(
 )
 
 weights_per_observable = {
-    pixels_parser: NOISE_LEVEL_PIXELS ** -2,
-    cartesian_parser: NOISE_LEVEL_CARTESIAN ** -2
+    pixels_parser: OPTICAL_NOISE_STD ** -2,
+    cartesian_parser: CARTESIAN_NOISE_STD ** -2
 }
 simulated_observations.set_constant_weight_per_observation_parser(weights_per_observable)
 
@@ -345,8 +419,9 @@ optical_observations_manager = OpticalObservationCollectionManager(
     observation_collection=simulated_observations
 )
 optical_observations_manager.split_arcs(
-    time_threshold=TIME_BETWEEN_OBSERVATIONS * 10,
-    minimum_number_of_observations=MINIMUM_NUMBER_OF_OBSERVATIONS,
+    time_threshold=TIME_BETWEEN_OBSERVATIONS * 5,
+    minimum_number_of_observations=MIN_NUMBER_OF_OBSERVATIONS,
+    split_original=True,
 )
 pixel_observations = optical_observations_manager.optical_collection
 
@@ -354,21 +429,55 @@ print("Observations simulated, processed, and split into arcs.")
 
 iod_gooding_output = None
 if ENABLE_IOD_N_GOODING_OVERLAY:
+    print("Estimating the gravitational parameter and the observer states...")
+    perturbations = {
+        parameters_setup.EstimatableParameterTypes.initial_body_state_type:
+            lambda: RNG.normal(
+                loc=0.0, scale=np.array(IOD_OBSERVER_STATE_PERTURBATION)*1e0, size=6
+            ),
+        parameters_setup.EstimatableParameterTypes.gravitational_parameter_type:
+            lambda: RNG.normal(loc=0.0, scale=0.01, size=1),  # m^3/s^2
+    }
+
+    gravitational_parameter_IOD = estimate_gravitational_parameter_and_observer_states(
+        optical_observations_manager.non_optical_collection,
+        initial_states_guess=np.concatenate([
+            state + perturbations[
+                parameters_setup.EstimatableParameterTypes.initial_body_state_type
+            ]()
+            for state in observer_initial_states.values()
+        ]),
+        initial_guess=IOD_INITIAL_GUESS_GRAVITATIONAL_PARAMETER,
+        central_body_ephemeris=bodies.get(SMALL_BODY_NAME).ephemeris,
+        central_body_name=SMALL_BODY_NAME,
+    )
+
+    print(
+        "Initial Orbit Determination estimate of gravitational parameter: "
+        f"{gravitational_parameter_IOD.estimated_gravitational_parameter} "
+        f"(truth {gravitational_parameter})"
+    )
+
     print("Running IOD_N_Gooding for overlay diagnostics...")
     iod_gooding_output = IOD_N_Gooding(
         optical_observations_manager,
         bodies,
-        GRAVITATIONAL_PARAMETER,
-        R_SMALL_BODY,
-        initial_guess_J2=IOD_N_GOODING_INITIAL_GUESS_J2,
+        gravitational_parameter=gravitational_parameter_IOD.estimated_gravitational_parameter,
+        surface_radius=small_body_radius,
         enable_occlusion_penalty=ENABLE_OCCLUSION_PENALTY,
-        occlusion_penalty_weight=OCCLUSION_PENALTY_WEIGHT,
-        maximum_gooding_duration=IOD_N_GOODING_DURATION,
-        reference_area_srp=PROBE_REFERENCE_AREA if CONSIDER_SRP else None,
+        occlusion_penalty_weight=IOD_OCCLUSION_PENALTY_WEIGHT,
+        maximum_gooding_duration=IOD_MAXIMUM_GOODING_DURATION,
         estimate_spherical_harmonics=True,
-        maximum_degree_to_estimate=IOD_N_GOODING_MAX_DEGREE,
-        maximum_order_to_estimate=IOD_N_GOODING_MAX_ORDER,
-        assume_surface_departure=IOD_N_GOODING_ASSUME_SURFACE_DEPARTURE,
+        maximum_degree_to_estimate=IOD_MAX_DEGREE_TO_ESTIMATE,
+        maximum_order_to_estimate=IOD_MAX_ORDER_TO_ESTIMATE,
+        initial_guess_J2=IOD_INITIAL_GUESS_J2,
+        use_triangulated_endpoints=True,
+        reference_area_srp=SRP_REFERENCE_AREA,
+        srp_coeff=SRP_COEFFICIENT,
+        kaula_K_zonal=KAULA_ZONAL,
+        kaula_K_rms=KAULA_RMS,
+        kaula_alpha_rms=KAULA_ALPHA_RMS,
+        kaula_alpha_zonal=KAULA_ALPHA_ZONAL,
     )
 
 # %% ==============================================================================
@@ -670,7 +779,7 @@ for arc_id, arc in optical_observations_manager.arc_dict.items():
         arc_start_time,
         arc_end_time,
         observer_ephemeris,
-        GRAVITATIONAL_PARAMETER,
+        gravitational_parameter,
     )
     iod_initial_rho = None
     iod_final_rho = None
@@ -710,12 +819,12 @@ for arc_id, arc in optical_observations_manager.arc_dict.items():
         rotation_model,
         observer_ephemeris,
         probe_ephemeris,
-        R_SMALL_BODY,
-        GRAVITATIONAL_PARAMETER,
+        small_body_radius,
+        gravitational_parameter,
         grid_density=GRID_DENSITY,
         min_range=MIN_RANGE,
         max_range=MAX_RANGE,
-        number_of_observations_to_use=MINIMUM_NUMBER_OF_OBSERVATIONS,
+        number_of_observations_to_use=MIN_NUMBER_OF_OBSERVATIONS,
         enable_occlusion_penalty=ENABLE_OCCLUSION_PENALTY,
         occlusion_penalty_weight=OCCLUSION_PENALTY_WEIGHT,
     )

@@ -2,18 +2,18 @@
 
 This module contains tools for creation or handling data involved in the NABOO tool.
 """
-import numpy as np
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from tudatpy.interface import spice
-from tudatpy.dynamics.propagation import MultiArcSimulationResults, HybridArcSimulationResults
+import numpy as np
 from tudatpy.astro.time_representation import Time
+from tudatpy.dynamics import environment, parameters_setup
 from tudatpy.dynamics.parameters import EstimatableParameterSet
-from tudatpy.dynamics import parameters_setup
-from tudatpy.estimation import estimation_analysis
-from tudatpy.estimation.observations import observations_processing, ObservationCollection
-from tudatpy.estimation import observable_models_setup
-from tudatpy.estimation import observations
+from tudatpy.dynamics.propagation import HybridArcSimulationResults, MultiArcSimulationResults
+from tudatpy.estimation import estimation_analysis, observable_models_setup, observations
+from tudatpy.estimation.observable_models.observables_simulation import ObservationSimulator
+from tudatpy.estimation.observations import ObservationCollection, observations_processing
+from tudatpy.interface import spice
 
 from NABOO import DATA_DIR
 
@@ -113,12 +113,296 @@ def get_initial_final_epochs_per_arc(
     if isinstance(simulation_results, HybridArcSimulationResults):
         epochs_per_arc.append(simulation_results.single_arc_results.initial_and_final_times)
         for arc_results in simulation_results.multi_arc_results.single_arc_results:
-            epochs_per_arc.append(arc_results.initial_and_final_times)
+            epochs_per_arc.append(
+                (
+                    list(arc_results.state_history.keys())[0],
+                    list(arc_results.state_history.keys())[-1]
+                )
+            )
     else:
         for arc_results in simulation_results.single_arc_results:
-            epochs_per_arc.append(arc_results.initial_and_final_times)
+            epochs_per_arc.append(
+                (
+                    list(arc_results.state_history.keys())[0],
+                    list(arc_results.state_history.keys())[-1]
+                )
+            )
 
     return epochs_per_arc
+
+@dataclass(frozen=True, slots=True)
+class HarmonicBlockIndices:
+    """Where a body's spherical-harmonic coefficients sit in a parameter vector.
+
+    Carries the degree/order range the block was built with, so the coefficient-to-index
+    arithmetic lives here alone instead of being repeated by every consumer. Follows the
+    convention used throughout this codebase: cosine coefficients start at order 0 and sine
+    coefficients at order 1.
+    """
+    cosine_start: int
+    sine_start: int | None
+    maximum_degree: int
+    maximum_order: int
+    minimum_degree: int = 2
+    reference_radius: float | None = None
+
+    @property
+    def cosine_size(self) -> int:
+        return sum(
+            min(degree, self.maximum_order) + 1
+            for degree in range(self.minimum_degree, self.maximum_degree + 1)
+        )
+
+    @property
+    def sine_size(self) -> int:
+        return sum(
+            min(degree, self.maximum_order)
+            for degree in range(self.minimum_degree, self.maximum_degree + 1)
+        )
+
+    @property
+    def index_per_coefficient(self) -> dict[tuple[str, int, int], int]:
+        """Index in the parameter vector of every ("cosine"/"sine", degree, order) coefficient."""
+        indices = {}
+        for degree in range(self.minimum_degree, self.maximum_degree + 1):
+            offset = sum(
+                min(k, self.maximum_order) + 1
+                for k in range(self.minimum_degree, degree)
+            )
+            for order in range(0, min(degree, self.maximum_order) + 1):
+                indices[("cosine", degree, order)] = self.cosine_start + offset + order
+        if self.sine_start is not None:
+            for degree in range(self.minimum_degree, self.maximum_degree + 1):
+                offset = sum(
+                    min(k, self.maximum_order)
+                    for k in range(self.minimum_degree, degree)
+                )
+                for order in range(1, min(degree, self.maximum_order) + 1):
+                    indices[("sine", degree, order)] = self.sine_start + offset + order - 1
+        return indices
+
+    @classmethod
+    def from_parameter_set(
+        cls,
+        parameter_set: EstimatableParameterSet,
+        body_name: str,
+        maximum_degree: int,
+        maximum_order: int,
+        minimum_degree: int = 2,
+        reference_radius: float | None = None,
+    ) -> "HarmonicBlockIndices | None":
+        """Locate a body's harmonic blocks, or None if the set holds none for it.
+
+        The block sizes reported by the parameter set are checked against the given degree and
+        order, which is the only guard against a set built with different limits than the ones
+        the caller assumes.
+        """
+        if maximum_degree < minimum_degree:
+            return None
+        types = parameters_setup.EstimatableParameterTypes
+        cosine_blocks = parameter_set.indices_for_parameter_type(
+            (types.spherical_harmonics_cosine_coefficient_block_type, (body_name, ""))
+        )
+        if not cosine_blocks:
+            return None
+        sine_blocks = parameter_set.indices_for_parameter_type(
+            (types.spherical_harmonics_sine_coefficient_block_type, (body_name, ""))
+        )
+        indices = cls(
+            cosine_start=int(cosine_blocks[0][0]),
+            sine_start=int(sine_blocks[0][0]) if sine_blocks else None,
+            maximum_degree=maximum_degree,
+            maximum_order=maximum_order,
+            minimum_degree=minimum_degree,
+            reference_radius=reference_radius,
+        )
+        if cosine_blocks[0][1] != indices.cosine_size:
+            raise ValueError(
+                f"The cosine block of {body_name} holds {cosine_blocks[0][1]} coefficients, but "
+                f"degrees {minimum_degree}-{maximum_degree} and orders 0-{maximum_order} need "
+                f"{indices.cosine_size}."
+            )
+        if sine_blocks and sine_blocks[0][1] != indices.sine_size:
+            raise ValueError(
+                f"The sine block of {body_name} holds {sine_blocks[0][1]} coefficients, but "
+                f"degrees {minimum_degree}-{maximum_degree} and orders 1-{maximum_order} need "
+                f"{indices.sine_size}."
+            )
+        return indices
+
+
+@dataclass(frozen=True, slots=True)
+class ParameterIndices:
+    """Positions of the estimated parameters inside a parameter vector.
+
+    Holds only plain data, so a parameter vector paired with one of these survives pickling
+    where an `EstimatableParameterSet` does not. The layout is not reproducible across runs -
+    parameters are added per body from unordered collections - so a vector is only meaningful
+    next to the indices taken from the same set.
+    """
+    parameter_set_size: int
+    observer_indices: dict[str, int] = field(default_factory=dict)
+    arc_initial_state_indices: dict[str, int] = field(default_factory=dict)
+    gravitational_parameter_indices: dict[str, int] = field(default_factory=dict)
+    harmonic_blocks: dict[str, HarmonicBlockIndices] = field(default_factory=dict)
+    radiation_pressure_indices: dict[str, int] = field(default_factory=dict)
+
+    @classmethod
+    def from_parameter_set(
+        cls,
+        parameter_set: EstimatableParameterSet,
+        optical_observations_manager: "OpticalObservationCollectionManager | None" = None,
+        *,
+        harmonic_limits: dict[str, tuple[int, int]] | None = None,
+        reference_radii: dict[str, float] | None = None,
+        minimum_degree: int = 2,
+    ) -> "ParameterIndices":
+        """Extract every index this codebase needs from a parameter set.
+
+        Args:
+            parameter_set: The set the indices are read from.
+            optical_observations_manager: Manager whose arcs are mapped to their initial state
+                indices; without it the arc indices are left empty.
+            harmonic_limits: Per body, the (maximum degree, maximum order) the harmonic blocks
+                were created with. Bodies absent from it get no harmonic block.
+            minimum_degree: Minimum degree of the harmonic blocks.
+        """
+        types = parameters_setup.EstimatableParameterTypes
+        gravitational_parameter_indices = {}
+        radiation_pressure_indices = {}
+        for parameter_type, identifier in parameter_set.get_parameter_identifiers():
+            body_name = identifier[0]
+            if parameter_type == types.gravitational_parameter_type:
+                target = gravitational_parameter_indices
+            elif parameter_type == types.radiation_pressure_coefficient_type:
+                target = radiation_pressure_indices
+            else:
+                continue
+            blocks = parameter_set.indices_for_parameter_type((parameter_type, (body_name, "")))
+            if blocks:
+                target[body_name] = int(blocks[0][0])
+
+        harmonic_blocks = {}
+        for body_name, (maximum_degree, maximum_order) in (harmonic_limits or {}).items():
+            block = HarmonicBlockIndices.from_parameter_set(
+                parameter_set,
+                body_name,
+                maximum_degree=maximum_degree,
+                maximum_order=maximum_order,
+                minimum_degree=minimum_degree,
+                reference_radius=reference_radii.get(body_name) if reference_radii else None
+            )
+            if block is not None:
+                harmonic_blocks[body_name] = block
+
+        arc_initial_state_indices = (
+            get_arc_indices_from_parameter_set(parameter_set, optical_observations_manager)
+            if optical_observations_manager is not None else {}
+        )
+        observer_indices = (
+            get_observer_indices_from_parameter_set(parameter_set, optical_observations_manager)
+            if optical_observations_manager is not None else {}
+        )
+        return cls(
+            parameter_set_size=int(parameter_set.parameter_set_size),
+            arc_initial_state_indices=arc_initial_state_indices,
+            gravitational_parameter_indices=gravitational_parameter_indices,
+            harmonic_blocks=harmonic_blocks,
+            radiation_pressure_indices=radiation_pressure_indices,
+            observer_indices=observer_indices,
+        )
+
+    @property
+    def parameters_per_indice(self) -> dict[int, str]:
+        """Reverse mapping of the indices to a human-readable description of the parameter."""
+        parameter_per_indice = {}
+        for body_name, index_start in self.arc_initial_state_indices.items():
+            for index in range(index_start, index_start + 6):
+                parameter_per_indice[index] = f"initial state of {body_name}"
+        for body_name, index in self.gravitational_parameter_indices.items():
+            parameter_per_indice[index] = f"gravitational parameter of {body_name}"
+        for body_name, block in self.harmonic_blocks.items():
+            for (coefficient_type, degree, order), index in block.index_per_coefficient.items():
+                parameter_per_indice[index] = (
+                    f"{coefficient_type} coefficient of degree {degree}, order {order} "
+                    f"of {body_name}"
+                )
+        for body_name, index in self.radiation_pressure_indices.items():
+            parameter_per_indice[index] = f"radiation pressure coefficient of {body_name}"
+        for observer, index_start in self.observer_indices.items():
+            for index in range(index_start, index_start + 3):
+                parameter_per_indice[index] = f"observer {observer}"
+        return parameter_per_indice
+
+
+@dataclass(slots=True)
+class CovarianceRecord:
+    """Picklable stand-in for tudat's `CovarianceAnalysisOutput`.
+
+    Keeps the attribute names of the original so the plotting helpers accept either. The
+    design matrix is deliberately absent: it is large, and everything derived from it
+    (conditioning, information gain) must be computed while the real output is still alive.
+    """
+    formal_errors: np.ndarray
+    correlations: np.ndarray | None = field(default=None, repr=False)
+
+    @classmethod
+    def from_covariance_output(
+        cls,
+        covariance_output: estimation_analysis.CovarianceAnalysisOutput,
+        *,
+        keep_correlations: bool = True,
+    ) -> "CovarianceRecord":
+        return cls(
+            formal_errors=np.asarray(covariance_output.formal_errors).copy(),
+            correlations=(
+                np.asarray(covariance_output.correlations).copy() if keep_correlations else None
+            ),
+        )
+
+
+@dataclass(slots=True)
+class EstimationRecord:
+    """Picklable stand-in for tudat's `EstimationOutput`.
+
+    Keeps the attribute names of the original so the plotting helpers accept either. The
+    per-iteration simulation results are dropped; residuals are kept only if asked for, as
+    the per-arc residuals are usually the useful reduction of them.
+    """
+    final_parameters: np.ndarray
+    parameter_history: np.ndarray
+    formal_errors: np.ndarray
+    best_iteration: int
+    residual_history: np.ndarray | None = field(default=None, repr=False)
+
+    @classmethod
+    def from_estimation_output(
+        cls,
+        estimation_output: estimation_analysis.EstimationOutput,
+        *,
+        keep_residual_history: bool = False,
+    ) -> "EstimationRecord":
+        return cls(
+            final_parameters=np.asarray(estimation_output.final_parameters).copy(),
+            parameter_history=np.asarray(estimation_output.parameter_history).copy(),
+            formal_errors=np.asarray(estimation_output.formal_errors).copy(),
+            best_iteration=int(estimation_output.best_iteration),
+            residual_history=(
+                np.asarray(estimation_output.residual_history).copy()
+                if keep_residual_history else None
+            ),
+        )
+
+
+def get_data_per_harmonic_parameter_from_indices(
+    harmonic_indices: HarmonicBlockIndices,
+    parameter_data: np.ndarray,
+) -> dict[tuple, float]:
+    """Value held by `parameter_data` at each harmonic coefficient of the block."""
+    return {
+        coefficient: parameter_data[index]
+        for coefficient, index in harmonic_indices.index_per_coefficient.items()
+    }
 
 def get_data_per_harmonic_parameter(
     estimated_parameters: EstimatableParameterSet,
@@ -127,69 +411,92 @@ def get_data_per_harmonic_parameter(
     maximum_degree: int,
     maximum_order: int
 )-> dict[tuple, list]:
-    data_per_harmonic_parameter = {}
-    if maximum_degree >= 2:
-        cosine_indices =estimated_parameters.indices_for_parameter_type((
-            parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type
-            , (body_name, "")))[0]
-        for degree in range(2,maximum_degree + 1):
-            offset_cosine = sum(min(k, maximum_order) + 1 for k in range(2, degree))
-            for order in range(0, min(degree, maximum_order) + 1):
-                cosine_index = cosine_indices[0] + offset_cosine + order
-                data_per_harmonic_parameter[("cosine",degree, order)] = parameter_data[cosine_index]
+    harmonic_indices = HarmonicBlockIndices.from_parameter_set(
+        estimated_parameters,
+        body_name,
+        maximum_degree=maximum_degree,
+        maximum_order=maximum_order,
+    )
+    if harmonic_indices is None:
+        return {}
+    return get_data_per_harmonic_parameter_from_indices(harmonic_indices, parameter_data)
 
-    if maximum_order >= 1 and maximum_degree >= 2:
-        sine_indices = estimated_parameters.indices_for_parameter_type((
-            parameters_setup.EstimatableParameterTypes.spherical_harmonics_sine_coefficient_block_type
-            , (body_name, "")))[0]
-        for degree in range(2, maximum_degree + 1):
-            offset_sine = sum(min(k, maximum_order) for k in range(2, degree))
-            for order in range(1, min(degree, maximum_order) + 1):
-                sine_index = sine_indices[0] + offset_sine + (order - 1)
-                data_per_harmonic_parameter[("sine", degree, order)] = parameter_data[sine_index]
-    return data_per_harmonic_parameter
+def get_pixel_residual_components_per_probe(
+        estimation_output: estimation_analysis.EstimationOutput,
+        simulated_observations: ObservationCollection
+        ) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Return the signed pixel residuals per observed body, per estimation iteration.
+
+    The signed components are what carry the information the magnitude destroys: a non-zero
+    mean (systematic offset), skewness, and sign structure in time. Keeping the observation
+    times alongside them allows a residual block to be matched back to an observation arc.
+
+    The offset of the pixel block inside the concatenated residual vector is taken from the
+    collection itself rather than assumed, so a different mix of observable types cannot
+    silently misalign the slices.
+
+    Args:
+        estimation_output: Output of the estimation; its `residual_history` is shaped
+            (number of residuals, number of iterations).
+        simulated_observations: The collection the estimation was run on.
+
+    Returns:
+        Per label ("<observer> -> <observed body>", suffixed for repeat visits), a tuple of
+        the horizontal residuals, the vertical residuals - both shaped (number of
+        observations, number of iterations) - and the observation times.
+    """
+    residuals_history = np.asarray(estimation_output.residual_history)
+    pixel_coordinates_type = observable_models_setup.model_settings.pixel_coordinates_type
+    pixel_coordinates_parser = observations_processing.observation_parser(
+        pixel_coordinates_type
+    )
+    start_index_and_size_per_observable_type = (
+        simulated_observations.observable_type_start_index_and_size
+    )
+    if pixel_coordinates_type not in start_index_and_size_per_observable_type:
+        return {}
+    residual_index = start_index_and_size_per_observable_type[pixel_coordinates_type][0]
+
+    components_per_probe = {}
+    for observation_set in simulated_observations.get_single_observation_sets(
+        pixel_coordinates_parser
+    ):
+        number_of_observations = len(observation_set.computed_observations)
+        if number_of_observations == 0:
+            continue
+        observed_body = observation_set.link_definition.link_end_id(
+            observable_models_setup.links.LinkEndType.transmitter
+        ).body_name
+        observer = observation_set.link_definition.link_end_id(
+            observable_models_setup.links.LinkEndType.receiver
+        ).body_name
+        label = f"{observer} -> {observed_body}"
+        number_of_earlier_visits = 0
+        while label in components_per_probe:
+            number_of_earlier_visits += 1
+            label = f"{observer} -> {observed_body} ({number_of_earlier_visits})"
+
+        last_residual_index = residual_index + 2 * number_of_observations
+        components_per_probe[label] = (
+            residuals_history[residual_index:last_residual_index:2, :],
+            residuals_history[residual_index + 1:last_residual_index:2, :],
+            np.array([time.to_float() for time in observation_set.observation_times]),
+        )
+        residual_index = last_residual_index
+    return components_per_probe
 
 def get_pixel_residuals_per_probe(
         estimation_output: estimation_analysis.EstimationOutput,
         simulated_observations: ObservationCollection
         ) -> dict[str, np.ndarray]:
-    residuals_history = estimation_output.residual_history
-
-    pixels_parser = observations_processing.observation_parser(
-        observable_models_setup.model_settings.pixel_coordinates_type
-    )
-    residuals_per_probe = {}
-    first_observation_time = np.inf
-    first_index = 0
-    for observation_set in simulated_observations.get_single_observation_sets():
-        if observation_set not in simulated_observations.get_single_observation_sets(pixels_parser):
-            first_index += observation_set.computed_observations[0].size * len(
-                observation_set.computed_observations
-            )
-
-    for observation_set in simulated_observations.get_single_observation_sets(pixels_parser):
-        if len(observation_set.computed_observations) != 0:
-            observed_body = observation_set.link_definition.link_end_id(
-                observable_models_setup.links.LinkEndType.transmitter
-            ).body_name
-            observer = observation_set.link_definition.link_end_id(
-                observable_models_setup.links.LinkEndType.receiver
-            ).body_name
-            label = f"{observer} -> {observed_body}"
-            i = 0
-            while label in residuals_per_probe:
-                i += 1
-                label = f"{observer} -> {observed_body} ({i})"
-            
-            if observation_set.observation_times[0].to_float() < first_observation_time:
-                first_observation_time = observation_set.observation_times[0].to_float()
-            
-            residuals_u = residuals_history[first_index:first_index+2*len(observation_set.computed_observations):2, :]
-            residuals_v = residuals_history[first_index+1:first_index+2*len(observation_set.computed_observations):2, :]
-            residuals = np.sqrt(residuals_u**2 + residuals_v**2)
-            residuals_per_probe[label] = residuals
-            first_index += 2*len(observation_set.computed_observations)
-    return residuals_per_probe
+    """Return the pixel residual magnitudes per observed body, per estimation iteration."""
+    return {
+        label: np.hypot(horizontal_residuals, vertical_residuals)
+        for label, (horizontal_residuals, vertical_residuals, _) in
+        get_pixel_residual_components_per_probe(
+            estimation_output, simulated_observations
+        ).items()
+    }
 
 @dataclass(slots=True)
 class OpticalObservationArcInfo:
@@ -264,6 +571,11 @@ class OpticalObservationCollectionManager:
     removed_arcs_info: list[OpticalObservationArcInfo] = field(
         init=False,
         default_factory=list,
+        repr=False
+    )
+    residual_reduced_collecion: ObservationCollection | None = field(
+        init=False,
+        default=None,
         repr=False
     )
 
@@ -406,6 +718,54 @@ class OpticalObservationCollectionManager:
         """Iterate over the arcs_info list."""
         return iter(self.arcs_info)
 
+    def get_arc_probe_index(self, arc: OpticalObservationArcInfo) -> int:
+        """Return the index of the arc in the arcs_info list."""
+        return self.probe_arcs_dict[arc.observed_body].index(arc)
+
+    def get_residual_reduced_observation_collection(
+        self,
+        max_residual: float,
+        min_number_of_observations: int,
+        observations_simulators: Sequence[ObservationSimulator],
+        bodies: environment.SystemOfBodies,
+    ) -> ObservationCollection:
+        observation_collection = self.collection_copy
+        observations.compute_residuals_and_dependent_variables(
+            observation_collection,
+            observations_simulators,
+            bodies,
+        )
+
+        residual_filter = observations_processing.observation_filter(
+            filter_type=observations_processing.ObservationFilterType.residual_filtering,
+            filter_value=max_residual,
+        )
+        obs_splitter = observations_processing.observation_set_splitter(
+            splitter_type=observations_processing.ObservationSetSplitterType.time_interval_splitter,
+            splitter_value=np.inf,
+            min_number_observations=min_number_of_observations
+        )
+
+        pixels_parser = observations_processing.observation_parser(
+            observable_type = observable_models_setup.model_settings.pixel_coordinates_type
+        )
+
+        observation_collection.filter_observations(
+            observation_filters=residual_filter,
+            observation_parser=pixels_parser,
+            save_filtered_observations=False
+        )
+        observation_collection.split_observation_sets(
+            observation_set_splitter=obs_splitter,
+            observation_parser=pixels_parser,
+        )
+
+        self.residual_reduced_collecion = observation_collection
+
+        return observation_collection
+
+
+
     @property
     def number_of_arcs(self) -> int:
         """Return the number of arcs in the collection."""
@@ -455,23 +815,35 @@ class OpticalObservationCollectionManager:
     @property
     def arc_dict(self) -> dict[str, OpticalObservationArcInfo]:
         """Return a dictionary mapping arc identifiers to their corresponding OpticalObservationArcInfo."""
-        return {
-            get_arc_short_string(arc_info, i + 1): arc_info for i, arc_info in 
-            enumerate(self.arcs_info)
-        }
+        arc_dict = {}
+        for i, arc_info in enumerate(self.all_arcs_info):
+            if arc_info in self.arcs_info:
+                arc_dict[get_arc_short_string(arc_info, i + 1)] = arc_info
+        return arc_dict
     
     @property
     def removed_arc_dict(self) -> dict[str, OpticalObservationArcInfo]:
         """Return a dictionary mapping removed arc identifiers to their corresponding OpticalObservationArcInfo."""
+        removed_arc_dict = {}
+        for i, arc_info in enumerate(self.all_arcs_info):
+            if arc_info in self.removed_arcs_info:
+                removed_arc_dict[get_arc_short_string(arc_info, i + 1)] = arc_info
+        return removed_arc_dict
+
+    @property
+    def full_arc_dict(self) -> dict[str, OpticalObservationArcInfo]:
+        """Return a dictionary mapping all arc identifiers (including removed arcs) to their corresponding OpticalObservationArcInfo."""
         return {
             get_arc_short_string(arc_info, i + 1): arc_info for i, arc_info in 
-            enumerate(self.removed_arcs_info)
+            enumerate(self.all_arcs_info)
         }
     
     @property
-    def all_arc_info(self) -> list[str]:
+    def all_arcs_info(self) -> list[OpticalObservationArcInfo]:
         """Return all arcs (including removed arcs) in a list of arc information"""
-        return self.arcs_info + self.removed_arcs_info
+        all_arcs_info = self.arcs_info + self.removed_arcs_info
+        all_arcs_info.sort(key=lambda arc: arc.arc_start_time)  # Sort arcs by start time
+        return all_arcs_info
     
     @property
     def probe_arcs_dict(self) -> dict[str, list[OpticalObservationArcInfo]]:
@@ -483,7 +855,108 @@ class OpticalObservationCollectionManager:
                 probe_arcs[probe_name] = []
             probe_arcs[probe_name].append(arc_info)
         return probe_arcs
-    
+
+    @property
+    def all_observers(self) -> set[str]:
+        """Return a set of all unique observers in the collection."""
+        return {observer[0] for arc_info in self.arcs_info for observer in arc_info.observer_list}
+
+    @property
+    def all_observers_with_cameras(self) -> set[tuple[str, str]]:
+        """Return a set of all unique observers with their camera names in the collection."""
+        return {observer for arc_info in self.arcs_info for observer in arc_info.observer_list}
+
+    @property
+    def all_observed_bodies(self) -> set[str]:
+        """Return a set of all unique observed bodies in the collection."""
+        return {arc_info.observed_body for arc_info in self.arcs_info}
+
+    @property
+    def global_initial_time(self) -> float:
+        """Return the earliest start time of any collection observation."""
+        global_initial_time = self.arcs_info[0].arc_start_time
+        non_optical_parser = observations_processing.observation_parser(
+            observable_models_setup.model_settings.pixel_coordinates_type,
+            use_opposite_condition=True,
+        )
+        for observation_set in self.observation_collection.get_single_observation_sets(
+            non_optical_parser
+        ):
+            if len(observation_set.computed_observations) != 0:
+                obs_set_start_time = observation_set.observation_times[0].to_float()
+                global_initial_time = min(global_initial_time, obs_set_start_time)
+        return global_initial_time
+
+    @property
+    def global_final_time(self) -> float:
+        """Return the latest end time of any collection observation."""
+        global_final_time = -np.inf
+        for observation_set in self.observation_collection.get_single_observation_sets():
+            if len(observation_set.computed_observations) != 0:
+                obs_set_final_time = observation_set.observation_times[-1].to_float()
+                global_final_time = max(global_final_time, obs_set_final_time)
+            
+        return global_final_time
+
+    @property
+    def global_length(self,):
+        """Length of all arcs combined."""
+        return self.global_final_time - self.global_initial_time
+
+    @property
+    def pixel_observation_settings(
+        self,
+    ) -> list[observable_models_setup.model_settings.ObservationModelSettings]:
+        """Pixel-coordinate observation model settings for every observed body and camera.
+
+        Built as `SimpleCameraPixelsSimulator` builds them (no light-time corrections or biases).
+        """
+        link_ends = [
+            {
+                observable_models_setup.links.LinkEndType.receiver:
+                observable_models_setup.links.body_reference_point_link_end_id(observer, camera),
+                observable_models_setup.links.LinkEndType.transmitter:
+                observable_models_setup.links.body_origin_link_end_id(target),
+            }
+            for target in sorted(self.all_observed_bodies)
+            for observer, camera in sorted(self.all_observers_with_cameras)
+        ]
+        link_definitions = [
+            observable_models_setup.links.LinkDefinition(link_ends=link_end)
+            for link_end in link_ends
+        ]
+        return [
+            observable_models_setup.model_settings.pixel_coordinates(link_ends=link_definition)
+            for link_definition in link_definitions
+        ]
+
+    @property
+    def observation_settings(
+        self,
+    ) -> list[observable_models_setup.model_settings.ObservationModelSettings]:
+        """Observation model settings for the whole collection: the pixel coordinates and, when
+        the collection has position observations, the observers' Cartesian positions."""
+        link_ends = []
+        if (
+            observable_models_setup.model_settings.position_observable_type
+            in self.observation_collection.observable_type_start_index_and_size
+        ):
+            link_ends = [
+                {
+                    observable_models_setup.links.LinkEndType.observed_body:
+                    observable_models_setup.links.body_origin_link_end_id(observer),
+                }
+                for observer in sorted(self.all_observers)
+            ]
+        link_definitions = [
+            observable_models_setup.links.LinkDefinition(link_ends=link_end)
+            for link_end in link_ends
+        ]
+        return self.pixel_observation_settings + [
+            observable_models_setup.model_settings.cartesian_position(link_ends=link_definition)
+            for link_definition in link_definitions
+        ]
+
 def get_arc_parser(
     arc_info: OpticalObservationArcInfo
 ) -> observations_processing.ObservationCollectionParser:
@@ -519,4 +992,653 @@ def get_arc_short_string(arc_info: OpticalObservationArcInfo, arc_number: int | 
     return (
         f"{arc_info.observed_body} -> "
         f"{', '.join([f'{observer[0]} ({observer[1]})'for observer in arc_info.observer_list])}"
+    )   
+
+@dataclass(slots=True)
+class ArcConditioningInfo:
+    """Class to store information about the conditioning of an arc."""
+    formal_errors: np.ndarray
+    position_condition_number: float
+    velocity_condition_number: float
+    full_state_condition_number: float
+    position_worst_sigma: float
+    velocity_worst_sigma: float
+    position_sigma_los_alignment: float
+    position_correlation_avg: float
+    velocity_correlation_avg: float
+    position_velocity_correlation_avg: float
+    velocity_snr: float | None = field(
+        default=None,
     )
+
+def get_conditioning_per_arc(
+    covariance_output: estimation_analysis.CovarianceAnalysisOutput,
+    parameters_to_estimate: EstimatableParameterSet,
+    observation_manager: OpticalObservationCollectionManager,
+    arc_initial_states: dict[str, np.ndarray] | None = None
+) -> dict[str, ArcConditioningInfo]:
+    if parameters_to_estimate.parameter_vector.size != covariance_output.formal_errors.size:
+        raise ValueError(
+            "Sizes of parameter vector and covariances internal parameter vector do not match. "
+        )
+
+    conditioning_per_arc = {}
+    
+    absolute_correlations = np.abs(covariance_output.correlations)
+    for arc_id, arc in observation_manager.arc_dict.items():
+        obs_body = arc.observed_body
+        indices_groups = parameters_to_estimate.indices_for_parameter_type((
+            parameters_setup.EstimatableParameterTypes.arc_wise_initial_body_state_type,
+            (obs_body, "")
+        ))
+        i = indices_groups[0][0] + observation_manager.get_arc_probe_index(arc) * 6
+        arc_formal_errors = covariance_output.formal_errors[i:i+6]
+        arc_covariance = covariance_output.covariance[i:i+6, i:i+6]
+        if not np.isfinite(arc_covariance).all():
+            print(
+                f"Warning: non-finite covariance for arc {arc_id} "
+                f"({get_arc_short_string(arc)}), its state is unconstrained by the observations"
+            )
+        pos_condition_number = (
+            float(np.linalg.cond(arc_covariance[:3, :3]))
+            if np.isfinite(arc_covariance[:3, :3]).all() else np.inf
+        )
+        vel_condition_number = (
+            float(np.linalg.cond(arc_covariance[3:, 3:]))
+            if np.isfinite(arc_covariance[3:, 3:]).all() else np.inf
+        )
+        full_condition_number = (
+            float(np.linalg.cond(arc_covariance))
+            if np.isfinite(arc_covariance).all() else np.inf
+        )
+        pos_worst_sigma = np.max(np.sqrt(np.diag(covariance_output.covariance[i:i+3, i:i+3])))
+        vel_worst_sigma = np.max(np.sqrt(np.diag(covariance_output.covariance[i+3:i+6, i+3:i+6])))
+        pos_los_alignment = np.sqrt(
+            covariance_output.covariance[i:i+3, i:i+3].sum() / (np.sqrt(np.diag(covariance_output.covariance[i:i+3, i:i+3]).sum())**2)
+        )
+        pos_correlation_avg = float(
+            np.average(absolute_correlations[i:i + 3, i:i + 3])*3/2 - 1/2
+        )
+
+        vel_correlation_avg = float(
+            np.average(absolute_correlations[i + 3:i + 6, i + 3:i + 6])*3/2 - 1/2
+        )
+
+        pos_vel_correlation_avg = float(
+            np.average(absolute_correlations[i:i + 6, i + 3:i + 6])*6/5 - 1/5
+        )
+
+        vel_snr = (
+            arc_initial_states[arc_id][3:6] / covariance_output.formal_errors[i+3:i+6] 
+            if arc_initial_states is not None else None
+        )
+        conditioning_per_arc[arc_id] = ArcConditioningInfo(
+            formal_errors=arc_formal_errors,
+            position_condition_number=pos_condition_number,
+            velocity_condition_number=vel_condition_number,
+            full_state_condition_number=full_condition_number,
+            position_worst_sigma=pos_worst_sigma,
+            velocity_worst_sigma=vel_worst_sigma,
+            position_sigma_los_alignment=pos_los_alignment,
+            position_correlation_avg=pos_correlation_avg,
+            velocity_correlation_avg=vel_correlation_avg,
+            position_velocity_correlation_avg=pos_vel_correlation_avg,
+            velocity_snr=vel_snr,
+        )
+    return conditioning_per_arc
+
+def get_observation_indices_per_arc(
+    observation_manager: OpticalObservationCollectionManager,
+    *,
+    use_residual_reduced_observations: bool = False,
+) -> dict[str, np.ndarray]:
+    """Return per arc id the indices of its observations in the full observation vector."""
+    collection = (
+        observation_manager.observation_collection if not use_residual_reduced_observations
+        else observation_manager.residual_reduced_collecion
+    )
+    start_and_size = collection.observation_set_start_index_and_size
+    indices_per_arc = {arc_id: [] for arc_id in observation_manager.arc_dict}
+    for observable_type, sets_per_link in collection.sorted_observation_sets.items():
+        if observable_type != observable_models_setup.model_settings.pixel_coordinates_type:
+            continue
+        for link_index, observation_sets in sets_per_link.items():
+            for k, observation_set in enumerate(observation_sets):
+                observed_body = observation_set.link_definition.link_end_id(
+                    observable_models_setup.links.LinkEndType.transmitter
+                ).body_name
+                first_time = observation_set.observation_times[0].to_float()
+                for arc_id, arc in observation_manager.arc_dict.items():
+                    if (
+                        arc.observed_body == observed_body
+                        and arc.arc_start_time <= first_time <= arc.arc_end_time
+                    ):
+                        start, size = start_and_size[observable_type][link_index][k]
+                        indices_per_arc[arc_id].extend(range(start, start + size))
+                        break
+    return {arc_id: np.asarray(indices) for arc_id, indices in indices_per_arc.items()}
+
+def get_information_gain_ratio_per_degree_per_arc(
+    covariance_output: estimation_analysis.CovarianceAnalysisOutput,
+    parameters_to_estimate: EstimatableParameterSet,
+    observation_manager: OpticalObservationCollectionManager,
+    body_name: str,
+    maximum_degree: int,
+    maximum_order: int,
+) -> dict[str, dict[int, float]]:
+    """Leave-one-out information gain of each arc about each harmonic degree.
+
+    Expressed as the ratio of covariance determinants of Crassidis and Junkins Eq. 2.219, taken
+    between the solution without the arc and the full solution, and reduced to a per-coefficient
+    factor by the Nth root. The value is how much a typical coefficient of that degree would have
+    its variance inflated without the arc: 1 means the arc adds nothing, and it never drops below 1
+    (Fisher's inequality). Halve its base-2 logarithm for the equivalent in bits per coefficient.
+    """
+    harmonic_indices = get_data_per_harmonic_parameter(
+        parameters_to_estimate,
+        np.arange(parameters_to_estimate.parameter_vector.size),
+        body_name,
+        maximum_degree,
+        maximum_order,
+    )
+    indices_per_degree: dict[int, list[int]] = {}
+    for (_, degree, _), index in harmonic_indices.items():
+        indices_per_degree.setdefault(degree, []).append(int(index))
+    all_indices = sorted(int(index) for index in harmonic_indices.values())
+    position = {index: k for k, index in enumerate(all_indices)}
+
+    # determinant ratios of matching blocks are invariant to the diagonal normalization,
+    # so everything runs in normalized space
+    information_total = covariance_output.inverse_normalized_covariance
+    weighted_design = covariance_output.weighted_normalized_design_matrix
+    covariance = covariance_output.normalized_covariance
+
+    gain_per_arc = {}
+    for arc_id, rows in get_observation_indices_per_arc(observation_manager).items():
+        arc_design = weighted_design[rows]
+        information_without_arc = information_total - arc_design.T @ arc_design
+        # drop parameters left without information (the arc's own initial state)
+        keep = np.diag(information_without_arc) > 1e-10 * np.diag(information_total)
+        keep[all_indices] = True
+        keep_indices = np.flatnonzero(keep)
+        harmonic_positions = [int(np.searchsorted(keep_indices, index)) for index in all_indices]
+        rhs = np.zeros((keep_indices.size, len(all_indices)))
+        rhs[harmonic_positions, np.arange(len(all_indices))] = 1.0
+        covariance_without_arc = np.linalg.solve(
+            information_without_arc[np.ix_(keep_indices, keep_indices)], rhs
+        )[harmonic_positions, :]
+
+        gain_per_degree = {}
+        for degree, indices in indices_per_degree.items():
+            positions = [position[index] for index in indices]
+            _, logdet_with = np.linalg.slogdet(covariance[np.ix_(indices, indices)])
+            _, logdet_without = np.linalg.slogdet(
+                covariance_without_arc[np.ix_(positions, positions)]
+            )
+            gain_per_degree[degree] = float(
+                np.exp((logdet_without - logdet_with) / len(indices))
+            )
+        gain_per_arc[arc_id] = gain_per_degree
+    return gain_per_arc
+
+def get_pixel_residual_components_per_arc(
+        estimation_output: estimation_analysis.EstimationOutput,
+        observation_manager: OpticalObservationCollectionManager,
+        *,
+        use_residual_reduced_observations: bool = False,
+    ) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Return the signed pixel residuals per arc, per estimation iteration.
+
+    Arc-wise counterpart of `get_pixel_residual_components_per_probe`: a probe that is seen
+    several times gets one entry per visit, keyed by the same arc identifiers used everywhere
+    else, instead of a repeated label. Observations of the same arc taken by different observers
+    are merged and ordered in time.
+
+    Rows of the residual vector are laid out by tudat with the same start indices as the
+    observation vector (`observation_set_start_index_and_size`), so the arc row indices are
+    taken from there rather than rebuilt by hand; within a set the two pixel components
+    alternate, horizontal first.
+
+    ATTENTION
+    ----------
+    The estimation must have been run on `observation_manager.observation_collection` as it
+    stands now - splitting or removing arcs after the estimation reshuffles the indices. The
+    residual vector length is checked against the collection to catch that.
+
+    Args:
+        estimation_output: Output of the estimation; its `residual_history` is shaped
+            (number of residuals, number of iterations).
+        observation_manager: Manager wrapping the collection the estimation was run on.
+
+    Returns:
+        Per arc identifier, a tuple of the horizontal residuals, the vertical residuals - both
+        shaped (number of observations, number of iterations) - and the observation times.
+    """
+    residuals_history = np.asarray(estimation_output.residual_history)
+    collection = (
+        observation_manager.observation_collection if not use_residual_reduced_observations
+        else observation_manager.residual_reduced_collecion
+    )
+
+    observation_times = np.asarray(collection.concatenated_times)
+    if residuals_history.shape[0] != observation_times.size:
+        raise ValueError(
+            f"The residual vector has {residuals_history.shape[0]} entries but the observation "
+            f"collection has {observation_times.size}; the estimation was run on a different "
+            "collection than the one held by the manager."
+        )
+
+    components_per_arc = {}
+    for arc_id, indices in get_observation_indices_per_arc(
+        observation_manager, use_residual_reduced_observations=use_residual_reduced_observations
+    ).items():
+        if indices.size == 0:
+            continue
+        horizontal_indices = indices[0::2]
+        vertical_indices = indices[1::2]
+        order = np.argsort(observation_times[horizontal_indices], kind="stable")
+        components_per_arc[arc_id] = (
+            residuals_history[horizontal_indices[order], :],
+            residuals_history[vertical_indices[order], :],
+            observation_times[horizontal_indices[order]],
+        )
+    return components_per_arc
+
+def get_pixel_residuals_per_arc(
+        estimation_output: estimation_analysis.EstimationOutput,
+        observation_manager: OpticalObservationCollectionManager,
+        *,
+        use_residual_reduced_observations: bool = False,
+    ) -> dict[str, np.ndarray]:
+    """Return the pixel residual magnitudes per arc, per estimation iteration."""
+    return {
+        arc_id: np.hypot(horizontal_residuals, vertical_residuals)
+        for arc_id, (horizontal_residuals, vertical_residuals, _) in
+        get_pixel_residual_components_per_arc(
+            estimation_output,
+            observation_manager,
+            use_residual_reduced_observations=use_residual_reduced_observations
+        ).items()
+    }
+
+def get_arc_indices_from_parameter_set(
+        parameter_set: EstimatableParameterSet,
+        optical_observations_manager: OpticalObservationCollectionManager,
+) -> dict[str, int]:
+    """Get arc initial state indices from parameter set.
+
+    Args:
+        parameter_set: The parameter set containing the arc initial states.
+        optical_observations_manager: The optical observations manager containing the arcs.
+
+    Returns:
+        A dictionary mapping arc identifiers to their initial state indices.
+        The size is allways 6, as the initial state is always a 6D vector.
+    """
+    arc_initial_state_indices = {}
+    for arc_id, arc in optical_observations_manager.arc_dict.items():
+        target = arc.observed_body
+        indices_groups = parameter_set.indices_for_parameter_type((
+            parameters_setup.EstimatableParameterTypes.arc_wise_initial_body_state_type,
+            (target, "")
+        ))
+        try:
+            start_index, full_block_size = indices_groups[0]
+            i = (optical_observations_manager.get_arc_probe_index(arc))
+            if i*6 >= full_block_size:
+                raise ValueError(
+                    f"More arcs than initial state for {target}: "
+                    f"expected {full_block_size//6}, already at {i}."
+                )
+            arc_initial_state_indices[arc_id] = start_index + i*6
+        except (IndexError, KeyError):
+            raise ValueError(
+                f"No arc initial state found for target {target} in parameter set."
+            )
+    return arc_initial_state_indices
+
+def get_observer_indices_from_parameter_set(
+        parameter_set: EstimatableParameterSet,
+        optical_observations_manager: OpticalObservationCollectionManager,
+) -> dict[str, int]:
+    """Get observer station indices from parameter set.
+
+    Args:
+        parameter_set: The parameter set containing the observer stations.
+        optical_observations_manager: The optical observations manager containing the arcs.
+    """
+    observer_indices = {}
+    for observer in optical_observations_manager.all_observers_with_cameras:
+        indices_groups = parameter_set.indices_for_parameter_type((
+            parameters_setup.EstimatableParameterTypes.initial_body_state_type,
+            (observer[0], "")
+        ))
+        observer_indices[observer] = indices_groups[0][0]
+    return observer_indices
+
+def get_values_per_arc(
+        parameter_data: np.ndarray,
+        arc_initial_state_indices: dict[str, int],
+) -> dict[str, np.ndarray]:
+    """Slice the six initial-state entries of each arc out of a parameter-sized vector.
+
+    Args:
+        parameter_data: Any vector laid out like the parameter vector - the parameter values
+            themselves, formal errors, true errors.
+        arc_initial_state_indices: Per arc identifier, the index its initial state starts at.
+
+    Returns:
+        A dictionary mapping arc identifiers to their six entries of `parameter_data`.
+    """
+    return {
+        arc_id: parameter_data[index:index + 6]
+        for arc_id, index in arc_initial_state_indices.items()
+    }
+
+def get_arc_initial_states_from_parameter_set(
+        parameter_set: EstimatableParameterSet,
+        optical_observations_manager: OpticalObservationCollectionManager,
+) -> dict[str, np.ndarray]:
+    """Get arc initial states from parameter set.
+
+    Args:
+        parameter_set: The parameter set containing the arc initial states.
+        optical_observations_manager: The optical observations manager containing the arcs.
+
+    Returns:
+        A dictionary mapping arc identifiers to their initial states.
+    """
+    return get_values_per_arc(
+        parameter_set.parameter_vector,
+        get_arc_indices_from_parameter_set(parameter_set, optical_observations_manager),
+    )
+
+def get_formal_errors_per_arc(
+        covariance_output: estimation_analysis.CovarianceAnalysisOutput,
+        parameter_set: EstimatableParameterSet,
+        optical_observations_manager: OpticalObservationCollectionManager,
+) -> dict[str, np.ndarray]:
+    """Get formal errors of arc initial states from covariance output.
+
+    Args:
+        covariance_output: The covariance output containing the formal errors.
+        parameter_set: The parameter set containing the arc initial states.
+        optical_observations_manager: The optical observations manager containing the arcs.
+
+    Returns:
+        A dictionary mapping arc identifiers to their formal errors.
+    """
+    return get_values_per_arc(
+        covariance_output.formal_errors,
+        get_arc_indices_from_parameter_set(parameter_set, optical_observations_manager),
+    )
+
+
+def get_harmonic_magnitudes_per_degree(
+    values: np.ndarray,
+    harmonic_block: HarmonicBlockIndices,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Per-degree zonal magnitude and tesseral/sectoral RMS of a flat parameter vector."""
+    cosine_start = harmonic_block.cosine_start
+    sine_start = harmonic_block.sine_start
+    maximum_degree = harmonic_block.maximum_degree
+    maximum_order = harmonic_block.maximum_order
+    zonal = np.full(maximum_degree - 1, np.nan)
+    tesseral_sectoral = np.full(maximum_degree - 1, np.nan)
+    for degree in range(2, maximum_degree + 1):
+        degree_index = degree - 2
+        order_count = min(degree, maximum_order)
+        cosine_offset = sum(min(k, maximum_order) + 1 for k in range(2, degree))
+        zonal[degree_index] = np.abs(values[cosine_start + cosine_offset])
+
+        if sine_start is not None:
+            sine_offset = sum(min(k, maximum_order) for k in range(2, degree))
+            cosine_slice = slice(
+                cosine_start + cosine_offset + 1,
+                cosine_start + cosine_offset + order_count + 1,
+            )
+            sine_slice = slice(sine_start + sine_offset, sine_start + sine_offset + order_count)
+            tesseral_sectoral[degree_index] = np.sqrt(np.mean(
+                values[cosine_slice] ** 2 + values[sine_slice] ** 2
+            ) / 2)
+    return zonal, tesseral_sectoral
+
+
+@dataclass(slots=True)
+class CaseResults:
+    """Everything kept from a case, holding no tudat objects so the whole thing pickles.
+
+    Parameter vectors are stored next to the `ParameterIndices` of the set they came from;
+    the layout is not reproducible between runs, so the two must always travel together.
+    Nothing here is tied to a particular case study: the harmonic accessors take the body
+    whose coefficients are wanted and read the degree and order limits from that body's
+    `HarmonicBlockIndices`.
+    """
+    n_observers: int
+    n_targets: int
+    n_arcs: int
+    percentage_of_arc_observed: dict[str, float] = field(
+        repr=False,
+        default_factory=dict
+    )
+    true_arc_initial_states: dict[str, np.ndarray] = field(
+        repr=False,
+        default_factory=dict
+    )
+    iod_results_per_arc: dict[str, np.ndarray] = field(
+        repr=False,
+        default_factory=dict
+    )
+    conditioning_per_arc: dict[str, ArcConditioningInfo] = field(
+        repr=False,
+        default_factory=dict,
+    )
+
+    full_covariance: CovarianceRecord = None
+    full_covariance_indices: ParameterIndices = None
+    full_covariance_parameters: np.ndarray = None
+
+    covariance: CovarianceRecord = None
+    covariance_indices: ParameterIndices = None
+
+    truth_parameters: np.ndarray = None
+
+    estimation: EstimationRecord = None
+    estimation_indices: ParameterIndices = None
+    residuals_per_arc: dict[str, np.ndarray] = field(default_factory=dict)
+
+    case_label: str = field(default="")
+
+    @property
+    def iod_error_per_arc(self) -> dict[str, np.ndarray]:
+        """Return a dictionary mapping arc identifiers to the IOD error for each arc."""
+        return {
+            arc_id: results - self.true_arc_initial_states[arc_id]
+            for arc_id, results in self.iod_results_per_arc.items()
+        }
+
+    @property
+    def iod_error_per_arc_mag(self) -> dict[str, tuple[float, float]]:
+        """Return a dictionary mapping arc identifiers to the IOD error magnitude for each arc."""
+        return {
+            arc_id: (
+                np.linalg.norm(
+                    results[:3] - self.true_arc_initial_states[arc_id][:3]
+                ),
+                np.linalg.norm(
+                    results[3:] - self.true_arc_initial_states[arc_id][3:]
+                )
+            )
+            for arc_id, results in self.iod_results_per_arc.items()
+        }
+
+    @property
+    def estimated_states_per_arc(self) -> dict[str, np.ndarray]:
+        """Return a dictionary mapping arc identifiers to the estimated states for each arc."""
+        if self.estimation is None:
+            raise ValueError("Estimation output is not available.")
+        if self.estimation_indices is None:
+            raise ValueError("Estimation parameter indices are not available.")
+        if len(self.estimation.final_parameters) != self.estimation_indices.parameter_set_size:
+            raise ValueError(
+                "The estimated parameter vector does not match the estimation parameter indices."
+            )
+        return get_values_per_arc(
+            self.estimation.final_parameters,
+            self.estimation_indices.arc_initial_state_indices,
+        )
+
+    @property
+    def true_errors_per_arc(self) -> dict[str, np.ndarray]:
+        """Return a dictionary mapping arc identifiers to the true errors for each arc."""
+        return {
+            arc_id: self.estimated_states_per_arc[arc_id] - self.true_arc_initial_states[arc_id]
+            for arc_id in self.estimated_states_per_arc
+        }
+
+    @property
+    def formal_errors_per_arc(self) -> dict[str, np.ndarray]:
+        """Return a dictionary mapping arc identifiers to the formal errors for each arc."""
+        if self.covariance is None:
+            raise ValueError("Covariance output is not available.")
+        if self.covariance_indices is None:
+            raise ValueError("Covariance parameter indices are not available.")
+
+        return get_values_per_arc(
+            self.covariance.formal_errors,
+            self.covariance_indices.arc_initial_state_indices,
+        )
+
+    @property
+    def true_to_formal_error_ratio_per_arc(self) -> dict[str, tuple[float, float]]:
+        """Return a dictionary mapping arc identifiers to the true-to-formal error ratio per arc."""
+        formal_errors = self.formal_errors_per_arc
+        return {
+            arc_id: (
+                np.linalg.norm(self.true_errors_per_arc[arc_id][:3]) /
+                np.linalg.norm(formal_errors[arc_id][:3]),
+                np.linalg.norm(self.true_errors_per_arc[arc_id][3:]) /
+                np.linalg.norm(formal_errors[arc_id][3:])
+            )
+            for arc_id in self.true_errors_per_arc
+        }
+
+    @property
+    def truth_parameters_and_indices(self) -> tuple[np.ndarray, ParameterIndices]:
+        """The truth parameter vector and the indices describing its layout.
+
+        Without `truth_parameters` the only true values available are the ones the full
+        covariance set was built from; with it, the layout is that of the last set created.
+        """
+        if self.truth_parameters is None:
+            return self.full_covariance_parameters, self.full_covariance_indices
+        elif self.estimation_indices is None:
+            return self.truth_parameters, self.covariance_indices
+        else:
+            return self.truth_parameters, self.estimation_indices
+
+    def true_values_of_harmonic_parameters(self, body_name: str) -> dict[tuple, float]:
+        """True value of each harmonic coefficient of `body_name`."""
+        truth_parameters, indices = self.truth_parameters_and_indices
+        return get_data_per_harmonic_parameter_from_indices(
+            indices.harmonic_blocks[body_name],
+            truth_parameters,
+        )
+
+    def estimated_values_of_harmonic_parameters(self, body_name: str) -> dict[tuple, float]:
+        """Estimated value of each harmonic coefficient of `body_name`."""
+        if self.estimation_indices is None:
+            raise ValueError("Estimation parameter indices are not available.")
+        return get_data_per_harmonic_parameter_from_indices(
+            self.estimation_indices.harmonic_blocks[body_name],
+            self.estimation.final_parameters,
+        )
+
+    def true_error_of_harmonic_parameters(self, body_name: str) -> dict[tuple, float]:
+        """Estimated minus true value of each harmonic coefficient of `body_name`."""
+        if self.truth_parameters is None:
+            raise ValueError("Truth parameters are not available.")
+        if self.estimation_indices is None:
+            raise ValueError("Estimation parameter indices are not available.")
+        return get_data_per_harmonic_parameter_from_indices(
+            self.estimation_indices.harmonic_blocks[body_name],
+            self.estimation.final_parameters - self.truth_parameters,
+        )
+
+    def formal_error_of_harmonic_parameters(self, body_name: str) -> dict[tuple, float]:
+        """Formal error of each harmonic coefficient of `body_name`."""
+        if self.covariance is None:
+            raise ValueError("Covariance output is not available.")
+        if self.covariance_indices is None:
+            raise ValueError("Covariance parameter indices are not available.")
+        return get_data_per_harmonic_parameter_from_indices(
+            self.covariance_indices.harmonic_blocks[body_name],
+            self.covariance.formal_errors,
+        )
+
+    def true_harmonic_magnitudes_per_degree(
+        self, body_name: str
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Zonal magnitude and tesseral/sectoral RMS per degree of the true coefficients."""
+        truth_parameters, indices = self.truth_parameters_and_indices
+        return get_harmonic_magnitudes_per_degree(
+            truth_parameters,
+            indices.harmonic_blocks[body_name],
+        )
+
+    def true_error_harmonic_magnitudes_per_degree(
+        self, body_name: str
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Zonal magnitude and tesseral/sectoral RMS per degree of the true errors."""
+        if self.truth_parameters is None:
+            raise ValueError("Truth parameters are not available.")
+        if self.estimation_indices is None:
+            raise ValueError("Estimation parameter indices are not available.")
+        return get_harmonic_magnitudes_per_degree(
+            self.estimation.final_parameters - self.truth_parameters,
+            self.estimation_indices.harmonic_blocks[body_name],
+        )
+
+    def formal_error_harmonic_magnitudes_per_degree(
+        self, body_name: str
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Zonal magnitude and tesseral/sectoral RMS per degree of the formal errors."""
+        if self.covariance is None:
+            raise ValueError("Covariance output is not available.")
+        if self.covariance_indices is None:
+            raise ValueError("Covariance parameter indices are not available.")
+        return get_harmonic_magnitudes_per_degree(
+            self.covariance.formal_errors,
+            self.covariance_indices.harmonic_blocks[body_name],
+        )
+
+    @property
+    def estimated_pressure_coefficients_per_target(self) -> dict[str, float]:
+        if self.estimation_indices is None:
+            raise ValueError("Estimation parameter indices are not available.")
+        return {
+            target: self.estimation.final_parameters[index]
+            for target, index in self.estimation_indices.radiation_pressure_indices.items()
+        }
+
+    @property
+    def true_errors_pressure_coefficients_per_target(self) -> dict[str, float]:
+        if self.truth_parameters is None:
+            raise ValueError("Truth parameters are not available.")
+        if self.estimation_indices is None:
+            raise ValueError("Estimation parameter indices are not available.")
+        return {
+            target: self.estimation.final_parameters[index] - self.truth_parameters[index]
+            for target, index in self.estimation_indices.radiation_pressure_indices.items()
+        }
+
+    @property
+    def formal_errors_pressure_coefficients_per_target(self) -> dict[str, float]:
+        if self.covariance is None:
+            raise ValueError("Covariance output is not available.")
+        if self.covariance_indices is None:
+            raise ValueError("Covariance parameter indices are not available.")
+        return {
+            target: self.covariance.formal_errors[index]
+            for target, index in self.covariance_indices.radiation_pressure_indices.items()
+        }

@@ -5,24 +5,23 @@ pixel coordinates of targets as observed by one or more observers.
 """
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
 from tudatpy.dynamics.simulator import create_dynamics_simulator
-from tudatpy.estimation import observable_models_setup
-from tudatpy.estimation import observations_setup
+from tudatpy.estimation import observable_models_setup, observations_setup
 
 from NABOO.data_processing.data_handling import (
-    merge_all_arcs_state_history,
     get_initial_final_epochs_per_arc,
+    merge_all_arcs_state_history,
 )
 from NABOO.simulation.simulation_inputs import create_single_acceleration_propagator_settings
 
-from typing import TYPE_CHECKING
-
 if TYPE_CHECKING:
     from tudatpy.dynamics.environment import SystemOfBodies
-    from tudatpy.dynamics.simulator import DynamicsSimulator
     from tudatpy.dynamics.propagation_setup.acceleration import AccelerationSettings
     from tudatpy.dynamics.propagation_setup.integrator import IntegratorSettings
+    from tudatpy.dynamics.simulator import DynamicsSimulator
     from tudatpy.estimation.observations import ObservationCollection
 
 class SimpleCameraPixelsSimulator:
@@ -32,6 +31,8 @@ class SimpleCameraPixelsSimulator:
     pixel coordinates of targets as observed by one or more observers.
     """
     __slots__ = (
+        "_propagation_was_run",
+        "_state_history_per_body",
         "bodies",
         "dynamics_simulator",
         "initial_states",
@@ -41,8 +42,6 @@ class SimpleCameraPixelsSimulator:
         "observers",
         "optical_targets",
         "propagator_settings",
-        "_propagation_was_run",
-        "_state_history_per_body",
     )
     bodies: SystemOfBodies
     dynamics_simulator: DynamicsSimulator
@@ -168,8 +167,14 @@ class SimpleCameraPixelsSimulator:
         arc_initial_final_epochs = get_initial_final_epochs_per_arc(
             self.dynamics_simulator.propagation_results
         )
+
+        observers_initial_epoch, observers_final_epoch = arc_initial_final_epochs[0]
         observation_times = [
-            np.arange(if_times[0]+buffer, if_times[1]-buffer, time_between_observations)
+            np.arange(
+                max(if_times[0], observers_initial_epoch)+buffer,
+                min(if_times[1], observers_final_epoch),
+                time_between_observations
+            )
             for if_times in arc_initial_final_epochs[1:]
             # skip single arc, which contains only observers.
         ]
@@ -188,7 +193,7 @@ class SimpleCameraPixelsSimulator:
                 observations_setup.observations_simulation_settings.tabulated_simulation_settings(
                     observable_models_setup.model_settings.position_observable_type,
                     self.link_defenitions[len(self.optical_targets)*len(self.observers) + i],
-                    np.arange(*(arc_initial_final_epochs[i]),
+                    np.arange(observers_initial_epoch, observers_final_epoch,
                         time_between_position_observations or time_between_observations),
                     observable_models_setup.links.LinkEndType.observed_body
                 )
@@ -249,11 +254,11 @@ class SimpleCameraPixelsSimulator:
         )
 
     @property
-    def state_history_per_body(self) -> dict[str, np.ndarray]:
+    def state_history_per_body(self) -> dict[str, dict[str, np.ndarray]]:
         """State history of all bodies in the simulation.
 
         Returns:
-            dict[str, np.ndarray]: State history of all bodies in the simulation.
+            dict[str, dict[str, np.ndarray]]: State history of all bodies in the simulation.
         """
         if not self._propagation_was_run:
             self._run_propagation()

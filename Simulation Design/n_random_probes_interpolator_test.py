@@ -14,7 +14,7 @@ from tudatpy.dynamics.environment import SystemOfBodies
 
 from NABOO import DATA_DIR
 from NABOO.data_processing.data_handling import load_all_spice_kernels, merge_all_arcs_state_history
-from NABOO.simulation.simulation_inputs import gen_rnd_surface_initial_states
+from NABOO.simulation.simulation_inputs import get_rnd_surface_initial_states
 
 load_all_spice_kernels()
 
@@ -53,7 +53,7 @@ probe_initial_states = {
     probe: probe_initial_state
     for probe, probe_initial_state in zip(
         probes,
-        gen_rnd_surface_initial_states(
+        get_rnd_surface_initial_states(
             number_of_initial_states=number_of_probes,
             surface_radius=R_small_body,
             latitude_range= (-90, 90),
