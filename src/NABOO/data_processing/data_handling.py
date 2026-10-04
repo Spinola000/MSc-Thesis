@@ -899,6 +899,11 @@ class OpticalObservationCollectionManager:
         return global_final_time
 
     @property
+    def global_length(self,):
+        """Length of all arcs combined."""
+        return self.global_final_time - self.global_initial_time
+
+    @property
     def pixel_observation_settings(
         self,
     ) -> list[observable_models_setup.model_settings.ObservationModelSettings]:

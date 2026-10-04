@@ -1858,7 +1858,7 @@ if SIMULATE_ESTIMATION:
     )
 
     arcs_with_large_chi = [
-        arc for arc, chi_2 in final_range_scan.chi_squared_per_residual.items() if chi_2 > 3
+        arc for arc, chi_2 in final_range_scan.chi_squared_per_residual.items() if chi_2 > 1.2
     ]
     arcs_to_remove_next_run = sorted(
         set(final_range_scan.ambiguous_arcs)
