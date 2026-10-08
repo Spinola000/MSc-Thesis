@@ -1,5 +1,9 @@
 """Dynamic environment analysis with one single-arc propagator per body."""
 
+import argparse
+import sys
+from pathlib import Path
+
 import numpy as np
 from matplotlib import pyplot as plt
 
@@ -9,10 +13,15 @@ from tudatpy.interface import spice
 from tudatpy.dynamics import environment_setup, propagation_setup
 from tudatpy.dynamics.simulator import DynamicsSimulator, create_dynamics_simulator
 
-from NABOO import DATA_DIR
+from NABOO import DATA_DIR, OUTPUT_DIR
 from NABOO.data_processing.data_handling import load_all_spice_kernels
 from NABOO.data_processing.plotting import trajectory_3d, trajectory_3d_no_identification
 from NABOO.simulation.simulation_inputs import get_rnd_surface_initial_states
+
+arg_parser = argparse.ArgumentParser()
+arg_parser.add_argument("-o", "--output_dir")
+parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
+argument_ditc = {key: value for key, value in vars(parsed_args).items() if value is not None}
 
 # ============================================================================
 # EASILY MODIFIABLE PARAMETERS
@@ -55,6 +64,12 @@ spherical_harmonics_to_measure = [
     (3, 2), # C32 and S32 term
     (3, 3), # C33 and S33 term
 ]
+
+if "output_dir" in argument_ditc:
+    CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
+else:
+    CASE_STUDY_OUTPUT = OUTPUT_DIR / ("dynamic_environment_analysis_" + str(probe_random_seed))
+CASE_STUDY_OUTPUT.mkdir(parents=True, exist_ok=True)
 
 # ============================================================================
 # ENVIRONMENT SETUP
@@ -453,6 +468,7 @@ x = surface_radius * np.outer(np.cos(u), np.sin(v))
 y = surface_radius * np.outer(np.sin(u), np.sin(v))
 z = surface_radius * np.outer(np.ones_like(u), np.cos(v))
 ax.plot_wireframe(x, y, z, color="gray", alpha=0.3, linewidth=0.5)
+fig.savefig(CASE_STUDY_OUTPUT / "trajectory_3d.svg", dpi=300)
 
 fig, ax = trajectory_3d_no_identification(
     state_history_per_body,
@@ -460,6 +476,7 @@ fig, ax = trajectory_3d_no_identification(
     central_body_name=small_body_name,
     mark_size=25,
 )
+fig.savefig(CASE_STUDY_OUTPUT / "trajectory_3d_no_identification.svg", dpi=300)
 
 plt.show()
 
@@ -478,16 +495,23 @@ observer_acceleration_fig, observer_acceleration_ax = plot_acceleration_magnitud
     acceleration_history_per_body[observer_name],
     observer_name,
 )
+observer_acceleration_fig.savefig(
+    CASE_STUDY_OUTPUT / "observer_acceleration_magnitudes.svg", dpi=300
+)
 
 first_probe_name = probe_names[0]
 probe_acceleration_fig, probe_acceleration_ax = plot_acceleration_magnitudes(
     acceleration_history_per_probe[first_probe_name],
     first_probe_name,
 )
+probe_acceleration_fig.savefig(
+    CASE_STUDY_OUTPUT / f"{first_probe_name}_acceleration_magnitudes.svg", dpi=300
+)
 
 probe_spread_fig, probe_spread_ax = plot_probe_acceleration_spread(
     acceleration_history_per_probe,
     list(acceleration_history_per_probe.keys()),
 )
+probe_spread_fig.savefig(CASE_STUDY_OUTPUT / "probe_acceleration_spread.svg", dpi=300)
 
 plt.show()
