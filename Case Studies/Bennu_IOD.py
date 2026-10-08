@@ -880,24 +880,29 @@ for stage_name, errors_per_arc in errors_per_table_row.items():
         }
 
 statistics_header = f"{'mean':>8} {'median':>8} {'p95':>8} {'max':>8}"
-print(f"\nIOD run time: {iod_run_time/60:.2f} minutes")
-print(f"{'Stage':<16} {'arcs':>4} | {'position error [m]':^35} | {'velocity error [mm/s]':^35}")
-print(f"{'':<16} {'':>4} | {statistics_header} | {statistics_header}")
+summary_lines = [
+    f"IOD run time: {iod_run_time/60:.2f} minutes",
+    f"{'Stage':<16} {'arcs':>4} | {'position error [m]':^35} | {'velocity error [mm/s]':^35}",
+    f"{'':<16} {'':>4} | {statistics_header} | {statistics_header}",
+]
 for stage_name, statistics in IOD_error_statistics.items():
     position = statistics["position"]
     velocity = {name: value * 1e3 for name, value in statistics["velocity"].items()}
-    print(
+    summary_lines.append(
         f"{stage_name:<16} {statistics['arcs']:>4} | "
         + " ".join(f"{position[name]:8.2f}" for name in ("mean", "median", "p90", "max"))
         + " | "
         + " ".join(f"{velocity[name]:8.2f}" for name in ("mean", "median", "p90", "max"))
     )
 candidates_used = list(IOD_results.refinement_candidate_per_arc.values())
-print(
+summary_lines.append(
     "Refinement kept: "
     + ", ".join(f"{name} {candidates_used.count(name)}" for name in sorted(set(candidates_used)))
     + f", failed {len(IOD_results.initial_states_per_arc) - len(candidates_used)}"
 )
+summary_text = "\n".join(summary_lines)
+print("\n" + summary_text)
+(CASE_STUDY_OUTPUT / "IOD_error_statistics.txt").write_text(summary_text + "\n")
 
 # %%
 run_time = time() - start_time
