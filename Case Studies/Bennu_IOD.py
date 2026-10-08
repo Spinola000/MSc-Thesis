@@ -866,6 +866,11 @@ errors_per_table_row = {
         for arc_id in errors_per_stage["Gooding"]
     },
     "Refined": errors_per_stage["Refined"],
+    "Refined (res. filt.)": {
+        arc_id: errors
+        for arc_id, errors in errors_per_stage["Refined"].items()
+        if IOD_results.residuals_std_per_arc.get(arc_id, np.nan) <= IOD_RESIDUAL_LIMIT
+    },
 }
 IOD_error_statistics = {}
 for stage_name, errors_per_arc in errors_per_table_row.items():
@@ -882,14 +887,14 @@ for stage_name, errors_per_arc in errors_per_table_row.items():
 statistics_header = f"{'mean':>8} {'median':>8} {'p95':>8} {'max':>8}"
 summary_lines = [
     f"IOD run time: {iod_run_time/60:.2f} minutes",
-    f"{'Stage':<16} {'arcs':>4} | {'position error [m]':^35} | {'velocity error [mm/s]':^35}",
-    f"{'':<16} {'':>4} | {statistics_header} | {statistics_header}",
+    f"{'Stage':<20} {'arcs':>4} | {'position error [m]':^35} | {'velocity error [mm/s]':^35}",
+    f"{'':<20} {'':>4} | {statistics_header} | {statistics_header}",
 ]
 for stage_name, statistics in IOD_error_statistics.items():
     position = statistics["position"]
     velocity = {name: value * 1e3 for name, value in statistics["velocity"].items()}
     summary_lines.append(
-        f"{stage_name:<16} {statistics['arcs']:>4} | "
+        f"{stage_name:<20} {statistics['arcs']:>4} | "
         + " ".join(f"{position[name]:8.2f}" for name in ("mean", "median", "p90", "max"))
         + " | "
         + " ".join(f"{velocity[name]:8.2f}" for name in ("mean", "median", "p90", "max"))
