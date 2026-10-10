@@ -1,20 +1,30 @@
 """Tests for error due to state interpolation with n random probes.
 
-This script tests the position and velocity error due to state interpolation
+This script tests the position error due to state interpolation
 for n random hopping probes around a small body.
 """
-import numpy as np
+import argparse
+import sys
+from pathlib import Path
+
 import matplotlib.pyplot as plt
-
+import numpy as np
 from tudatpy.astro.time_representation import DateTime
-from tudatpy.interface import spice
 from tudatpy.dynamics import environment_setup, propagation_setup
-from tudatpy.dynamics.simulator import create_dynamics_simulator
 from tudatpy.dynamics.environment import SystemOfBodies
+from tudatpy.dynamics.simulator import create_dynamics_simulator
 
-from NABOO import DATA_DIR
+from NABOO import OUTPUT_DIR
 from NABOO.data_processing.data_handling import load_all_spice_kernels, merge_all_arcs_state_history
-from NABOO.simulation.simulation_inputs import get_rnd_surface_initial_states
+from NABOO.simulation.simulation_inputs import (
+    get_rnd_kaula_coeff_matrices,
+    get_rnd_surface_initial_states,
+)
+
+arg_parser = argparse.ArgumentParser()
+arg_parser.add_argument("-o", "--output_dir")
+parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
+argument_ditc = {key: value for key, value in vars(parsed_args).items() if value is not None}
 
 load_all_spice_kernels()
 
@@ -22,32 +32,54 @@ load_all_spice_kernels()
 # EASILY MODIFIABLE PARAMETERS
 # ============================================================================
 
-# Simulation parameters
+# Simulation parameters, as in Bennu_01
 small_body_name = "Bennu"
 base_frame_origin = small_body_name
 base_frame_orientation = "J2000"
-propagation_time = 3600  # seconds
+t_init = DateTime(2026, 4, 14, 12, 0, 0).to_epoch()
+simulation_min_duration = 24 * 3600  # seconds
 
-# Probe parameters
-number_of_probes = 100
-time_separation_between_probes = 50  # seconds
+# Small body parameters, as in Bennu_01
+gravitational_parameter = 4.8904496746  # m^3/s^2
+reference_radius = 246  # m
+gravity_field_degree = 20
+gravity_field_order = 20
+gravity_field_seed = 2003
 
-# Benchmark and interpolation parameters
+# Probe parameters, as in Bennu_01
+number_of_probes = 500
+time_separation_between_probes = 150.111111  # seconds
+time_until_first_launch = 10.0  # seconds
+probe_mass = 0.2  # kg
+probe_reference_area = np.pi * 0.03**2  # m^2
+probe_radiation_pressure_coefficient = 1.2
+probe_launch_seed = 2028
+
+# Benchmark and interpolation parameters, Bennu_01 propagates probes with rkf45 (higher) at 50 s
 benchmark_time_step = 1  # seconds
-integrator_to_use = propagation_setup.integrator.rkf_45
+integrator_to_use = propagation_setup.integrator.rkf_56
+order_to_use = propagation_setup.integrator.OrderToIntegrate.higher
 
-time_steps_to_test = [20, 30, 100, 200]
+time_steps_to_test = [5, 10, 20, 30, 50, 100]
+
+if "output_dir" in argument_ditc:
+    CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
+else:
+    CASE_STUDY_OUTPUT = OUTPUT_DIR / "n_random_probes_interpolator_test"
+CASE_STUDY_OUTPUT.mkdir(parents=True, exist_ok=True)
 
 # ============================================================================
 # SETUP
 # ============================================================================
 
-t_init = DateTime(2019, 9, 1, 12, 0, 0).to_epoch()
-t_orbital_c = DateTime(2019, 9, 1, 12, 0, 0).to_epoch()
-
-R_small_body = spice.get_average_radius(small_body_name) + 30
+t_final = t_init + max(
+    simulation_min_duration,
+    time_separation_between_probes * (number_of_probes - 1) + 2 * 3600,
+)
 
 probes = [f"Probe-{i+1:03d}" for i in range(number_of_probes)]
+
+escape_velocity = np.sqrt(2 * gravitational_parameter / reference_radius)
 
 probe_initial_states = {
     probe: probe_initial_state
@@ -55,43 +87,52 @@ probe_initial_states = {
         probes,
         get_rnd_surface_initial_states(
             number_of_initial_states=number_of_probes,
-            surface_radius=R_small_body,
-            latitude_range= (-90, 90),
+            surface_radius=reference_radius + 5,
+            latitude_range=(-90, 90),
             longitude_range=(-180, 180),
-            speed_mean=0.6,
-            speed_std=0.04,
+            speed_mean=0.1,
+            speed_std=0.03,
+            speed_min=0.02,
+            speed_max=0.9 * escape_velocity,
             flight_path_angle_range=(30, 90),
-            seed=2003,
+            seed=probe_launch_seed,
         ),
     )
 }
 
 probe_initial_times = {
-    probe: t_init + i * time_separation_between_probes
+    probe: t_init + time_until_first_launch + i * time_separation_between_probes
     for i, probe in enumerate(probes)
 }
 
-bodies_to_create = ["Earth", "Sun", "Jupiter"]
-
 acceleration_settings = {
-    "Earth": [propagation_setup.acceleration.point_mass_gravity()],
-    "Sun": [propagation_setup.acceleration.point_mass_gravity()],
-    "Jupiter": [propagation_setup.acceleration.point_mass_gravity()],
-    small_body_name: [propagation_setup.acceleration.spherical_harmonic_gravity(10, 10)],
+    small_body_name: [
+        propagation_setup.acceleration.spherical_harmonic_gravity(
+            gravity_field_degree, gravity_field_order
+        )
+    ],
+    "Sun": [
+        propagation_setup.acceleration.point_mass_gravity(),
+        propagation_setup.acceleration.radiation_pressure(),
+    ],
 }
 
-termination_settings = propagation_setup.propagator.time_termination(
-    t_init + propagation_time,
-)
+termination_settings = {probe: propagation_setup.propagator.hybrid_termination([
+    propagation_setup.propagator.time_termination(t_final),
+    propagation_setup.propagator.dependent_variable_termination(
+            propagation_setup.dependent_variable.relative_distance(probe, small_body_name),
+            reference_radius,
+            use_as_lower_limit=True,
+    )
+],
+fulfill_single_condition=True) for probe in probes}
 
 # ============================================================================
-# BENCHMARK PROPAGATION
+# ENVIRONMENT SETUP
 # ============================================================================
-
-print("Running benchmark propagation...")
 
 bodies_settings = environment_setup.get_default_body_settings(
-    bodies_to_create,
+    ["Sun"],
     base_frame_origin,
     base_frame_orientation,
 )
@@ -110,14 +151,48 @@ bennu_settings.rotation_model_settings = environment_setup.rotation_model.simple
     t_init
 )
 
-bennu_settings.gravity_field_settings = (
-    environment_setup.gravity_field.from_file_spherical_harmonic(
-        str(DATA_DIR / "bennu_SH.txt"), 10, 10, small_body_name
-    )
+normalized_cosine_coefficients, normalized_sine_coefficients = get_rnd_kaula_coeff_matrices(
+    max_degree=gravity_field_degree,
+    max_order=gravity_field_order,
+    K_zonal=0.084,
+    std_K_zonal=0.021,
+    K_rms=0.026,
+    std_K_rms=0.005,
+    alpha_rms=2.01,
+    std_alpha_rms=0.12,
+    alpha_zonal=2.08,
+    std_alpha_zonal=0.13,
+    min_degree=2,
+    seed=gravity_field_seed,
 )
+bennu_settings.gravity_field_settings = environment_setup.gravity_field.spherical_harmonic(
+    gravitational_parameter=gravitational_parameter,
+    reference_radius=reference_radius,
+    normalized_cosine_coefficients=normalized_cosine_coefficients,
+    normalized_sine_coefficients=normalized_sine_coefficients,
+    associated_reference_frame=small_body_name,
+)
+bennu_settings.shape_settings = environment_setup.shape.spherical(reference_radius)
 
 for probe in probes:
     bodies_settings.add_empty_settings(probe)
+    probe_settings = bodies_settings.get(probe)
+    probe_settings.rigid_body_settings = (
+        environment_setup.rigid_body.constant_rigid_body_properties(mass=probe_mass)
+    )
+    probe_settings.radiation_pressure_target_settings = (
+        environment_setup.radiation_pressure.cannonball_radiation_target(
+            reference_area=probe_reference_area,
+            radiation_pressure_coefficient=probe_radiation_pressure_coefficient,
+            per_source_occulting_bodies={"Sun": [small_body_name]},
+        )
+    )
+
+# ============================================================================
+# BENCHMARK PROPAGATION
+# ============================================================================
+
+print("Running benchmark propagation...")
 
 benchmark_bodies = environment_setup.create_system_of_bodies(bodies_settings)
 
@@ -129,7 +204,7 @@ benchmark_acceleration_models = {probe:propagation_setup.create_acceleration_mod
 ) for probe in probes}
 
 integrator_settings = propagation_setup.integrator.runge_kutta_fixed_step(
-    benchmark_time_step, integrator_to_use
+    benchmark_time_step, integrator_to_use, order_to_use
 )
 
 benchmark_propagator_settings = propagation_setup.propagator.multi_arc(
@@ -141,7 +216,7 @@ benchmark_propagator_settings = propagation_setup.propagator.multi_arc(
             probe_initial_states[probe],
             probe_initial_times[probe],
             integrator_settings,
-            termination_settings,
+            termination_settings[probe],
             propagation_setup.propagator.cowell,
         )
         for probe in probes
@@ -163,39 +238,10 @@ benchmark_state_history_per_body = merge_all_arcs_state_history(
 # ============================================================================
 
 system_of_bodies_per_time_step: dict[int, SystemOfBodies] = {}
-state_interpolation_errors_per_method: dict[int, dict[str, np.ndarray]] = {}
+position_interpolation_errors_per_method: dict[int, dict[str, np.ndarray]] = {}
 
 for time_step in time_steps_to_test:
     print(f"  Time step: {time_step} s")
-
-    bodies_settings = environment_setup.get_default_body_settings(
-        bodies_to_create,
-        base_frame_origin,
-        base_frame_orientation,
-    )
-
-    bodies_settings.add_empty_settings(small_body_name)
-    bennu_settings = bodies_settings.get(small_body_name)
-
-    bennu_settings.ephemeris_settings = environment_setup.ephemeris.direct_spice(
-        frame_orientation="J2000"
-    )
-
-    bennu_settings.rotation_model_settings = environment_setup.rotation_model.simple_from_spice(
-        "J2000",
-        small_body_name,
-        "IAU_Bennu",
-        t_init
-    )
-
-    bennu_settings.gravity_field_settings = (
-        environment_setup.gravity_field.from_file_spherical_harmonic(
-            str(DATA_DIR / "bennu_SH.txt"), 10, 10, small_body_name
-        )
-    )
-
-    for probe in probes:
-        bodies_settings.add_empty_settings(probe)
 
     bodies = environment_setup.create_system_of_bodies(bodies_settings)
 
@@ -207,7 +253,7 @@ for time_step in time_steps_to_test:
     ) for probe in probes}
 
     integrator_settings = propagation_setup.integrator.runge_kutta_fixed_step(
-        time_step, integrator_to_use
+        time_step, integrator_to_use, order_to_use
     )
 
     propagator_settings = propagation_setup.propagator.multi_arc(
@@ -219,7 +265,7 @@ for time_step in time_steps_to_test:
                 probe_initial_states[probe],
                 probe_initial_times[probe],
                 integrator_settings,
-                termination_settings,
+                termination_settings[probe],
                 propagation_setup.propagator.cowell,
             )
             for probe in probes
@@ -235,72 +281,67 @@ for time_step in time_steps_to_test:
     system_of_bodies_per_time_step[time_step] = bodies
 
     # Compute interpolation errors
-    state_interpolation_errors_per_method[time_step] = {}
+    position_interpolation_errors_per_method[time_step] = {}
 
     for probe in probes:
         benchmark_times = np.array(
             list(benchmark_state_history_per_body[probe].keys())
         )
-        errors = np.empty((benchmark_times.shape[0], 6))
-        for i, epoch in enumerate(benchmark_times):
-            benchmark_state = benchmark_state_history_per_body[probe][epoch]
-            interpolated_state = bodies.get(probe).ephemeris.cartesian_state(epoch)
-            errors[i] = benchmark_state - interpolated_state
+        position_interpolation_errors_per_method[time_step][probe] = np.array([
+            np.linalg.norm(
+                benchmark_state_history_per_body[probe][epoch][:3]
+                - bodies.get(probe).ephemeris.cartesian_position(epoch)
+            )
+            for epoch in benchmark_times
+        ])
 
-        state_interpolation_errors_per_method[time_step][probe] = errors
-
+# %%
 # ============================================================================
 # PLOTTING
 # ============================================================================
 
-fig, axs = plt.subplots(1, 2, figsize=(14, 5))
+# Every benchmark arc is sampled every benchmark_time_step from its own launch, so the errors
+# share a time-since-launch grid; probes that have already impacted are NaN from then on.
+longest_arc_length = max(
+    len(benchmark_state_history_per_body[probe]) for probe in probes
+)
+time_since_launch = np.arange(longest_arc_length) * benchmark_time_step
 
-for time_step in time_steps_to_test:
-    # Find the probe with worst (largest) errors for this timestep
-    max_error = 0
-    worst_probe = None
-    for probe in probes:
-        errors = state_interpolation_errors_per_method[time_step][probe]
-        max_pos_error = np.max(np.linalg.norm(errors[:, :3], axis=1))
-        if max_pos_error > max_error:
-            max_error = max_pos_error
-            worst_probe = probe
+fig, ax = plt.subplots(1, 1, figsize=(10, 6))
 
-    benchmark_times = np.array(
-        list(benchmark_state_history_per_body[worst_probe].keys())
+for time_step in [10,]:
+    errors_matrix = np.full((len(probes), longest_arc_length), np.nan)
+    for i, probe in enumerate(probes):
+        probe_errors = position_interpolation_errors_per_method[time_step][probe]
+        errors_matrix[i, :probe_errors.size] = probe_errors
+
+    # Zero error (at launch) has no place on a log axis.
+    errors_matrix[errors_matrix == 0.0] = np.nan
+    valid_time_mask = np.any(~np.isnan(errors_matrix), axis=0)
+
+    line = ax.plot(
+        time_since_launch[valid_time_mask],
+        np.nanmedian(errors_matrix[:, valid_time_mask], axis=0),
+        linewidth=1.5,
+        label=f"dt={time_step}s",
+    )[0]
+    ax.fill_between(
+        time_since_launch[valid_time_mask],
+        np.nanmin(errors_matrix[:, valid_time_mask], axis=0),
+        np.nanmax(errors_matrix[:, valid_time_mask], axis=0),
+        color=line.get_color(),
+        alpha=0.25,
     )
-    errors = state_interpolation_errors_per_method[time_step][worst_probe]
 
-    axs[0].plot(
-        benchmark_times - benchmark_times[0],
-        np.linalg.norm(errors[:, :3], axis=1),
-        label=f"Worst: {worst_probe}, dt={time_step}s",
-        marker="o",
-        markersize=3
-    )
-    axs[1].plot(
-        benchmark_times - benchmark_times[0],
-        np.linalg.norm(errors[:, 3:], axis=1),
-        label=f"Worst: {worst_probe}, dt={time_step}s",
-        marker="o",
-        markersize=3
-    )
-
-axs[0].set_title("Position error due to interpolation")
-axs[0].set_xlabel("Time (s)")
-axs[0].set_ylabel("Position error (m)")
-axs[0].set_yscale("log")
-axs[0].grid()
-axs[0].legend(fontsize=8, loc="best")
-
-axs[1].set_title("Velocity error due to interpolation")
-axs[1].set_xlabel("Time (s)")
-axs[1].set_ylabel("Velocity error (m/s)")
-axs[1].set_yscale("log")
-axs[1].grid()
-axs[1].legend(fontsize=8, loc="best")
+ax.set_title("Position error due to interpolation across probes (median, min-max spread)")
+ax.set_xlabel("Time since launch (s)")
+ax.set_ylabel("Position error (m)")
+ax.set_yscale("log")
+ax.grid(True, alpha=0.3)
+ax.legend(fontsize=8, loc="best")
 
 fig.tight_layout()
 fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "interpolation_error_spread.svg", dpi=300)
 
 # %%
