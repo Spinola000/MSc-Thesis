@@ -309,7 +309,7 @@ time_since_launch = np.arange(longest_arc_length) * benchmark_time_step
 
 fig, ax = plt.subplots(1, 1, figsize=(10, 6))
 
-for time_step in [10,]:
+for time_step in [5, 10]:
     errors_matrix = np.full((len(probes), longest_arc_length), np.nan)
     for i, probe in enumerate(probes):
         probe_errors = position_interpolation_errors_per_method[time_step][probe]
