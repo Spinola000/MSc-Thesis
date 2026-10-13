@@ -1804,6 +1804,16 @@ if SIMULATE_ESTIMATION:
         light_time_buffer=LIGHT_TIME_BUFFER,
     )
 
+    final_post_fit_errors = {
+        arc: range_scan.fitted_states[arc] - true_arc_initial_states[arc]
+        for arc in range_scan.fitted_states
+    }
+
+    final_post_fit_errors_mags = {
+        arc: (np.linalg.norm(error[:3]), np.linalg.norm(error[3:]))
+        for arc, error in final_post_fit_errors.items()
+    }
+
     arcs_with_large_chi = [
         arc for arc, chi_2 in final_range_scan.chi_squared_per_residual.items() if chi_2 > 1.5
     ]
