@@ -104,7 +104,7 @@ OBSERVER_LONGITUDE_OF_ASCENDING_NODE = 164 # degrees
 OBSERVER_FIRST_TRUE_ANOMALY = 111 # degrees
 
 # Simulation settings
-SEED = 2026
+SEED = 2003
 GRAVITY_FIELD_SEED = 42
 RNG = np.random.default_rng(SEED)
 SIM_START = DateTime(2026, 4, 14 , 12, 0, 0).to_epoch()
