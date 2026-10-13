@@ -194,9 +194,6 @@ PHASE_I_FAIL_ITERATIONS = 4
 # Phase - II
 PHASE_II_MAX_ITERATIONS = 15
 
-# Phase - III
-PHASE_III_ACTIVE = False
-
 # Plotting and reporting
 TRUE_TO_FORMAL_ERROR_RATIO_THRESHOLD = 10.0
 RESIDUAL_STD_THRESHOLD = 0.2 # px
@@ -1464,66 +1461,6 @@ if SIMULATE_ESTIMATION:
 
     phase_ii_output = estimator.perform_estimation(estimation_input)
     parameters_to_estimate.parameter_vector = phase_ii_output.final_parameters
-
-# %%
-# Phase III - Try convergence again after arc re-fit
-# Do a post-fit for all arcs with fixed gravity field
-if SIMULATE_ESTIMATION and PHASE_III_ACTIVE:
-    estimation_analysis.Estimator(
-        bodies,
-        estimated_parameters=parameters_to_estimate,
-        observation_settings=camera_pixels_simulator.observation_settings,
-        propagator_settings=estimation_propagator_settings,
-    )
-    small_body_gravity_field = bodies.get(SMALL_BODY_NAME).gravity_field_model
-    range_scan = fit_arcs_to_field(
-        bodies,
-        SMALL_BODY_NAME,
-        {SMALL_BODY_NAME: (
-            small_body_gravity_field.cosine_coefficients,
-            small_body_gravity_field.sine_coefficients,
-        )},
-        get_values_per_arc(
-            phase_ii_output.final_parameters,
-            estimation_indices.arc_initial_state_indices,
-        ),
-        optical_observations_manager,
-        optical_target_acceleration_settings_est,
-        integrator_settings_multi_arcs,
-        bodies_to_estimate_srp=bodies_to_estimate_SRP or (),
-        srp_coefficient_guess=SRP_COEFFICIENT,
-        light_time_buffer=LIGHT_TIME_BUFFER,
-    )
-
-    post_fit_errors = {
-        arc: range_scan.fitted_states[arc] - true_arc_initial_states[arc]
-        for arc in range_scan.fitted_states
-    }
-
-    parameters_to_estimate.parameter_vector = phase_ii_output.final_parameters
-    set_arc_initial_states_to_IOD_values(
-        parameters_to_estimate,
-        optical_observations_manager,
-        range_scan.fitted_states
-    )
-
-    convergence_checker = estimation_analysis.estimation_convergence_checker(
-        maximum_iterations=PHASE_II_MAX_ITERATIONS,
-    )
-    estimation_input = estimation_analysis.EstimationInput(
-        optical_observations_manager.observation_collection,
-        convergence_checker=convergence_checker,
-        inverse_apriori_covariance=inverse_apriori_covariance,
-        apply_final_parameter_correction=False,
-    )
-    estimation_input.define_estimation_settings(
-        reintegrate_variational_equations=True,
-    )
-
-    # Phase II naming used for compatibility with inactive Phase III
-    phase_ii_output = estimator.perform_estimation(estimation_input)
-    parameters_to_estimate.parameter_vector = phase_ii_output.final_parameters
-
 
 # %%
 # Residual magnitudes per arc at the best iteration
