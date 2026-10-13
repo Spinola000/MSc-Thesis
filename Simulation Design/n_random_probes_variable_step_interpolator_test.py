@@ -58,7 +58,7 @@ probe_radiation_pressure_coefficient = 1.2
 probe_launch_seed = 2028
 
 # Benchmark
-benchmark_time_step = 0.1  # seconds
+benchmark_time_step = 5  # seconds
 benchmark_integrator = propagation_setup.integrator.rkf_56
 benchmark_order = propagation_setup.integrator.OrderToIntegrate.higher
 
@@ -67,7 +67,9 @@ integrator_to_use = propagation_setup.integrator.rkdp_87
 relative_tolerance = 1e-10
 minimum_time_step = 1  # seconds
 
-maximum_time_steps_to_test = [5, 10, 20, 30, 50, 100, np.inf]
+maximum_time_steps_to_test = [50, 100, 200, 500, np.inf]
+# Maximum time step shown on its own in the second plot
+maximum_time_step_to_inspect = 200
 
 # Integration steps at the end of each arc left out of the plot, where the ephemeris interpolator
 # degrades at the arc boundary
@@ -92,9 +94,6 @@ t_final = t_init + max(
 probes = [f"Probe-{i+1:03d}" for i in range(number_of_probes)]
 
 escape_velocity = np.sqrt(2 * gravitational_parameter / reference_radius)
-
-# Absolute tolerances are the relative tolerance scaled to the problem's position and velocity.
-absolute_tolerance_scale = np.array([[reference_radius] * 3 + [escape_velocity] * 3]).T
 
 probe_initial_states = {
     probe: probe_initial_state
@@ -275,9 +274,9 @@ for maximum_time_step in maximum_time_steps_to_test:
         initial_time_step=minimum_time_step,
         coefficient_set=integrator_to_use,
         step_size_control_settings=(
-            propagation_setup.integrator.step_size_control_elementwise_matrix_tolerance(
-                np.full((6, 1), relative_tolerance),
-                relative_tolerance * absolute_tolerance_scale,
+            propagation_setup.integrator.step_size_control_elementwise_scalar_tolerance(
+                1e-10,
+                1e-10,
             )
         ),
         step_size_validation_settings=propagation_setup.integrator.step_size_validation(
@@ -349,6 +348,8 @@ longest_arc_length = max(
 )
 time_since_launch = np.arange(longest_arc_length) * benchmark_time_step
 
+errors_matrix_per_method: dict[float, np.ndarray] = {}
+
 fig, ax = plt.subplots(1, 1, figsize=(10, 6))
 
 for maximum_time_step in maximum_time_steps_to_test:
@@ -361,6 +362,7 @@ for maximum_time_step in maximum_time_steps_to_test:
 
     # Zero error (at launch) has no place on a log axis.
     errors_matrix[errors_matrix == 0.0] = np.nan
+    errors_matrix_per_method[maximum_time_step] = errors_matrix
     valid_time_mask = np.any(~np.isnan(errors_matrix), axis=0)
 
     line = ax.plot(
@@ -388,5 +390,47 @@ fig.tight_layout()
 fig.show()
 fig.savefig(CASE_STUDY_OUTPUT / "interpolation_error_spread.svg", dpi=300)
 fig.savefig(CASE_STUDY_OUTPUT / "interpolation_error_spread.png", dpi=500)
+
+# %%
+errors_matrix = errors_matrix_per_method[maximum_time_step_to_inspect]
+valid_time_mask = np.any(~np.isnan(errors_matrix), axis=0)
+
+fig, ax = plt.subplots(1, 1, figsize=(10, 6))
+
+line = ax.plot(
+    time_since_launch[valid_time_mask],
+    np.nanmedian(errors_matrix[:, valid_time_mask], axis=0),
+    linewidth=1.5,
+    label="median",
+)[0]
+ax.fill_between(
+    time_since_launch[valid_time_mask],
+    np.nanmin(errors_matrix[:, valid_time_mask], axis=0),
+    np.nanmax(errors_matrix[:, valid_time_mask], axis=0),
+    color=line.get_color(),
+    alpha=0.25,
+    label="min-max spread",
+)
+
+ax.set_title(
+    "Position error due to interpolation across probes, "
+    f"dt_max={maximum_time_step_to_inspect}s"
+)
+ax.set_xlabel("Time since launch (s)")
+ax.set_ylabel("Position error (m)")
+ax.set_yscale("log")
+ax.grid(True, alpha=0.3)
+ax.legend(fontsize=8, loc="best")
+
+fig.tight_layout()
+fig.show()
+fig.savefig(
+    CASE_STUDY_OUTPUT / f"interpolation_error_spread_dt_max_{maximum_time_step_to_inspect}.svg",
+    dpi=300,
+)
+fig.savefig(
+    CASE_STUDY_OUTPUT / f"interpolation_error_spread_dt_max_{maximum_time_step_to_inspect}.png",
+    dpi=500,
+)
 
 # %%

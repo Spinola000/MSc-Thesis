@@ -96,9 +96,6 @@ probes = [f"Probe-{i+1:03d}" for i in range(number_of_probes)]
 
 escape_velocity = np.sqrt(2 * gravitational_parameter / reference_radius)
 
-# Absolute tolerances are the relative tolerance scaled to the problem's position and velocity.
-absolute_tolerance_scale = np.array([[reference_radius] * 3 + [escape_velocity] * 3]).T
-
 probe_initial_states = {
     probe: probe_initial_state
     for probe, probe_initial_state in zip(
@@ -296,9 +293,9 @@ for integrator_name, coefficient_set in integrators_to_test.items():
             initial_time_step=minimum_time_step,
             coefficient_set=coefficient_set,
             step_size_control_settings=(
-                propagation_setup.integrator.step_size_control_elementwise_matrix_tolerance(
-                    np.full((6, 1), relative_tolerance),
-                    relative_tolerance * absolute_tolerance_scale,
+                propagation_setup.integrator.step_size_control_elementwise_scalar_tolerance(
+                    1e-10,
+                    1e-10,
                 )
             ),
             step_size_validation_settings=propagation_setup.integrator.step_size_validation(
