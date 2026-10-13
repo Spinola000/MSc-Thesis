@@ -1243,17 +1243,20 @@ def IOD_N_Gooding(
             central_bodies=[central_body_name],
         )
 
-        arc_observation_times = np.unique(np.concatenate([
-            np.array([t.to_float() for t in obs_set.observation_times])
-            for obs_set in probe_observations.get_single_observation_sets()
-        ]))
-        arc_time_diffs = np.diff(arc_observation_times)
-        time_step_refinement = (
-            float(np.min(arc_time_diffs)) if arc_time_diffs.size > 0
-            else float(f_time - i_time)
-        )
-        integrator_settings = propagation_setup.integrator.runge_kutta_fixed_step(
-            time_step_refinement, propagation_setup.integrator.rkf_45
+        integrator_settings = propagation_setup.integrator.runge_kutta_variable_step(
+            initial_time_step=1,
+            coefficient_set=propagation_setup.integrator.rkdp_87,
+            step_size_control_settings=(
+                propagation_setup.integrator.step_size_control_elementwise_scalar_tolerance(
+                    1e-10,
+                    1e-10,
+                )
+            ),
+            step_size_validation_settings=propagation_setup.integrator.step_size_validation(
+                minimum_step=1,
+                maximum_step=200,
+                minimum_step_size_handling=propagation_setup.integrator.set_to_minimum_step_silently,
+            ),
         )
 
         propagator_settings = propagation_setup.propagator.translational(
