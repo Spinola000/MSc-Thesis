@@ -527,10 +527,20 @@ for SS_body in solar_system_bodies:
 
 # %%
 # Integrator settings - shared between all arcs
-integrator_settings_multi_arcs = propagation_setup.integrator.runge_kutta_fixed_step_size(
-    initial_time_step=50.0,
-    coefficient_set=propagation_setup.integrator.rkf_45,
-    order_to_use = propagation_setup.integrator.OrderToIntegrate.higher
+integrator_settings_multi_arcs = propagation_setup.integrator.runge_kutta_variable_step(
+    initial_time_step=1,
+    coefficient_set=propagation_setup.integrator.rkdp_87,
+    step_size_control_settings=(
+        propagation_setup.integrator.step_size_control_elementwise_scalar_tolerance(
+            1e-10,
+            1e-10,
+        )
+    ),
+    step_size_validation_settings=propagation_setup.integrator.step_size_validation(
+        minimum_step=1,
+        maximum_step=200,
+        minimum_step_size_handling=propagation_setup.integrator.set_to_minimum_step_silently,
+    ),
 )
 integrator_settings_single_arc = propagation_setup.integrator.runge_kutta_fixed_step_size(
     initial_time_step=100.0,
