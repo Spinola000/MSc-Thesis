@@ -3,6 +3,7 @@
 This module contains functions for performing initial orbit determination (IOD)
 """
 from dataclasses import dataclass, field
+from functools import partial
 
 import numpy as np
 from scipy.optimize import least_squares  # type: ignore[import-untyped]
@@ -31,7 +32,7 @@ from NABOO.estimation.estimation_input import (
 EPOCH_TOLERANCE = 1e-6
 
 
-class _ProbeBehindCamera(Exception):
+class ProbeBehindCamera(Exception):
     """A trial trajectory places the probe behind an observer's camera (z <= 0)."""
 
 @dataclass
@@ -566,6 +567,113 @@ def patched_lambert_initial_state(
     return np.concatenate([position, velocity])
 
 
+def gooding_pixel_residuals(
+    endpoints: np.ndarray,
+    is_retrograde: bool,
+    initial_time: float,
+    final_time: float,
+    observations_per_observer: dict[str, dict[str, np.ndarray]],
+    cameras: dict,
+    gravitational_parameter: float,
+    surface_radius: float,
+    skipped_observations: set[tuple[str, int]],
+    enable_occlusion_penalty: bool = False,
+    occlusion_penalty_weight: float = 100.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Departure state at the initial anchor and the stacked pixel residuals of the Lambert
+    arc between two anchor positions, the cost `IOD_N_Gooding` minimises over the ranges.
+
+    Args:
+        endpoints: (2, 3) anchor positions at `initial_time` and `final_time`.
+        is_retrograde: Lambert branch.
+        initial_time, final_time: Anchor epochs [s].
+        observations_per_observer: Per observer, the in-window `times` (n,), `pixels` (n, 2),
+            `positions` (n, 3) and `inertial_to_camera` (n, 3, 3).
+        cameras: Per observer, an object with `focal_lengths` and `optical_center`.
+        gravitational_parameter: Gravitational parameter of the central body.
+        surface_radius: Radius of the central body, for the occlusion penalty.
+        skipped_observations: (observer, index) pairs left out of the residuals: an anchor
+            placed on its own line of sight reprojects onto it, so its residual is zero.
+        enable_occlusion_penalty, occlusion_penalty_weight: See `IOD_N_Gooding`.
+
+    Raises:
+        ProbeBehindCamera: If the arc puts the probe behind a camera.
+    """
+    lambert = LambertTargeterIzzo(
+        departure_position=endpoints[0],
+        arrival_position=endpoints[1],
+        time_of_flight=final_time - initial_time,
+        gravitational_parameter=gravitational_parameter,
+        is_retrograde=is_retrograde,
+        tolerance=1e-12,
+    )
+    departure_kepler = cartesian_to_keplerian(
+        np.concatenate([endpoints[0], lambert.get_departure_velocity()]),
+        gravitational_parameter,
+    )
+    gooding_initial_state = keplerian_to_cartesian(
+        propagate_kepler_orbit(departure_kepler, 0.0, gravitational_parameter),
+        gravitational_parameter,
+    )
+    residuals = []
+    for name, obs in observations_per_observer.items():
+        camera = cameras[name]
+        for k in range(obs["times"].size):
+            if (name, k) in skipped_observations:
+                continue
+            state = keplerian_to_cartesian(
+                propagate_kepler_orbit(
+                    departure_kepler, obs["times"][k] - initial_time,
+                    gravitational_parameter,
+                ),
+                gravitational_parameter,
+            )
+            observer_position = obs["positions"][k]
+            relative_position = (
+                obs["inertial_to_camera"][k] @ (state[:3] - observer_position)
+            )
+            if relative_position[2] <= 0:
+                raise ProbeBehindCamera(
+                    f"Probe behind camera for {name} observation {k}."
+                )
+            observation = (
+                camera.focal_lengths @ (relative_position[:2] / relative_position[2])
+                + camera.optical_center
+            )
+            occlusion_penalty = 0.0
+            if enable_occlusion_penalty:
+                pos = state[:3]
+                obs_norm = np.linalg.norm(observer_position)
+                pos_norm = np.linalg.norm(pos)
+                cos_sep = np.dot(observer_position, pos) / (obs_norm * pos_norm)
+                if cos_sep < 0 or pos_norm < surface_radius:
+                    d = pos - observer_position
+                    d_norm = np.sqrt(np.dot(d, d))
+                    cos_alpha = np.dot(observer_position, d) / (obs_norm * d_norm)
+                    cos_alpha = np.clip(cos_alpha, -1.0, 1.0)
+                    min_dist = obs_norm * np.sqrt(max(0.0, 1.0 - cos_alpha ** 2))
+                    clearance = min_dist - surface_radius
+                    if clearance < 0 and cos_sep < 0:  # probe in back hemisphere
+                        occlusion_penalty = (
+                            occlusion_penalty_weight * (clearance / surface_radius) ** 2
+                        )
+                    elif pos_norm < surface_radius:  # probe inside asteroid
+                        sin_sep = (1 - cos_sep ** 2) ** 0.5
+                        height = pos_norm * sin_sep
+                        r_height = (surface_radius**2 - height**2) ** 0.5
+                        occlusion_penalty += (clearance / surface_radius)**2 * (
+                            r_height - cos_sep * pos_norm
+                        ) / r_height
+            pixel_residual = observation - obs["pixels"][k]
+            # Lengthen along its own direction so the norm grows by exactly the penalty
+            occlusion_penalty = max(0.0, occlusion_penalty)
+            residual_norm = np.linalg.norm(pixel_residual)
+            if occlusion_penalty > 0.0 and residual_norm > 0.0:
+                pixel_residual = pixel_residual * (1.0 + occlusion_penalty / residual_norm)
+            residuals.extend(pixel_residual)
+    return gooding_initial_state, np.array(residuals)
+
+
 def IOD_N_Gooding(
         observation_manager: OpticalObservationCollectionManager,
         bodies: SystemOfBodies,
@@ -896,89 +1004,21 @@ def IOD_N_Gooding(
                     clamped[k] = min(clamped[k], limits_rho[k])
             return clamped
 
-        def lambert_departure_and_residuals(
-            endpoints: np.ndarray, is_retrograde: bool
-        ) -> tuple[np.ndarray, np.ndarray]:
-            """Departure state at the initial anchor and the stacked pixel residuals.
-
-            A free anchor is excluded from the residuals (it reprojects onto its own line of
-            sight); a triangulated anchor is off its line and is kept.
-            """
-            lambert = LambertTargeterIzzo(
-                departure_position=endpoints[0],
-                arrival_position=endpoints[1],
-                time_of_flight=final_time - initial_time,
-                gravitational_parameter=gravitational_parameter,
-                is_retrograde=is_retrograde,
-                tolerance=1e-12,
-            )
-            departure_kepler = cartesian_to_keplerian(
-                np.concatenate([endpoints[0], lambert.get_departure_velocity()]),
-                gravitational_parameter,
-            )
-            gooding_initial_state = keplerian_to_cartesian(
-                propagate_kepler_orbit(departure_kepler, 0.0, gravitational_parameter),
-                gravitational_parameter,
-            )
-            residuals = []
-            for name, obs in observations_per_observer.items():
-                camera = observer_models[name]["camera"]
-                for k in range(obs["times"].size):
-                    if skip_initial_anchor and name == initial_name and k == initial_k:
-                        continue
-                    if skip_final_anchor and name == final_name and k == final_k:
-                        continue
-                    state = keplerian_to_cartesian(
-                        propagate_kepler_orbit(
-                            departure_kepler, obs["times"][k] - initial_time,
-                            gravitational_parameter,
-                        ),
-                        gravitational_parameter,
-                    )
-                    observer_position = obs["positions"][k]
-                    relative_position = (
-                        obs["inertial_to_camera"][k] @ (state[:3] - observer_position)
-                    )
-                    if relative_position[2] <= 0:
-                        raise _ProbeBehindCamera(
-                            f"Probe behind camera for {name} observation {k} of {probe_name}."
-                        )
-                    observation = (
-                        camera.focal_lengths @ (relative_position[:2] / relative_position[2])
-                        + camera.optical_center
-                    )
-                    occlusion_penalty = 0.0
-                    if enable_occlusion_penalty:
-                        pos = state[:3]
-                        obs_norm = np.linalg.norm(observer_position)
-                        pos_norm = np.linalg.norm(pos)
-                        cos_sep = np.dot(observer_position, pos) / (obs_norm * pos_norm)
-                        if cos_sep < 0 or pos_norm < surface_radius:
-                            d = pos - observer_position
-                            d_norm = np.sqrt(np.dot(d, d))
-                            cos_alpha = np.dot(observer_position, d) / (obs_norm * d_norm)
-                            cos_alpha = np.clip(cos_alpha, -1.0, 1.0)
-                            min_dist = obs_norm * np.sqrt(max(0.0, 1.0 - cos_alpha ** 2))
-                            clearance = min_dist - surface_radius
-                            if clearance < 0 and cos_sep < 0:  # probe in back hemisphere
-                                occlusion_penalty = (
-                                    occlusion_penalty_weight * (clearance / surface_radius) ** 2
-                                )
-                            elif pos_norm < surface_radius:  # probe inside asteroid
-                                sin_sep = (1 - cos_sep ** 2) ** 0.5
-                                height = pos_norm * sin_sep
-                                r_height = (surface_radius**2 - height**2) ** 0.5
-                                occlusion_penalty += (clearance / surface_radius)**2 * (
-                                    r_height - cos_sep * pos_norm
-                                ) / r_height
-                    pixel_residual = observation - obs["pixels"][k]
-                    # Lengthen along its own direction so the norm grows by exactly the penalty
-                    occlusion_penalty = max(0.0, occlusion_penalty)
-                    residual_norm = np.linalg.norm(pixel_residual)
-                    if occlusion_penalty > 0.0 and residual_norm > 0.0:
-                        pixel_residual = pixel_residual * (1.0 + occlusion_penalty / residual_norm)
-                    residuals.extend(pixel_residual)
-            return gooding_initial_state, np.array(residuals)
+        lambert_departure_and_residuals = partial(
+            gooding_pixel_residuals,
+            initial_time=initial_time,
+            final_time=final_time,
+            observations_per_observer=observations_per_observer,
+            cameras={name: model["camera"] for name, model in observer_models.items()},
+            gravitational_parameter=gravitational_parameter,
+            surface_radius=surface_radius,
+            skipped_observations=(
+                ({(initial_name, initial_k)} if skip_initial_anchor else set())
+                | ({(final_name, final_k)} if skip_final_anchor else set())
+            ),
+            enable_occlusion_penalty=enable_occlusion_penalty,
+            occlusion_penalty_weight=occlusion_penalty_weight,
+        )
 
         def solve_from(initial_rhos):
             """Bounded least-squares fit of the free ranges; a fixed end stays put.
@@ -999,13 +1039,13 @@ def IOD_N_Gooding(
 
             try:
                 n_residuals = evaluate(ranges[free_axes])[1].size
-            except _ProbeBehindCamera:
+            except ProbeBehindCamera:
                 return None  # seed infeasible; caller retries
 
             def residuals(free_ranges: np.ndarray) -> np.ndarray:
                 try:
                     return evaluate(free_ranges)[1]
-                except _ProbeBehindCamera:
+                except ProbeBehindCamera:
                     # Far above any feasible cost, so the trust region rejects the step
                     return np.full(n_residuals, 1e6)
 
@@ -1018,7 +1058,7 @@ def IOD_N_Gooding(
                     for sign in (1.0, -1.0):
                         try:
                             perturbed[sign] = evaluate(free_ranges + sign * delta * direction)[1]
-                        except _ProbeBehindCamera:
+                        except ProbeBehindCamera:
                             perturbed[sign] = None
                     if perturbed[1.0] is not None and perturbed[-1.0] is not None:
                         columns.append((perturbed[1.0] - perturbed[-1.0]) / (2 * delta))
@@ -1047,7 +1087,7 @@ def IOD_N_Gooding(
                     state, residuals = lambert_departure_and_residuals(
                         endpoints_from_ranges(rhos), is_retrograde
                     )
-                except _ProbeBehindCamera:
+                except ProbeBehindCamera:
                     continue
                 residuals_avg = np.sqrt(np.mean(residuals**2))
                 if best_solution is None or residuals_avg < best_solution[1]:

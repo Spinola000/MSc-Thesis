@@ -4,6 +4,7 @@ This module contains tools for creation or handling data involved in the NABOO t
 """
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 from tudatpy.astro.time_representation import Time
@@ -1334,6 +1335,54 @@ def get_values_per_arc(
         arc_id: parameter_data[index:index + 6]
         for arc_id, index in arc_initial_state_indices.items()
     }
+
+def transfer_parameter_values(
+        source_values: np.ndarray,
+        source_indices: ParameterIndices,
+        target_values: np.ndarray,
+        target_indices: ParameterIndices,
+) -> np.ndarray:
+    """Copy of `target_values` with every parameter also held by the source taken from it.
+
+    Parameters are matched by what they are - arc, observer, body, harmonic coefficient - not
+    by position, so the two vectors may come from sets with different arcs or radiation pressure
+    coefficients. Parameters the source does not hold keep their target value.
+
+    Args:
+        source_values: Vector laid out as `source_indices`.
+        source_indices: Indices of the set `source_values` belongs to.
+        target_values: Vector laid out as `target_indices`, providing the values not transferred.
+        target_indices: Indices of the set the returned vector belongs to.
+
+    Returns:
+        The target vector with the shared parameters overwritten.
+    """
+    values = np.array(target_values, dtype=float)
+    for source_map, target_map, size in (
+        (source_indices.arc_initial_state_indices, target_indices.arc_initial_state_indices, 6),
+        (source_indices.observer_indices, target_indices.observer_indices, 6),
+        (
+            source_indices.gravitational_parameter_indices,
+            target_indices.gravitational_parameter_indices,
+            1,
+        ),
+        (source_indices.radiation_pressure_indices, target_indices.radiation_pressure_indices, 1),
+    ):
+        for key, target_index in target_map.items():
+            if key in source_map:
+                values[target_index:target_index + size] = (
+                    source_values[source_map[key]:source_map[key] + size]
+                )
+    for body_name, target_block in target_indices.harmonic_blocks.items():
+        if body_name not in source_indices.harmonic_blocks:
+            continue
+        source_index_per_coefficient = (
+            source_indices.harmonic_blocks[body_name].index_per_coefficient
+        )
+        for coefficient, target_index in target_block.index_per_coefficient.items():
+            if coefficient in source_index_per_coefficient:
+                values[target_index] = source_values[source_index_per_coefficient[coefficient]]
+    return values
 
 def get_arc_initial_states_from_parameter_set(
         parameter_set: EstimatableParameterSet,
