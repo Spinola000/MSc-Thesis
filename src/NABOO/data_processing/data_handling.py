@@ -1642,3 +1642,72 @@ class CaseResults:
             target: self.covariance.formal_errors[index]
             for target, index in self.covariance_indices.radiation_pressure_indices.items()
         }
+
+
+def write_error_statistics_latex_table(
+    errors_per_row: dict[str, dict[str, dict[str, float]]],
+    file_path: Path,
+    *,
+    caption: str,
+    label: str,
+    row_header: str = "Stage",
+) -> str:
+    """Print and save a LaTeX table of position and velocity error statistics over the arcs.
+
+    Args:
+        errors_per_row: Per table row, the errors per arc as {"position": m, "velocity": m/s}.
+        file_path: Text file the table is written to.
+        caption: Table caption.
+        label: Table label.
+        row_header: Header of the row-name column.
+
+    Returns:
+        The LaTeX table.
+    """
+    rows = []
+    for row_name, errors_per_arc in errors_per_row.items():
+        cells = [row_name]
+        for quantity, scale in (("position", 1.0), ("velocity", 1e3)):
+            values = scale * np.array([errors[quantity] for errors in errors_per_arc.values()])
+            if values.size == 0:
+                cells += ["--"] * 4
+                continue
+            cells += [
+                f"{statistic:.2f}"
+                for statistic in (
+                    values.mean(), np.median(values), np.percentile(values, 95), values.max()
+                )
+            ]
+        rows.append(cells)
+    column_widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+
+    colour = "[rgb]{0,0.722,0.784}"
+    lines = [
+        r"\begin{table}[h!]",
+        r"\centering",
+        r"\arrayrulecolor{black}",
+        r"\begin{tabular}{|l|l|l|l|l|l|l|l|l|}",
+        r"\hline",
+        r"\rowcolor" + colour + r" {\cellcolor" + colour + r"}"
+        + r" & \multicolumn{4}{|c|}{Position errors [m]}"
+        + r" & \multicolumn{4}{|c|}{Velocity errors [mm/s]} \\",
+        r"\hhline{|>{\arrayrulecolor" + colour + r"}->{\arrayrulecolor{black}}--------|}",
+        r"\multirow{-2}{*}{{\cellcolor" + colour + "}" + row_header + "}"
+        + r" & Mean & Median & p95 & Max & Mean & Median & p95 & Max \\",
+        r"\hline",
+    ]
+    for cells in rows:
+        lines.append(
+            " & ".join(cell.ljust(width) for cell, width in zip(cells, column_widths)) + r" \\"
+        )
+        lines.append(r"\hline")
+    lines += [
+        r"\end{tabular}",
+        r"\caption{" + caption + "}",
+        r"\label{" + label + "}",
+        r"\end{table}",
+    ]
+    table = "\n".join(lines)
+    print("\n" + table)
+    Path(file_path).write_text(table + "\n")
+    return table

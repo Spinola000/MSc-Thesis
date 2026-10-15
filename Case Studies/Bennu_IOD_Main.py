@@ -31,6 +31,7 @@ from NABOO import DATA_DIR, OUTPUT_DIR
 from NABOO.data_processing.data_handling import (
     OpticalObservationCollectionManager,
     load_all_spice_kernels,
+    write_error_statistics_latex_table,
 )
 from NABOO.data_processing.plotting import (
     plot_arc_orbit_data_historiogram,
@@ -872,42 +873,21 @@ errors_per_table_row = {
         if IOD_results.residuals_std_per_arc.get(arc_id, np.nan) <= IOD_RESIDUAL_LIMIT
     },
 }
-IOD_error_statistics = {}
-for stage_name, errors_per_arc in errors_per_table_row.items():
-    IOD_error_statistics[stage_name] = {"arcs": len(errors_per_arc)}
-    for quantity in ("position", "velocity"):
-        values = np.array([errors[quantity] for errors in errors_per_arc.values()])
-        IOD_error_statistics[stage_name][quantity] = {
-            "mean": float(values.mean()) if values.size else np.nan,
-            "median": float(np.median(values)) if values.size else np.nan,
-            "p90": float(np.percentile(values, 95)) if values.size else np.nan,
-            "max": float(values.max()) if values.size else np.nan,
-        }
-
-statistics_header = f"{'mean':>8} {'median':>8} {'p95':>8} {'max':>8}"
-summary_lines = [
-    f"IOD run time: {iod_run_time/60:.2f} minutes",
-    f"{'Stage':<20} {'arcs':>4} | {'position error [m]':^35} | {'velocity error [mm/s]':^35}",
-    f"{'':<20} {'':>4} | {statistics_header} | {statistics_header}",
-]
-for stage_name, statistics in IOD_error_statistics.items():
-    position = statistics["position"]
-    velocity = {name: value * 1e3 for name, value in statistics["velocity"].items()}
-    summary_lines.append(
-        f"{stage_name:<20} {statistics['arcs']:>4} | "
-        + " ".join(f"{position[name]:8.2f}" for name in ("mean", "median", "p90", "max"))
-        + " | "
-        + " ".join(f"{velocity[name]:8.2f}" for name in ("mean", "median", "p90", "max"))
-    )
+number_of_simulated_arcs = len(IOD_results.initial_states_per_arc)
+write_error_statistics_latex_table(
+    errors_per_table_row,
+    CASE_STUDY_OUTPUT / "IOD_error_statistics.txt",
+    caption=rf"\acrshort{{iod}} results for {number_of_simulated_arcs} simulated arcs",
+    label=f"tab: IOD results for {number_of_simulated_arcs} simulated arcs",
+    row_header="IOD Type",
+)
 candidates_used = list(IOD_results.refinement_candidate_per_arc.values())
-summary_lines.append(
+print(f"IOD run time: {iod_run_time/60:.2f} minutes")
+print(
     "Refinement kept: "
     + ", ".join(f"{name} {candidates_used.count(name)}" for name in sorted(set(candidates_used)))
     + f", failed {len(IOD_results.initial_states_per_arc) - len(candidates_used)}"
 )
-summary_text = "\n".join(summary_lines)
-print("\n" + summary_text)
-(CASE_STUDY_OUTPUT / "IOD_error_statistics.txt").write_text(summary_text + "\n")
 
 # %%
 run_time = time() - start_time
