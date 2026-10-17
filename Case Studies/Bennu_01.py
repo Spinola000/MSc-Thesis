@@ -1,8 +1,8 @@
 """ Case study Bennu 01"""
 import argparse
-from builtins import ValueError
 import ctypes
 import sys
+from builtins import ValueError
 from pathlib import Path
 from time import time
 
