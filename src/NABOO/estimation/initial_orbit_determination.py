@@ -686,6 +686,7 @@ def IOD_N_Gooding(
         *,
         maximum_gooding_duration: float = 3600.0,
         maximum_refinement_duration: float | None = None,
+        initial_refinement_window: float | None = None,
         reference_area_srp: float | None = None,
         srp_coeff: float = 1.0,
         estimate_spherical_harmonics: bool = True,
@@ -723,6 +724,12 @@ def IOD_N_Gooding(
         maximum_refinement_duration: Upper bound [s] on the refinement arc, measured from
             its first observation. None (default) uses the whole arc. Only a cap: an arc
             ending before the bound keeps its own end.
+        initial_refinement_window: If set, each candidate is first refined on only this many
+            seconds [s] of the arc, then on a window doubled each time, each fit starting from
+            the previous state, before the full refinement arc. A start a few metres off can
+            sit hundreds of pixels off by the end of a long low arc, where the first full-arc
+            Gauss-Newton step overshoots into a wrong basin; the early observations stay in
+            the linear regime. None (default) refines on the full arc directly.
         initial_guess_zonals: Normalised cosine zonal guesses keyed by degree, applied after
             `initial_guess_J2` and overriding it at degree 2. Degrees outside
             [2, maximum_degree_to_estimate] are ignored. None (default) leaves only J2 pre-set.
@@ -1420,6 +1427,72 @@ def IOD_N_Gooding(
         estimation_output = None
         best_rms = np.inf
         for candidate_name, candidate_state in candidate_states.items():
+            window_end = (
+                np.inf if initial_refinement_window is None
+                else i_time + initial_refinement_window
+            )
+            while window_end < f_time:
+                window_propagator_settings = propagation_setup.propagator.translational(
+                    central_bodies=[central_body_name],
+                    acceleration_models=acceleration_models,
+                    bodies_to_integrate=[probe_name],
+                    initial_states=candidate_state,
+                    initial_time=i_time - 1e-4,
+                    integrator_settings=integrator_settings,
+                    termination_settings=propagation_setup.propagator.time_termination(
+                        window_end
+                    ),
+                    propagator=propagation_setup.propagator.cowell,
+                )
+                window_propagator_settings.processing_settings.set_integrated_result = True
+                window_parameters = parameters_setup.create_parameter_set(
+                    parameters_setup.initial_states(window_propagator_settings, bodies_estimation)
+                    + parameter_settings[1:],
+                    bodies_estimation,
+                )
+                window_parameters.parameter_vector = np.concatenate(
+                    [candidate_state, initial_parameters[6:]]
+                )
+                window_observations = observation_manager.get_single_arc_observation_collection(
+                    arc
+                )
+                window_observations.filter_observations(
+                    observations_processing.observation_filter(
+                        observations_processing.ObservationFilterType.time_bounds_filtering,
+                        float(i_time - eps),
+                        float(window_end + eps),
+                        filter_out=True,
+                        use_opposite_condition=True,
+                    )
+                )
+                window_observations.remove_empty_observation_sets()
+                window_input = estimation_analysis.EstimationInput(
+                    window_observations,
+                    convergence_checker=estimation_analysis.estimation_convergence_checker(
+                        maximum_iterations=10,
+                    ),
+                    inverse_apriori_covariance=get_inverse_apriori_covariance_matrix(
+                        window_parameters, inverse_apriori_covariance_per_type
+                    ),
+                )
+                window_input.define_estimation_settings(
+                    reintegrate_variational_equations=True,
+                    save_state_history_per_iteration=False,
+                )
+                try:
+                    candidate_state = estimation_analysis.Estimator(
+                        bodies_estimation,
+                        window_parameters,
+                        observation_settings,
+                        window_propagator_settings,
+                    ).perform_estimation(window_input).final_parameters[:6]
+                except RuntimeError as e:
+                    print(
+                        f"Refinement window of {window_end - i_time:.0f} s from the "
+                        f"{candidate_name} state failed for probe {probe_name}: {e}"
+                    )
+                    break
+                window_end = i_time + 2 * (window_end - i_time)
             parameters_to_estimate.parameter_vector = np.concatenate(
                 [candidate_state, initial_parameters[6:]]
             )

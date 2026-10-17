@@ -136,6 +136,7 @@ IOD_OCCLUSION_PENALTY_WEIGHT = 1e2
 IOD_OBSERVER_STATE_PERTURBATION = [5, 5, 5, 0.01, 0.01, 0.01] # m and m/s
 IOD_PATCHED_SEGMENT_LENGTH = 400.0 # seconds, None refines the two-range Gooding state only
 IOD_PATCHED_SIGMA_DV = 1e-4 # m/s
+IOD_INITIAL_REFINEMENT_WINDOW = 1800.0 # seconds, doubled up to the full arc; None fits it at once
 
 # Grid search settings
 GRID_POINTS_PER_AXIS = 61
@@ -516,6 +517,7 @@ IOD_results = IOD_N_Gooding(
     seed_from_previous_arc=True,
     patched_segment_length = IOD_PATCHED_SEGMENT_LENGTH,
     patched_sigma_dv = IOD_PATCHED_SIGMA_DV,
+    initial_refinement_window = IOD_INITIAL_REFINEMENT_WINDOW,
 )
 
 IOD_errors_per_arc_mags = {
@@ -775,11 +777,33 @@ for arc_id, grid_input in grid_inputs.items():
         analysis["reasons"].append("Gooding outside the basin of the grid minimum")
 
 # %%
-# Heatmap per arc
+# Heatmap per arc, file names numbered from the worst IOD start state down
+# Error coefficient as in Bennu_IOD_Main.py, on the refined state (Gooding where it failed)
+error_coefficients = {
+    arc_id: np.linalg.norm(state[:3] - true_arc_initial_states[arc_id][:3]) / small_body_radius
+    + np.linalg.norm(state[3:] - true_arc_initial_states[arc_id][3:]) / escape_velocity
+    for arc_id, state in IOD_results.initial_states_per_arc.items()
+}
+error_ranks = {
+    arc_id: rank
+    for rank, arc_id in enumerate(
+        sorted(grid_inputs, key=lambda arc_id: -error_coefficients.get(arc_id, -np.inf)), 1
+    )
+}
+arcs_per_probe = {}
+for arc_id, arc in sorted(
+    optical_observations_manager.full_arc_dict.items(), key=lambda item: item[1].arc_start_time
+):
+    arcs_per_probe.setdefault(arc.observed_body, []).append(arc_id)
+
 for arc_id, grid_input in grid_inputs.items():
     analysis = grid_analysis[arc_id]
     cost = grid_costs[arc_id]
-    file_stem = re.sub(r"[^A-Za-z0-9-]+", "_", arc_id).strip("_")
+    file_stem = (
+        f"{error_ranks[arc_id]:0{len(str(len(grid_inputs)))}d}_"
+        + re.sub(r"[^A-Za-z0-9-]+", "_", arc_id).strip("_")
+    )
+    probe_arcs = arcs_per_probe[optical_observations_manager.full_arc_dict[arc_id].observed_body]
     finite_cost = np.ma.masked_invalid(cost)
     if finite_cost.count() == 0:
         continue
@@ -864,6 +888,14 @@ for arc_id, grid_input in grid_inputs.items():
     )
     ax.set_title(
         f"Gooding cost - {arc_id} ({n_observations} obs)\n"
+        f"Error rank {error_ranks[arc_id]}/{len(grid_inputs)} (coefficient "
+        f"{error_coefficients.get(arc_id, np.nan):.3f}), "
+        + (
+            f"continuation arc {probe_arcs.index(arc_id) + 1} of {len(probe_arcs)} of the probe"
+            if probe_arcs.index(arc_id) > 0
+            else f"first arc of {len(probe_arcs)} of the probe"
+        )
+        + "\n"
         + ("; ".join(analysis["reasons"]) if analysis["reasons"] else "stable"),
         fontsize=12,
     )

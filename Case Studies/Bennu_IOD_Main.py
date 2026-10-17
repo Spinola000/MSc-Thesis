@@ -129,6 +129,7 @@ IOD_OBSERVER_STATE_PERTURBATION = [5, 5, 5, 0.01, 0.01, 0.01] # m and m/s
 IOD_RESIDUAL_LIMIT = 1.5 # px, refined residual std above which the single case drops an arc
 IOD_PATCHED_SEGMENT_LENGTH = 400.0 # seconds, None refines the two-range Gooding state only
 IOD_PATCHED_SIGMA_DV = 1e-4 # m/s
+IOD_INITIAL_REFINEMENT_WINDOW = 1800.0 # seconds, doubled up to the full arc; None fits it at once
 
 # Plotting
 PLOT_BOTH_LAMBERT_SOLUTIONS = True # False: only the Lambert solution the refinement kept
@@ -572,6 +573,7 @@ IOD_results = IOD_N_Gooding(
     seed_from_previous_arc=True,
     patched_segment_length = IOD_PATCHED_SEGMENT_LENGTH,
     patched_sigma_dv = IOD_PATCHED_SIGMA_DV,
+    initial_refinement_window = IOD_INITIAL_REFINEMENT_WINDOW,
 )
 iod_run_time = time() - iod_start_time
 
