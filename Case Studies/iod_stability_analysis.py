@@ -113,8 +113,8 @@ OBSERVER_LONGITUDE_OF_ASCENDING_NODE = 164 # degrees
 OBSERVER_FIRST_TRUE_ANOMALY = 111 # degrees
 
 # Simulation settings
-SEED = 2026
-GRAVITY_FIELD_SEED = 2003
+SEED = 2003
+GRAVITY_FIELD_SEED = 42
 RNG = np.random.default_rng(SEED)
 SIM_START = DateTime(2026, 4, 14 , 12, 0, 0).to_epoch()
 SIM_MIN_DURATION = 24 * 3600 # seconds (Simulation can continue past if targets stay alive)
@@ -650,6 +650,15 @@ for arc_id, arc in optical_observations_manager.arc_dict.items():
         "final_ranges": grid_axes["final"],
         "true_ranges": true_ranges,
         "iod_ranges": iod_ranges,
+        # The refinement only estimates the start state, so it has an initial range alone
+        "refined_initial_range": (
+            float(
+                (IOD_results.initial_states_per_arc[arc_id][:3] - anchors["initial"]["position"])
+                @ anchors["initial"]["line"]
+            )
+            if arc_id in IOD_results.initial_states_per_arc
+            else None
+        ),
     }
 
 # %%
@@ -766,29 +775,17 @@ for arc_id, grid_input in grid_inputs.items():
         analysis["reasons"].append("Gooding outside the basin of the grid minimum")
 
 # %%
-# Heatmap per arc, with the grid saved alongside for re-plotting without a rerun
+# Heatmap per arc
 for arc_id, grid_input in grid_inputs.items():
     analysis = grid_analysis[arc_id]
     cost = grid_costs[arc_id]
     file_stem = re.sub(r"[^A-Za-z0-9-]+", "_", arc_id).strip("_")
-    np.savez_compressed(
-        GRID_OUTPUT / (file_stem + ".npz"),
-        initial_ranges=grid_input["initial_ranges"],
-        final_ranges=grid_input["final_ranges"],
-        cost=cost,
-        initial_range_limit=grid_input["anchors"]["initial"]["range_limit"] or np.nan,
-        final_range_limit=grid_input["anchors"]["final"]["range_limit"] or np.nan,
-        true_ranges=[grid_input["true_ranges"]["initial"], grid_input["true_ranges"]["final"]],
-        **{
-            stage.lower().replace(" ", "_") + "_ranges": [ranges["initial"], ranges["final"]]
-            for stage, ranges in grid_input["iod_ranges"].items()
-        },
-    )
-
     finite_cost = np.ma.masked_invalid(cost)
     if finite_cost.count() == 0:
         continue
-    fig, ax = plt.subplots(figsize=(11, 8))
+    fig, (ax, pixel_ax) = plt.subplots(
+        1, 2, figsize=(20, 8), gridspec_kw={"width_ratios": [1.25, 1]}
+    )
     mesh = ax.pcolormesh(
         grid_input["final_ranges"], grid_input["initial_ranges"], finite_cost,
         norm=LogNorm(vmin=finite_cost.min(), vmax=finite_cost.max()),
@@ -810,12 +807,27 @@ for arc_id, grid_input in grid_inputs.items():
         marker="o", linestyle="None", markerfacecolor="none", markeredgecolor="red",
         markeredgewidth=2.0, markersize=10, label="True ranges",
     )
+    # Position and velocity error at the arc start, per stage
+    stage_errors = {
+        stage: (
+            f"{np.linalg.norm(states[arc_id][:3] - true_arc_initial_states[arc_id][:3]):.1f} m, "
+            f"{1e3 * np.linalg.norm(states[arc_id][3:] - true_arc_initial_states[arc_id][3:]):.1f}"
+            " mm/s"
+        )
+        for stage, states in (("Gooding", IOD_results.final_states_N_Good_per_arc),
+                              ("Patched Lambert", IOD_results.patched_lambert_states_per_arc),
+                              ("Refined", IOD_results.initial_states_per_arc))
+        if arc_id in states
+    }
     if "Gooding" in grid_input["iod_ranges"]:
         ax.plot(
             grid_input["iod_ranges"]["Gooding"]["final"],
             grid_input["iod_ranges"]["Gooding"]["initial"],
             marker="*", linestyle="None", color="cyan", markersize=14,
-            label=f"Gooding: {IOD_results.gooding_residuals_per_arc[arc_id]:.3f} px",
+            label=(
+                f"Gooding: {IOD_results.gooding_residuals_per_arc[arc_id]:.3f} px, "
+                f"error {stage_errors['Gooding']}"
+            ),
         )
     if "Patched Lambert" in grid_input["iod_ranges"]:
         ax.plot(
@@ -823,7 +835,15 @@ for arc_id, grid_input in grid_inputs.items():
             grid_input["iod_ranges"]["Patched Lambert"]["initial"],
             marker="D", linestyle="None", markerfacecolor="none", markeredgecolor="lime",
             markeredgewidth=2.0, markersize=9,
-            label="Patched Lambert (start state Kepler-propagated to the end)",
+            label=(
+                "Patched Lambert (start state Kepler-propagated to the end): "
+                f"error {stage_errors['Patched Lambert']}"
+            ),
+        )
+    if grid_input["refined_initial_range"] is not None:
+        ax.axhline(
+            grid_input["refined_initial_range"], color="orange", linestyle=":", linewidth=2.0,
+            label=f"Refined initial range: error {stage_errors['Refined']}",
         )
     if grid_input["anchors"]["initial"]["range_limit"] is not None:
         ax.axhline(
@@ -850,10 +870,59 @@ for arc_id, grid_input in grid_inputs.items():
     ax.legend(fontsize=9)
     cbar = fig.colorbar(mesh, ax=ax)
     cbar.set_label("Pixel residual RMS (px)", fontsize=11)
+
+    # Pixel track next to the body's limb as the anchor observer saw it at both anchors
+    for name, obs in grid_input["observations_per_observer"].items():
+        track = pixel_ax.scatter(
+            obs["pixels"][:, 0], obs["pixels"][:, 1],
+            c=(obs["times"] - grid_input["anchors"]["initial"]["time"]) / 3600,
+            cmap="plasma", s=6, label=f"{name} observations",
+        )
+    limb_ratios = {}
+    for end, linestyle in (("initial", "-"), ("final", "--")):
+        anchor = grid_input["anchors"][end]
+        obs = grid_input["observations_per_observer"][anchor["observer"]]
+        camera = grid_input["cameras"][anchor["observer"]]
+        to_centre = -anchor["position"] / np.linalg.norm(anchor["position"])
+        angular_radius = np.arcsin(small_body_radius / np.linalg.norm(anchor["position"]))
+        limb_ratios[end] = np.arccos(anchor["line"] @ to_centre) / angular_radius
+        u = np.cross(to_centre, [0.0, 0.0, 1.0])
+        u /= np.linalg.norm(u)
+        v = np.cross(to_centre, u)
+        phi = np.linspace(0, 2 * np.pi, 200)[:, None]
+        limb_directions = np.cos(angular_radius) * to_centre + np.sin(angular_radius) * (
+            np.cos(phi) * u + np.sin(phi) * v
+        )
+        limb_in_camera = limb_directions @ obs["inertial_to_camera"][anchor["index"]].T
+        limb_pixels = (
+            camera.optical_center
+            + (limb_in_camera[:, :2] / limb_in_camera[:, 2:]) @ camera.focal_lengths
+        )
+        pixel_ax.plot(
+            limb_pixels[:, 0], limb_pixels[:, 1], color="k", linestyle=linestyle,
+            linewidth=1.2, label=f"Limb at the {end} anchor",
+        )
+        pixel_ax.plot(
+            *obs["pixels"][anchor["index"]], marker="o" if end == "initial" else "s",
+            linestyle="None", markerfacecolor="none", markeredgecolor="k", markersize=10,
+            markeredgewidth=1.5, label=f"{end.capitalize()} anchor",
+        )
+    pixel_ax.set_xlim(0, SENSOR_SIZE[0])
+    pixel_ax.set_ylim(0, SENSOR_SIZE[1])
+    pixel_ax.set_aspect("equal")
+    pixel_ax.set_xlabel("x (px)", fontsize=12)
+    pixel_ax.set_ylabel("y (px)", fontsize=12)
+    pixel_ax.set_title(
+        "Pixel track - first/last line of sight at "
+        f"{limb_ratios['initial']:.3f}/{limb_ratios['final']:.3f} limb radii from the centre",
+        fontsize=12,
+    )
+    pixel_ax.legend(fontsize=9, loc="upper right")
+    fig.colorbar(track, ax=pixel_ax).set_label("Time since initial anchor (h)", fontsize=11)
     fig.tight_layout()
     fig.savefig(GRID_OUTPUT / (file_stem + ".svg"), dpi=300)
     if analysis["reasons"]:
-        fig.show()
+        plt.show()
     plt.close(fig)
 
 # %%
