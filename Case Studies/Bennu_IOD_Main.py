@@ -498,12 +498,17 @@ fig.show()
 fig.savefig(CASE_STUDY_OUTPUT / "pixel_coordinates.svg", dpi=300)
 
 # %%
-# True arc initial states
+# True arc initial states and mean altitude over the arc
 true_arc_initial_states = {}
+arc_mean_altitudes = {}
 for arc_id, arc in optical_observations_manager.full_arc_dict.items():
     true_arc_initial_states[arc_id] = bodies.get(arc.observed_body).ephemeris.cartesian_state(
         arc.arc_start_time
     )
+    arc_mean_altitudes[arc_id] = np.mean([
+        np.linalg.norm(bodies.get(arc.observed_body).ephemeris.cartesian_position(epoch))
+        for epoch in np.linspace(arc.arc_start_time, arc.arc_end_time, 100)
+    ]) - small_body_radius
 
 # %%
 # Initial Orbit Determination - gravitational parameter and observer states
@@ -657,6 +662,28 @@ fig, ax = plot_IOD_errors_per_arc_length(
 )
 fig.show()
 fig.savefig(CASE_STUDY_OUTPUT / "IOD_errors_per_arc_length.svg", dpi=300)
+
+# %%
+# IOD errors against the mean altitude of the arc, per stage
+fig, axes = plt.subplots(1, 2, figsize=(14, 6), dpi=150)
+for stage_name, stage in IOD_STAGES.items():
+    errors_per_arc = errors_per_stage[stage_name]
+    for ax, quantity in zip(axes, ("position", "velocity")):
+        ax.scatter(
+            [arc_mean_altitudes[arc_id] for arc_id in errors_per_arc],
+            [errors[quantity] for errors in errors_per_arc.values()],
+            color=stage["color"], s=20, alpha=0.7, label=stage["label"],
+        )
+axes[0].set_ylabel("Position error [m]")
+axes[1].set_ylabel("Velocity error [m/s]")
+for ax in axes:
+    ax.set_xlabel("Mean altitude over the arc [m]")
+    ax.set_yscale("log")
+    ax.grid(True, which="both", alpha=0.3)
+    ax.legend(loc="best")
+fig.suptitle("IOD errors at the arc start against the mean altitude of the arc")
+fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "IOD_errors_per_mean_altitude.svg", dpi=300)
 
 # %%
 # Cumulative distribution of the IOD errors, per stage
