@@ -792,14 +792,20 @@ fig, ax = plot_arc_orbit_data_historiogram(
     },
     gravitational_parameter,
     small_body_radius,
+    colors_per_group={
+        "High IOD error": "tab:red",
+        "Medium IOD error": "tab:orange",
+        "Low IOD error": "tab:green",
+    },
 )
 fig.show()
 fig.savefig(CASE_STUDY_OUTPUT / "arc_orbit_data_iod_error_histogram.svg", dpi=300)
 
 # %%
-# Plot iod error coefficient
+# Plot iod error coefficient. Position is scaled by half the body radius: an error of R/2 is about
+# as damaging as one of the escape velocity
 iod_error_coefficient = {
-    arc_id: np.log(pos_err/small_body_radius + vel_err/escape_velocity)
+    arc_id: np.log(pos_err/(0.5*small_body_radius) + vel_err/escape_velocity)
     for arc_id, (pos_err, vel_err) in  IOD_errors_per_arc_mags.items()
 }
 fig, axes = plot_arc_pixel_coordinates_with_gradient(
@@ -1848,10 +1854,10 @@ if SIMULATE_ESTIMATION:
         print(f"    '{arc_id}',")
 
 # %%
-# Plot final estimation error coefficient
+# Plot final estimation error coefficient, scaled as the IOD one
 if SIMULATE_ESTIMATION:
     estimation_error_coefficient = {
-        arc_id: np.log(pos_err/small_body_radius + vel_err/escape_velocity)
+        arc_id: np.log(pos_err/(0.5*small_body_radius) + vel_err/escape_velocity)
         for arc_id, (pos_err, vel_err) in true_errors_per_arc_mags.items()
     }
     fig, axes = plot_arc_pixel_coordinates_with_gradient(

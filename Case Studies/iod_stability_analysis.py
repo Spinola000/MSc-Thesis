@@ -791,7 +791,8 @@ for arc_id, grid_input in grid_inputs.items():
 # Heatmap per arc, file names numbered from the worst IOD start state down
 # Error coefficient as in Bennu_IOD_Main.py, on the refined state (Gooding where it failed)
 error_coefficients = {
-    arc_id: np.linalg.norm(state[:3] - true_arc_initial_states[arc_id][:3]) / small_body_radius
+    arc_id: np.linalg.norm(state[:3] - true_arc_initial_states[arc_id][:3])
+    / (0.5 * small_body_radius)
     + np.linalg.norm(state[3:] - true_arc_initial_states[arc_id][3:]) / escape_velocity
     for arc_id, state in IOD_results.initial_states_per_arc.items()
 }

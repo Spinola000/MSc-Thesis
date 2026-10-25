@@ -130,7 +130,7 @@ IOD_MAX_ORDER_TO_ESTIMATE = 4
 IOD_MAXIMUM_GOODING_DURATION = 1e5 # seconds
 IOD_OCCLUSION_PENALTY_WEIGHT = 1e2
 IOD_OBSERVER_STATE_PERTURBATION = [5, 5, 5, 0.01, 0.01, 0.01] # m and m/s
-IOD_RESIDUAL_LIMIT = 1.5 # px, refined residual std above which the single case drops an arc
+IOD_RESIDUAL_LIMIT = 3 # px, refined residual std above which the single case drops an arc
 IOD_PATCHED_SEGMENT_LENGTH = 1000.0 # seconds, None refines the two-range Gooding state only
 IOD_PATCHED_SIGMA_DV = 1e-4 # m/s
 IOD_INITIAL_REFINEMENT_WINDOW = 2000.0 # seconds, doubled up to the full arc; None fits it at once
@@ -977,14 +977,22 @@ fig, ax = plot_arc_orbit_data_historiogram(
     },
     gravitational_parameter,
     small_body_radius,
+    colors_per_group={
+        "High IOD error": "tab:red",
+        "Medium IOD error": "tab:orange",
+        "Low IOD error": "tab:green",
+    },
 )
 fig.show()
 fig.savefig(CASE_STUDY_OUTPUT / "arc_orbit_data_iod_error_histogram.svg", dpi=300)
 
 # %%
-# Pixel tracks coloured by the refined IOD error coefficient
+# Pixel tracks coloured by the refined IOD error coefficient. Position is scaled by half the body
+# radius: an error of R/2 is about as damaging as one of the escape velocity
 iod_error_coefficient = {
-    arc_id: np.log(errors["position"]/small_body_radius + errors["velocity"]/escape_velocity)
+    arc_id: np.log(
+        errors["position"]/(0.5*small_body_radius) + errors["velocity"]/escape_velocity
+    )
     for arc_id, errors in refined_errors.items()
 }
 fig, axes = plot_arc_pixel_coordinates_with_gradient(

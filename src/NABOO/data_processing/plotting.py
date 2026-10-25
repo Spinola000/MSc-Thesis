@@ -1528,11 +1528,14 @@ def plot_arc_orbit_data_historiogram(
     gravitational_parameter: float,
     central_body_radius: float,
     number_of_bins: int = 20,
-    consider_ungrouped_arcs: bool = False
+    consider_ungrouped_arcs: bool = False,
+    colors_per_group: dict[str, str] | None = None,
 ) -> tuple[plt.Figure, np.ndarray]:
     """Stacked histograms of per-arc orbit data, each bar split by arc group.
 
     Apoapsis altitude is undefined for unbound arcs (e >= 1), which are left out of that panel.
+    `colors_per_group` sets a group's colour; groups left out (and "Ungrouped") follow the
+    default colour cycle.
     """
     full_arc_dict = optical_observations_manager.full_arc_dict
     data_per_arc = {}
@@ -1563,6 +1566,10 @@ def plot_arc_orbit_data_historiogram(
         if ungrouped_arcs:
             grouped_arcs["Ungrouped"] = ungrouped_arcs
 
+    default_colors = iter(plt.rcParams["axes.prop_cycle"].by_key()["color"])
+    colors = [
+        (colors_per_group or {}).get(group) or next(default_colors) for group in grouped_arcs
+    ]
     fig, axes = plt.subplots(2, 4, figsize=(20, 8), dpi=200, constrained_layout=True)
     for ax, quantity in zip(axes.flat, next(iter(data_per_arc.values()))):
         values_per_group = []
@@ -1576,6 +1583,7 @@ def plot_arc_orbit_data_historiogram(
             bins=number_of_bins,
             stacked=True,
             label=list(grouped_arcs),
+            color=colors,
             edgecolor="white",
             linewidth=0.5,
         )
