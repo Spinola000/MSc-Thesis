@@ -58,6 +58,7 @@ from NABOO.estimation.initial_orbit_determination import (
 )
 from NABOO.simulation.observation_simulators import SimpleCameraPixelsSimulator
 from NABOO.simulation.simulation_inputs import (
+    get_maximum_reachable_radius,
     get_rnd_kaula_coeff_matrices,
     get_rnd_surface_initial_states,
 )
@@ -101,8 +102,10 @@ TARGET_MASS = 0.2 # kg
 
 # Case geometry
 N_OBSERVERS = 1
-N_TARGETS = 100
+N_TARGETS = 500
 TIME_BETWEEN_TARGETS = 150.111111 # seconds
+TARGET_LAUNCH_ALTITUDE = 5 # m
+TARGET_MAXIMUM_LAUNCH_SPEED = 0.9 # fraction of the escape velocity at the surface
 TIME_UNTIL_FIRST_TARGET_LAUNCH = 10.0 # seconds, due to interpolation errors
 OBSERVER_ANGULAR_SEPARATION = 20.0 # degrees of true anomaly between consecutive observers
 OBSERVER_SEMI_MAJOR_AXIS = 4000 # m
@@ -113,7 +116,7 @@ OBSERVER_LONGITUDE_OF_ASCENDING_NODE = 164 # degrees
 OBSERVER_FIRST_TRUE_ANOMALY = 111 # degrees
 
 # Simulation settings
-SEED = 2003
+SEED = 42
 GRAVITY_FIELD_SEED = 42
 RNG = np.random.default_rng(SEED)
 SIM_START = DateTime(2026, 4, 14 , 12, 0, 0).to_epoch()
@@ -134,9 +137,9 @@ IOD_MAX_ORDER_TO_ESTIMATE = 4
 IOD_MAXIMUM_GOODING_DURATION = 1e5 # seconds
 IOD_OCCLUSION_PENALTY_WEIGHT = 1e2
 IOD_OBSERVER_STATE_PERTURBATION = [5, 5, 5, 0.01, 0.01, 0.01] # m and m/s
-IOD_PATCHED_SEGMENT_LENGTH = 400.0 # seconds, None refines the two-range Gooding state only
+IOD_PATCHED_SEGMENT_LENGTH = 500.0 # seconds, None refines the two-range Gooding state only
 IOD_PATCHED_SIGMA_DV = 1e-4 # m/s
-IOD_INITIAL_REFINEMENT_WINDOW = 1800.0 # seconds, doubled up to the full arc; None fits it at once
+IOD_INITIAL_REFINEMENT_WINDOW = 2000.0 # seconds, doubled up to the full arc; None fits it at once
 
 # Grid search settings
 GRID_POINTS_PER_AXIS = 61
@@ -327,13 +330,13 @@ escape_velocity = np.sqrt(2 * gravitational_parameter / small_body_radius)
 target_initial_states = {target: target_initial_state
 for target, target_initial_state in zip(target_list, get_rnd_surface_initial_states(
     number_of_initial_states=N_TARGETS,
-    surface_radius=small_body_radius + 5, # m
+    surface_radius=small_body_radius + TARGET_LAUNCH_ALTITUDE, # m
     latitude_range=(-90, 90), # degrees
     longitude_range=(-180, 180), # degrees
     speed_mean=0.1, # m/s
     speed_std=0.03, # m/s
     speed_min = 0.02,
-    speed_max = 0.9 * escape_velocity, # m/s
+    speed_max = TARGET_MAXIMUM_LAUNCH_SPEED * escape_velocity, # m/s
     flight_path_angle_range=(30, 90), # degrees
     seed=SEED+2,
     first_obs_visible=True,
@@ -451,12 +454,17 @@ optical_observations_manager.split_arcs(
 )
 
 # %%
-# True arc initial states
+# True arc initial states and maximum altitude over the arc
 true_arc_initial_states = {}
+arc_maximum_altitudes = {}
 for arc_id, arc in optical_observations_manager.full_arc_dict.items():
     true_arc_initial_states[arc_id] = bodies.get(arc.observed_body).ephemeris.cartesian_state(
         arc.arc_start_time
     )
+    arc_maximum_altitudes[arc_id] = np.max([
+        np.linalg.norm(bodies.get(arc.observed_body).ephemeris.cartesian_position(epoch))
+        for epoch in np.linspace(arc.arc_start_time, arc.arc_end_time, 100)
+    ]) - small_body_radius
 
 # %%
 # Initial Orbit Determination - gravitational parameter and observer states
@@ -508,12 +516,15 @@ IOD_results = IOD_N_Gooding(
     maximum_order_to_estimate = IOD_MAX_ORDER_TO_ESTIMATE,
     initial_guess_J2 = J2_GUESS,
     use_triangulated_endpoints = True,
-    reference_area_srp = SRP_REFERENCE_AREA,
-    srp_coeff = SRP_COEFFICIENT,
     kaula_K_zonal = KAULA_ZONAL,
     kaula_K_rms = KAULA_RMS,
     kaula_alpha_rms = KAULA_ALPHA_RMS,
     kaula_alpha_zonal = KAULA_ALPHA_ZONAL,
+    maximum_radius = get_maximum_reachable_radius(
+        gravitational_parameter_IOD.estimated_gravitational_parameter,
+        small_body_radius + TARGET_LAUNCH_ALTITUDE,
+        TARGET_MAXIMUM_LAUNCH_SPEED * escape_velocity,
+    ),
     seed_from_previous_arc=True,
     patched_segment_length = IOD_PATCHED_SEGMENT_LENGTH,
     patched_sigma_dv = IOD_PATCHED_SIGMA_DV,
@@ -890,6 +901,7 @@ for arc_id, grid_input in grid_inputs.items():
         f"Gooding cost - {arc_id} ({n_observations} obs)\n"
         f"Error rank {error_ranks[arc_id]}/{len(grid_inputs)} (coefficient "
         f"{error_coefficients.get(arc_id, np.nan):.3f}), "
+        f"maximum altitude {arc_maximum_altitudes[arc_id]:.0f} m, "
         + (
             f"continuation arc {probe_arcs.index(arc_id) + 1} of {len(probe_arcs)} of the probe"
             if probe_arcs.index(arc_id) > 0

@@ -347,6 +347,8 @@ class IOD_Result:
     patched-Lambert state (ranges at every knot; only arcs where that fit ran and succeeded),
     and `initial_states_per_arc` the refined state, from whichever candidate
     `refinement_candidate_per_arc` names ("Gooding" or "patched Lambert").
+    `refined_states_per_candidate_per_arc` keeps the refined state from every candidate whose
+    refinement succeeded, kept or not.
     """
     initial_times_per_arc: dict[str, float] = field(default_factory=dict)
     initial_states_per_arc: dict[str, np.ndarray] = field(default_factory=dict)
@@ -354,6 +356,9 @@ class IOD_Result:
     patched_lambert_states_per_arc: dict[str, np.ndarray] = field(default_factory=dict)
     refinement_candidate_per_arc: dict[str, str] = field(default_factory=dict)
     refined_rms_per_candidate_per_arc: dict[str, dict[str, float]] = field(default_factory=dict)
+    refined_states_per_candidate_per_arc: dict[str, dict[str, np.ndarray]] = field(
+        default_factory=dict
+    )
     residuals_std_per_arc: dict[str, float] = field(default_factory=dict)
     state_std_per_arc: dict[str, np.ndarray] = field(default_factory=dict)
     percentage_of_eclipse_per_arc: dict[str, float] = field(default_factory=dict)
@@ -687,8 +692,7 @@ def IOD_N_Gooding(
         maximum_gooding_duration: float = 3600.0,
         maximum_refinement_duration: float | None = None,
         initial_refinement_window: float | None = None,
-        reference_area_srp: float | None = None,
-        srp_coeff: float = 1.0,
+        maximum_radius: float | None = None,
         estimate_spherical_harmonics: bool = True,
         maximum_degree_to_estimate: int = 2,
         maximum_order_to_estimate: int = 0,
@@ -730,6 +734,11 @@ def IOD_N_Gooding(
             sit hundreds of pixels off by the end of a long low arc, where the first full-arc
             Gauss-Newton step overshoots into a wrong basin; the early observations stay in
             the linear regime. None (default) refines on the full arc directly.
+        maximum_radius: Radius [m] of the sphere around the central body that the probes
+            can reach (e.g. from the launch speed cap, see
+            `get_maximum_reachable_radius`). A two-range Gooding solution with an anchor
+            outside it is rejected in favour of another seed's, unless no seed lands inside.
+            None (default) accepts any.
         initial_guess_zonals: Normalised cosine zonal guesses keyed by degree, applied after
             `initial_guess_J2` and overriding it at degree 2. Degrees outside
             [2, maximum_degree_to_estimate] are ignored. None (default) leaves only J2 pre-set.
@@ -742,8 +751,6 @@ def IOD_N_Gooding(
             probe is in the back hemisphere and the observer→probe LOS intersects
             the asteroid sphere
         occlusion_penalty_weight: Weight of the occlusion penalty term (in px)
-        reference_area_srp: Probe cross-sectional area for the cannonball SRP model.
-            If None, SRP is neither modelled nor estimated.
         estimate_spherical_harmonics: Whether to estimate the central body's
             spherical harmonic coefficients in the refinement phase, up to
             `maximum_degree_to_estimate`/`maximum_order_to_estimate`. When False the
@@ -785,8 +792,9 @@ def IOD_N_Gooding(
             propagate that solution (with the earlier arc's refinement dynamics) to this
             arc's first and last observations and use the predicted ranges as Gooding's
             starting ranges. A later arc starts mid-flight, so the surface intersection is
-            a poor seed for it, and its own angles fix the range only weakly. If the seeded
-            solve does not converge, the surface seed is used as usual.
+            a poor seed for it, and its own angles fix the range only weakly. The surface
+            seed is solved as well and the lower pixel RMS kept (among the solutions inside
+            `maximum_radius`), since the prediction can be far off after a long gap.
         patched_segment_length: If set, also fit a patched-Lambert state (see
             `patched_lambert_initial_state`) with knots this far apart [s] over the Gooding
             window. Both it and the two-range Gooding state are refined, and the refinement
@@ -805,6 +813,7 @@ def IOD_N_Gooding(
     patched_lambert_states_per_arc = {}
     refinement_candidate_per_arc = {}
     refined_rms_per_candidate_per_arc = {}
+    refined_states_per_candidate_per_arc = {}
     percentage_of_eclipse_per_arc = {}
     gooding_residuals_per_arc = {}
 
@@ -1110,7 +1119,7 @@ def IOD_N_Gooding(
             if seed_from_previous_arc:
                 predicted_initial = predict_from_previous_solution(probe_name, initial_time)
                 predicted_final = predict_from_previous_solution(probe_name, final_time)
-            solution = None
+            solutions = []
             if predicted_initial is not None and predicted_final is not None:
                 seeded_ranges = clamp_to_limits(np.array([
                     (predicted_initial[:3] - initial_position) @ initial_line,
@@ -1120,16 +1129,31 @@ def IOD_N_Gooding(
                     f"Gooding seeded from the previous solution of probe {probe_name}: "
                     f"ranges {seeded_ranges}"
                 )
-                solution = solve_from(seeded_ranges)
-            if solution is None:
-                solution = solve_from(rhos)
+                solutions.append(solve_from(seeded_ranges))
+            solutions.append(solve_from(rhos))
             for seed_scale in (0.5, 2.0):
-                if solution is not None:
+                if any(solution is not None for solution in solutions):
                     break
-                solution = solve_from(rhos * seed_scale)
-            if solution is None:
+                solutions.append(solve_from(rhos * seed_scale))
+            solutions = [solution for solution in solutions if solution is not None]
+            if not solutions:
                 raise RuntimeError(f"Failed to converge Gooding for probe {probe_name} arc {arc_label}")
-            gooding_initial_state, best_residuals_avg, rhos = solution
+            if maximum_radius is not None:
+                reachable = [
+                    solution for solution in solutions
+                    if np.all(np.linalg.norm(endpoints_from_ranges(solution[2]), axis=1)
+                              <= maximum_radius)
+                ]
+                if reachable:
+                    solutions = reachable
+                else:
+                    print(
+                        f"No Gooding solution for probe {probe_name} arc {arc_label} lies "
+                        f"within the reachable radius {maximum_radius:.0f} m; keeping the best"
+                    )
+            gooding_initial_state, best_residuals_avg, rhos = min(
+                solutions, key=lambda solution: solution[1]
+            )
 
         candidate_states = {"Gooding": gooding_initial_state}
         if patched_segment_length is not None:
@@ -1159,7 +1183,8 @@ def IOD_N_Gooding(
                 candidate_states["patched Lambert"] = patched_state
                 patched_lambert_states_per_arc[arc_label] = patched_state
 
-        # Sampled over the refinement arc, which is what the SRP decision applies to
+        # Sampled over the refinement arc; replaced below by the refined trajectory's fraction
+        # when the refinement succeeds
         percentage_of_eclipse = 0
         gooding_kepler_elements = cartesian_to_keplerian(
             gooding_initial_state, gravitational_parameter
@@ -1191,8 +1216,6 @@ def IOD_N_Gooding(
         )
 
         print(f"Performing final refinement for probe {probe_name}")
-        consider_srp = len(bodies.get(probe_name).radiation_pressure_target_models) > 0 and \
-            reference_area_srp is not None and percentage_of_eclipse < 0.5
 
         # Phase - 2: Final refinement considering J2 term
         probe_observations = observation_manager.get_single_arc_observation_collection(
@@ -1243,22 +1266,6 @@ def IOD_N_Gooding(
         central_body_settings.shape_settings = environment_setup.shape.spherical(surface_radius)
 
         body_settings.add_empty_settings(probe_name)
-        if consider_srp:
-            mass = bodies.get(probe_name).mass
-            body_settings.get(probe_name).rigid_body_settings = (
-                environment_setup.rigid_body.constant_rigid_body_properties(
-                    mass=mass,
-                )
-            )
-            body_settings.get(probe_name).radiation_pressure_target_settings = (
-                environment_setup.radiation_pressure.cannonball_radiation_target(
-                    reference_area=reference_area_srp,
-                    radiation_pressure_coefficient=srp_coeff,
-                    per_source_occulting_bodies={
-                        "Sun": [central_body_name]
-                    }
-                )
-            )
         bodies_estimation = environment_setup.create_system_of_bodies(body_settings)
         for observer_name in observer_models:
             bodies_estimation.add_body(
@@ -1277,10 +1284,7 @@ def IOD_N_Gooding(
                     maximum_order=maximum_order_to_estimate
                 )
             ],
-            "Sun": [propagation_setup.acceleration.point_mass_gravity()] if not consider_srp else [
-                propagation_setup.acceleration.point_mass_gravity(),
-                propagation_setup.acceleration.radiation_pressure(),
-            ],
+            "Sun": [propagation_setup.acceleration.point_mass_gravity()],
         }
 
         acceleration_models = propagation_setup.create_acceleration_models(
@@ -1322,8 +1326,6 @@ def IOD_N_Gooding(
         estimate_sine_block = estimate_cosine_block and maximum_order_to_estimate >= 1
 
         parameter_settings = parameters_setup.initial_states(propagator_settings, bodies_estimation)
-        if consider_srp:
-            parameter_settings += [parameters_setup.radiation_pressure_coefficient(probe_name)]
         if estimate_cosine_block:
             parameter_settings += [parameters_setup.spherical_harmonics_c_coefficients(
                 central_body_name,
@@ -1398,8 +1400,6 @@ def IOD_N_Gooding(
         inverse_apriori_covariance_per_type = {
             parameters_setup.EstimatableParameterTypes.initial_body_state_type:
                 lambda: np.array([250.0]*3 + [0.2]*3)**-2,  # m and m/s
-            parameters_setup.EstimatableParameterTypes.radiation_pressure_coefficient_type:
-                lambda: [0.2**-2],
             parameters_setup.EstimatableParameterTypes
                 .spherical_harmonics_cosine_coefficient_block_type:
                 lambda: apriori_cosine_sigmas**-2.0,
@@ -1509,6 +1509,9 @@ def IOD_N_Gooding(
             refined_rms_per_candidate_per_arc.setdefault(arc_label, {})[candidate_name] = (
                 candidate_rms
             )
+            refined_states_per_candidate_per_arc.setdefault(arc_label, {})[candidate_name] = (
+                np.asarray(candidate_output.final_parameters[:6])
+            )
             if candidate_rms < best_rms:
                 estimation_output, best_rms = candidate_output, candidate_rms
                 refinement_candidate_per_arc[arc_label] = candidate_name
@@ -1551,9 +1554,8 @@ def IOD_N_Gooding(
         print(f"Final residuals std for probe {probe_name}: {np.std(estimation_output.final_residuals)}")
         print(f"Formal error for probe {probe_name}: {estimation_output.formal_errors[:6]}")
 
-        # Re-evaluate the eclipse fraction on the refined trajectory: the value used
-        # for the SRP decision above comes from the Keplerian Gooding solution, and it
-        # is what the caller gets back in the IOD_Result.
+        # Re-evaluate the eclipse fraction on the refined trajectory, the one the caller gets
+        # back in the IOD_Result; the value above comes from the Keplerian Gooding solution.
         propagator_settings.initial_states = estimation_output.final_parameters[:6]
         refined_state_history = simulator.create_dynamics_simulator(
             bodies_estimation, propagator_settings
@@ -1613,6 +1615,7 @@ def IOD_N_Gooding(
         patched_lambert_states_per_arc=patched_lambert_states_per_arc,
         refinement_candidate_per_arc=refinement_candidate_per_arc,
         refined_rms_per_candidate_per_arc=refined_rms_per_candidate_per_arc,
+        refined_states_per_candidate_per_arc=refined_states_per_candidate_per_arc,
         percentage_of_eclipse_per_arc=percentage_of_eclipse_per_arc,
         gooding_residuals_per_arc=gooding_residuals_per_arc
     )

@@ -71,6 +71,7 @@ from NABOO.estimation.initial_orbit_determination import (
 from NABOO.simulation.observation_simulators import SimpleCameraPixelsSimulator
 from NABOO.simulation.simulation_inputs import (
     create_optical_arcs_propagator,
+    get_maximum_reachable_radius,
     get_rnd_kaula_coeff_matrices,
     get_rnd_surface_initial_states,
 )
@@ -125,6 +126,8 @@ TARGET_MASS = 0.2 # kg
 N_OBSERVERS = 1
 N_TARGETS = 100
 TIME_BETWEEN_TARGETS = 150.111111 # seconds
+TARGET_LAUNCH_ALTITUDE = 5 # m
+TARGET_MAXIMUM_LAUNCH_SPEED = 0.9 # fraction of the escape velocity at the surface
 TIME_UNTIL_FIRST_TARGET_LAUNCH = 10.0 # seconds, due to interpolation errors
 OBSERVER_ANGULAR_SEPARATION = 20.0 # degrees of true anomaly between consecutive observers
 OBSERVER_SEMI_MAJOR_AXIS = 4000 # m
@@ -135,7 +138,7 @@ OBSERVER_LONGITUDE_OF_ASCENDING_NODE = 164 # degrees
 OBSERVER_FIRST_TRUE_ANOMALY = 111 # degrees
 
 # Simulation settings
-SEED = 2026
+SEED = 42
 GRAVITY_FIELD_SEED = 2003
 RNG = np.random.default_rng(SEED)
 SIM_START = DateTime(2026, 4, 14 , 12, 0, 0).to_epoch()
@@ -195,6 +198,12 @@ PHASE_I_FAIL_ITERATIONS = 4
 
 # Phase - II
 PHASE_II_MAX_ITERATIONS = 15
+
+# Phase - III, re-admitting removed arcs from their final range-scan states
+PHASE_III = False
+PHASE_III_MAX_ITERATIONS = 15
+PHASE_III_SKIP_SCAN_FLAGGED_ARCS = True # ambiguous or high chi-squared in the final range scan
+PHASE_III_SKIP_ILL_CONDITIONED_ARCS = True
 
 # Plotting and reporting
 TRUE_TO_FORMAL_ERROR_RATIO_THRESHOLD = 10.0
@@ -445,13 +454,13 @@ escape_velocity = np.sqrt(2 * gravitational_parameter / small_body_radius)
 target_initial_states = {target: target_initial_state
 for target, target_initial_state in zip(target_list, get_rnd_surface_initial_states(
     number_of_initial_states=N_TARGETS,
-    surface_radius=small_body_radius + 5, # m
+    surface_radius=small_body_radius + TARGET_LAUNCH_ALTITUDE, # m
     latitude_range=(-90, 90), # degrees
     longitude_range=(-180, 180), # degrees
     speed_mean=0.1, # m/s
     speed_std=0.03, # m/s
     speed_min = 0.02,
-    speed_max = 0.9 * escape_velocity, # m/s
+    speed_max = TARGET_MAXIMUM_LAUNCH_SPEED * escape_velocity, # m/s
     flight_path_angle_range=(30, 90), # degrees
     seed=SEED+2,
     first_obs_visible=True,
@@ -729,12 +738,15 @@ if IOD_RUN:
         maximum_order_to_estimate = IOD_MAX_ORDER_TO_ESTIMATE,
         initial_guess_J2 = J2_GUESS,
         use_triangulated_endpoints = True,
-        reference_area_srp = SRP_REFERENCE_AREA,
-        srp_coeff = SRP_COEFFICIENT,
         kaula_K_zonal = KAULA_ZONAL,
         kaula_K_rms = KAULA_RMS,
         kaula_alpha_rms = KAULA_ALPHA_RMS,
         kaula_alpha_zonal = KAULA_ALPHA_ZONAL,
+        maximum_radius = get_maximum_reachable_radius(
+            gravitational_parameter_IOD.estimated_gravitational_parameter,
+            small_body_radius + TARGET_LAUNCH_ALTITUDE,
+            TARGET_MAXIMUM_LAUNCH_SPEED * escape_velocity,
+        ),
         seed_from_previous_arc=True,
         patched_segment_length = IOD_PATCHED_SEGMENT_LENGTH,
         patched_sigma_dv = IOD_PATCHED_SIGMA_DV,
@@ -1828,8 +1840,8 @@ if SIMULATE_ESTIMATION:
 
 
     print(
-        f"Range-basin scan: {len(range_scan.ambiguous_arcs)} ambiguous, "
-        f"{len(range_scan.failed_arcs)} failed, {len(arcs_with_large_chi)} with high chi "
+        f"Range-basin scan: {len(final_range_scan.ambiguous_arcs)} ambiguous, "
+        f"{len(final_range_scan.failed_arcs)} failed, {len(arcs_with_large_chi)} with high chi "
     )
     print("Arcs to remove next run:")
     for arc_id in arcs_to_remove_next_run:

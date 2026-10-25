@@ -90,6 +90,34 @@ def get_rnd_surface_initial_states(
 
     return initial_states
 
+def get_maximum_reachable_radius(
+    gravitational_parameter: float,
+    launch_radius: float,
+    maximum_launch_speed: float,
+    energy_margin: float = 0.1,
+) -> float:
+    """Farthest distance from the central body that a probe launched from `launch_radius` at
+    no more than `maximum_launch_speed` can reach under point-mass gravity, climbing straight up
+    until its kinetic energy is spent.
+
+    Args:
+        gravitational_parameter: Gravitational parameter of the central body.
+        launch_radius: Distance of the launch point from the body centre [m].
+        maximum_launch_speed: Launch speed cap [m/s].
+        energy_margin: Fraction of the launch energy's magnitude added to it, for the forces
+            the point mass leaves out (higher harmonics, radiation pressure).
+
+    Raises:
+        ValueError: If the launch speed cap reaches escape, so no radius bounds the probes.
+    """
+    allowed_energy = (
+        0.5 * maximum_launch_speed**2 - gravitational_parameter / launch_radius
+    ) * (1 - energy_margin)
+    if allowed_energy >= 0:
+        raise ValueError("The launch speed cap reaches escape: the probes are not bounded.")
+    return -gravitational_parameter / allowed_energy
+
+
 def get_rnd_kaula_coeff_matrices(
     max_degree: int,
     max_order: int,

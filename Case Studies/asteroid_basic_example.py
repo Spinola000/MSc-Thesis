@@ -537,7 +537,6 @@ results_N_Gooding_IOD = IOD_N_Gooding(
     R_small_body,
     enable_occlusion_penalty=True,
     maximum_gooding_duration=10000.0,
-    reference_area_srp=reference_area,
     initial_guess_J2=-0.019,
     estimate_spherical_harmonics=True,
     maximum_degree_to_estimate=3,

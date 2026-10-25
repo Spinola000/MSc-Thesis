@@ -65,6 +65,7 @@ from NABOO.estimation.initial_orbit_determination import (
 from NABOO.simulation.observation_simulators import SimpleCameraPixelsSimulator
 from NABOO.simulation.simulation_inputs import (
     create_optical_arcs_propagator,
+    get_maximum_reachable_radius,
     get_rnd_kaula_coeff_matrices,
     get_rnd_surface_initial_states,
 )
@@ -130,6 +131,8 @@ RNG = np.random.default_rng(SEED)
 SIM_START = DateTime(2026, 4, 14 , 12, 0, 0).to_epoch()
 SIM_MIN_DURATION = 24 * 3600 # seconds (Simulation can continue past if targets stay alive)
 TIME_BETWEEN_TARGETS = 150.111111 # seconds
+TARGET_LAUNCH_ALTITUDE = 5 # m
+TARGET_MAXIMUM_LAUNCH_SPEED = 0.9 # fraction of the escape velocity at the surface
 TIME_UNTIL_FIRST_TARGET_LAUNCH = 10.0 # seconds, due to interpolation errors
 MIN_NUMBER_OF_OBSERVATIONS = 50
 TIME_BETWEEN_OBSERVATIONS = 10.0 # seconds
@@ -485,13 +488,13 @@ def run_case(case: CaseDefinition):
     target_initial_states = {target: target_initial_state
     for target, target_initial_state in zip(target_list, get_rnd_surface_initial_states(
         number_of_initial_states=n_targets,
-        surface_radius=small_body_radius + 5, # m
+        surface_radius=small_body_radius + TARGET_LAUNCH_ALTITUDE, # m
         latitude_range=(-90, 90), # degrees
         longitude_range=(-180, 180), # degrees
         speed_mean=0.1, # m/s
         speed_std=0.03, # m/s
         speed_min = 0.02,
-        speed_max = 0.9 * escape_velocity, # m/s
+        speed_max = TARGET_MAXIMUM_LAUNCH_SPEED * escape_velocity, # m/s
         flight_path_angle_range=(30, 90), # degrees
         seed=SEED+2,
         first_obs_visible=True,
@@ -733,12 +736,15 @@ def run_case(case: CaseDefinition):
             maximum_order_to_estimate = IOD_MAX_ORDER_TO_ESTIMATE,
             initial_guess_J2 = IOD_INITIAL_GUESS_J2,
             use_triangulated_endpoints = True,
-            reference_area_srp = SRP_REFERENCE_AREA,
-            srp_coeff=SRP_COEFFICIENT,
             kaula_K_zonal = KAULA_ZONAL,
             kaula_K_rms = KAULA_RMS,
             kaula_alpha_rms = KAULA_ALPHA_RMS,
             kaula_alpha_zonal = KAULA_ALPHA_ZONAL,
+            maximum_radius = get_maximum_reachable_radius(
+                gravitational_parameter_IOD.estimated_gravitational_parameter,
+                small_body_radius + TARGET_LAUNCH_ALTITUDE,
+                TARGET_MAXIMUM_LAUNCH_SPEED * escape_velocity,
+            ),
         )
 
         fig, _ = plot_IOD_errors_per_arc_length(
