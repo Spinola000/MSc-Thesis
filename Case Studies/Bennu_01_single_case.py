@@ -164,7 +164,7 @@ MAX_ORDER_TO_ESTIMATE = 20
 LIGHT_TIME_BUFFER = 1e-4 # seconds
 
 # Arc removal - automatic, on the conditioning of the full covariance
-CONDITIONING_THRESHOLD = 1e5
+CONDITIONING_THRESHOLD = 1e6
 
 # Arc removal - range-basin scan at the end of the run, printed for the next run: arcs that are
 # ambiguous, cannot be fitted, or need a radiation pressure coefficient outside this range
