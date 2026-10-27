@@ -50,6 +50,7 @@ from NABOO.data_processing.data_handling import (
 from NABOO.data_processing.plotting import plot_IOD_errors_per_arc_length
 from NABOO.estimation.initial_orbit_determination import (
     EPOCH_TOLERANCE,
+    LIMB_MARGIN_FRACTION,
     IOD_N_Gooding,
     ProbeBehindCamera,
     estimate_gravitational_parameter_and_observer_states,
@@ -616,7 +617,8 @@ for arc_id, arc in optical_observations_manager.arc_dict.items():
             "line": line,
             "range_limit": (
                 near_side_range
-                if off_disc >= 0.05**2 * small_body_radius**2 and near_side_range > 0
+                if off_disc >= small_body_radius**2 * (1 - (1 - LIMB_MARGIN_FRACTION) ** 2)
+                and near_side_range > 0
                 else None
             ),
         }

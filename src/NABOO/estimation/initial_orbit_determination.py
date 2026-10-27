@@ -31,6 +31,13 @@ from NABOO.estimation.estimation_input import (
 # two observers take at the same instant, and deduplicates shared epochs.
 EPOCH_TOLERANCE = 1e-6
 
+# A line of sight bounds the range at the body's near side only when it passes at least this
+# fraction of the surface radius inside the limb (1.2 m for Bennu). A grazing line can clip the
+# disc through the observer ephemeris error while the probe is just behind the limb, but a wider
+# margin (1% and up tested) frees grazing arcs whose probe is in front, and those then fit a
+# wrong range at a lower RMS.
+LIMB_MARGIN_FRACTION = 0.005
+
 
 class ProbeBehindCamera(Exception):
     """A trial trajectory places the probe behind an observer's camera (z <= 0)."""
@@ -496,7 +503,9 @@ def patched_lambert_initial_state(
     cos_alpha = np.einsum("ij,ij->i", knot_lines, -knot_positions) / position_norms
     off_disc = surface_radius**2 - position_norms**2 * (1 - cos_alpha**2)
     rho_seed = position_norms * cos_alpha - np.sqrt(np.maximum(0, off_disc))
-    upper = np.where(off_disc >= (0.05 * surface_radius) ** 2, rho_seed, 1e5)
+    upper = np.where(
+        off_disc >= surface_radius**2 * (1 - (1 - LIMB_MARGIN_FRACTION) ** 2), rho_seed, 1e5
+    )
     lower = np.ones(knots.size)
     rho_seed = np.clip(rho_seed, lower + 1e-3, upper - 1e-3)
 
@@ -942,15 +951,15 @@ def IOD_N_Gooding(
 
         rhos = np.empty(2)
         limits_rho = [None, None]
-        
-        SURFACE_DISTANCE_TOLERANCE = 0.05
+
         for k, (position, line) in enumerate(((initial_position, initial_line),
                                               (final_position, final_line))):
             position_norm = np.linalg.norm(position)
             alpha = np.arccos(np.dot(line, -position) / position_norm)
             off_disc = surface_radius**2 - position_norm**2 * np.sin(alpha)**2
             rhos[k] = position_norm * np.cos(alpha) - np.sqrt(max(0, off_disc))
-            if off_disc >= SURFACE_DISTANCE_TOLERANCE**2 * surface_radius**2 and rhos[k] > 0:
+            if (off_disc >= surface_radius**2 * (1 - (1 - LIMB_MARGIN_FRACTION) ** 2)
+                    and rhos[k] > 0):
                 limits_rho[k] = rhos[k]
 
         # Surface departure pins the initial range only for the probe's first detection;

@@ -176,6 +176,14 @@ ARCS_TO_REMOVE_CORR: list[str] = [
 ARCS_TO_REMOVE_IOD_STAB: list[str] = [
 ]
 ARCS_TO_REMOVE_HIGH_RES: list[str] = [
+    'Arc 6: (Probe-006 -> Observer-1 (Camera))',
+    'Arc 9: (Probe-009 -> Observer-1 (Camera))',
+    'Arc 33: (Probe-033 -> Observer-1 (Camera))',
+    'Arc 36: (Probe-035 -> Observer-1 (Camera))',
+    'Arc 76: (Probe-071 -> Observer-1 (Camera))',
+    'Arc 69: (Probe-066 -> Observer-1 (Camera))',
+    'Arc 101: (Probe-052 -> Observer-1 (Camera))',
+    'Arc 111: (Probe-054 -> Observer-1 (Camera))',
 ]
 # IOD settings
 IOD_INITIAL_GUESS_GRAVITATIONAL_PARAMETER = 3.0 # m^3/s^2
