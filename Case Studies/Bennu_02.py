@@ -1005,4 +1005,24 @@ fig, ax = plot_coefficient_SNR_per_number_of_observers(
     maximum_order=MAX_ORDER_TO_ESTIMATE,
 )
 
+fig, ax = plot_coefficient_SNR_per_number_of_observers(
+    cov_indices_per_observer_count,
+    cov_formal_errors_per_observer_count,
+    truth_parameters = truth_parameters_per_observer_count,
+    central_body_name=SMALL_BODY_NAME,
+    coefficient=("cosine", 10, 0),
+    maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+    maximum_order=MAX_ORDER_TO_ESTIMATE,
+)
+
+fig, ax = plot_coefficient_SNR_per_number_of_observers(
+    cov_indices_per_observer_count,
+    cov_formal_errors_per_observer_count,
+    truth_parameters = truth_parameters_per_observer_count,
+    central_body_name=SMALL_BODY_NAME,
+    coefficient=("cosine", 20, 0),
+    maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+    maximum_order=MAX_ORDER_TO_ESTIMATE,
+)
+
 # %%
