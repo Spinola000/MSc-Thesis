@@ -34,7 +34,7 @@ def get_rnd_surface_initial_states(
     heading_angle_range: tuple[float, float] = (0, 360),
     seed: int|None = None,
     first_obs_visible: bool = False,
-    sensor_size: tuple[float, float]|None = None,
+    sensor_size: tuple[float, float]|list[tuple[float, float]]|None = None,
     list_of_observers: list[Body] = [],
     initial_times: list[float]|None = None
 ) -> list[np.ndarray]:
@@ -44,6 +44,9 @@ def get_rnd_surface_initial_states(
         raise ValueError("Initial times must be provided if first_obs_visible is True")
     if first_obs_visible and sensor_size is None:
         raise ValueError("Sensor size must be provided if first_obs_visible is True")
+    # One sensor size for all observers, or one per observer in list_of_observers order
+    if first_obs_visible and np.ndim(sensor_size) == 1:
+        sensor_size = [sensor_size] * len(list_of_observers)
     rand_gen = rnd.default_rng(seed)
     initial_states = []
     for i in range(number_of_initial_states):
@@ -67,7 +70,7 @@ def get_rnd_surface_initial_states(
             if not first_obs_visible:
                 initial_state_accepted = True
             else:
-                for observer in list_of_observers:
+                for observer, observer_sensor_size in zip(list_of_observers, sensor_size):
                     camera = list(observer.system_models.camera_dict.values())[0]
                     observer_pos = observer.ephemeris.cartesian_position(initial_times[i])
                     pos = initial_state[:3]
@@ -77,9 +80,9 @@ def get_rnd_surface_initial_states(
                     camera_observation = camera.calculateObservableBodyFixedPosition(rel_pos_body_fixed)
                     if (
                             camera_observation[0] > 0 and
-                            camera_observation[0] < sensor_size[0] and
+                            camera_observation[0] < observer_sensor_size[0] and
                             camera_observation[1] > 0 and
-                            camera_observation[1] < sensor_size[1] and
+                            camera_observation[1] < observer_sensor_size[1] and
                             np.dot(pos[:3], observer_pos) > 0 # Target on observer side of asteroid
                         ):
                         initial_state_accepted = True

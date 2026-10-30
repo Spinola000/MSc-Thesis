@@ -461,7 +461,7 @@ def patched_lambert_initial_state(
     surface_radius: float,
     segment_length: float,
     sigma_dv: float,
-    pixel_noise: float,
+    pixel_noise: float | np.ndarray,
 ) -> np.ndarray | None:
     """Departure state at the first observation from a patched-Lambert range fit.
 
@@ -479,7 +479,8 @@ def patched_lambert_initial_state(
         surface_radius: Radius of the central body, for the range seeds and bounds.
         segment_length: Target knot spacing [s]. A tail shorter than half of it is merged.
         sigma_dv: 1-sigma velocity discontinuity at a knot [m/s].
-        pixel_noise: 1-sigma pixel noise [px], weighting the pixel residuals.
+        pixel_noise: 1-sigma pixel noise [px], weighting the pixel residuals; one value, or
+            one per observation (n,).
 
     Returns:
         The (6,) state at the first observation, or None if the fit fails.
@@ -559,7 +560,8 @@ def patched_lambert_initial_state(
                 )
         kinks = [segments[j][2] - segments[j + 1][1] for j in range(n_segments - 1)]
         stacked = np.concatenate(
-            [pixel_residuals.ravel() / pixel_noise] + [np.ravel(kinks) / sigma_dv]
+            [(pixel_residuals / np.reshape(pixel_noise, (-1, 1))).ravel()]
+            + [np.ravel(kinks) / sigma_dv]
         )
         return stacked if np.all(np.isfinite(stacked)) else np.full(n_residuals, 1e3)
 
@@ -593,6 +595,7 @@ def gooding_pixel_residuals(
     skipped_observations: set[tuple[str, int]],
     enable_occlusion_penalty: bool = False,
     occlusion_penalty_weight: float = 100.0,
+    pixel_scale_per_observer: dict[str, float] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Departure state at the initial anchor and the stacked pixel residuals of the Lambert
     arc between two anchor positions, the cost `IOD_N_Gooding` minimises over the ranges.
@@ -609,6 +612,8 @@ def gooding_pixel_residuals(
         skipped_observations: (observer, index) pairs left out of the residuals: an anchor
             placed on its own line of sight reprojects onto it, so its residual is zero.
         enable_occlusion_penalty, occlusion_penalty_weight: See `IOD_N_Gooding`.
+        pixel_scale_per_observer: Per observer, a factor on its pixel residuals (before the
+            occlusion penalty), to weight noisier cameras down. None (default) leaves all at 1.
 
     Raises:
         ProbeBehindCamera: If the arc puts the probe behind a camera.
@@ -679,6 +684,8 @@ def gooding_pixel_residuals(
                             r_height - cos_sep * pos_norm
                         ) / r_height
             pixel_residual = observation - obs["pixels"][k]
+            if pixel_scale_per_observer is not None:
+                pixel_residual = pixel_residual * pixel_scale_per_observer[name]
             # Lengthen along its own direction so the norm grows by exactly the penalty
             occlusion_penalty = max(0.0, occlusion_penalty)
             residual_norm = np.linalg.norm(pixel_residual)
@@ -711,7 +718,7 @@ def IOD_N_Gooding(
         kaula_alpha_zonal: float = 2.08,
         assume_surface_departure: bool = False,
         use_triangulated_endpoints: bool = False,
-        pixel_noise: float = 0.1,
+        pixel_noise: float | dict[str, float] = 0.1,
         maximum_depth_sigma: float = 1.0,
         surface_departure_over_triangulation: bool = False,
         seed_from_previous_arc: bool = True,
@@ -789,8 +796,10 @@ def IOD_N_Gooding(
             qualify the Gauss-Newton solve is skipped entirely; if one does, only the free
             end is optimised. Falls back to the estimated range when the geometry is too
             weak (see maximum_depth_sigma).
-        pixel_noise: Measurement noise [px, 1-sigma] used to size the triangulation depth
-            uncertainty. Only used when use_triangulated_endpoints is True.
+        pixel_noise: Measurement noise [px, 1-sigma], one value or one per observer name. Sizes
+            the triangulation depth uncertainty and weights the patched-Lambert residuals. Per
+            observer, it also weights the Gooding residuals relative to the least noisy camera,
+            so the Gooding RMS stays in that camera's pixels.
         maximum_depth_sigma: Largest tolerated 1-sigma depth uncertainty [m] of a
             triangulated endpoint. Beyond this the endpoint is estimated as a range
             instead. Only used when use_triangulated_endpoints is True.
@@ -843,6 +852,15 @@ def IOD_N_Gooding(
             "rotation_model": observer_body.rotation_model,
             "ephemeris": observer_body.ephemeris,
         }
+
+    if isinstance(pixel_noise, dict):
+        pixel_noise_per_observer = pixel_noise
+        pixel_scale_per_observer = {
+            name: min(pixel_noise.values()) / noise for name, noise in pixel_noise.items()
+        }
+    else:
+        pixel_noise_per_observer = dict.fromkeys(observer_models, pixel_noise)
+        pixel_scale_per_observer = None
 
     # Latest solution per probe, with the refinement environment it was estimated in
     previous_solution_per_probe = {}
@@ -988,12 +1006,14 @@ def IOD_N_Gooding(
                 point, min_eigenvalue = triangulate_lines_of_sight(lines, positions)
                 if point is None or np.linalg.norm(point) <= surface_radius:
                     return None
-                focal_px = min(
-                    np.min(np.diag(observer_models[name]["camera"].focal_lengths))
+                # Worst angular precision among the cameras involved
+                sigma_angular = max(
+                    pixel_noise_per_observer[name]
+                    / np.min(np.diag(observer_models[name]["camera"].focal_lengths))
                     for name in set(names)
                 )
                 depth_sigma = triangulation_depth_sigma(
-                    point, positions, pixel_noise / focal_px, min_eigenvalue
+                    point, positions, sigma_angular, min_eigenvalue
                 )
                 return point if depth_sigma <= maximum_depth_sigma else None
 
@@ -1043,6 +1063,7 @@ def IOD_N_Gooding(
             ),
             enable_occlusion_penalty=enable_occlusion_penalty,
             occlusion_penalty_weight=occlusion_penalty_weight,
+            pixel_scale_per_observer=pixel_scale_per_observer,
         )
 
         def solve_from(initial_rhos):
@@ -1179,6 +1200,10 @@ def IOD_N_Gooding(
                     )
                     for name, obs in observations_per_observer.items()
                 ])
+            merged_pixel_noise = np.concatenate([
+                np.full(obs["times"].size, pixel_noise_per_observer[name])
+                for name, obs in observations_per_observer.items()
+            ])
             order = np.argsort(merged["times"], kind="stable")
             patched_state = patched_lambert_initial_state(
                 {field: values[order] for field, values in merged.items()},
@@ -1186,7 +1211,7 @@ def IOD_N_Gooding(
                 surface_radius,
                 patched_segment_length,
                 patched_sigma_dv,
-                pixel_noise,
+                merged_pixel_noise[order],
             )
             if patched_state is not None:
                 candidate_states["patched Lambert"] = patched_state

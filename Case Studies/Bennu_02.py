@@ -49,6 +49,7 @@ from NABOO.estimation.estimation_input import (
     get_kaula_rule_coefficients,
     get_kaula_signal_values,
 )
+from NABOO.estimation.initial_orbit_determination import is_in_eclipse
 from NABOO.simulation.observation_simulators import SimpleCameraPixelsSimulator
 from NABOO.simulation.simulation_inputs import (
     create_optical_arcs_propagator,
@@ -91,12 +92,21 @@ STD_KAULA_RMS = 0.005
 KAULA_ALPHA_RMS = 2.01
 STD_KAULA_ALPHA_RMS = 0.12
 
-# Camera properties
-SENSOR_SIZE = (2592, 2192)
-PIXEL_SIZE = 6.5e-3 # mm
-FOCAL_LENGTH_MM = 85 # mm
-FOCAL_LENGTHS = (FOCAL_LENGTH_MM/PIXEL_SIZE, FOCAL_LENGTH_MM/PIXEL_SIZE) # px
-OPTICAL_CENTER = (1296.0, 1096.0) # px
+# Camera properties - the first observer carries the primary camera, all others the secondary
+PRIMARY_CAMERA = {
+    "sensor_size": (2592, 2192), # px
+    "pixel_size": 6.5e-3, # mm
+    "focal_length": 85, # mm
+    "optical_center": (1296.0, 1096.0), # px
+    "noise_std": 0.1, # px
+}
+SECONDARY_CAMERA = {
+    "sensor_size": (2592, 2192), # px
+    "pixel_size": 6.5e-3, # mm
+    "focal_length": 85, # mm
+    "optical_center": (1296.0, 1096.0), # px
+    "noise_std": 0.1, # px
+}
 
 # Optical target properties
 SRP_COEFFICIENT = 1.2
@@ -122,7 +132,6 @@ TIME_UNTIL_FIRST_TARGET_LAUNCH = 10.0 # seconds, due to interpolation errors
 MIN_NUMBER_OF_OBSERVATIONS = 50
 TIME_BETWEEN_OBSERVATIONS = 10.0 # seconds
 TIME_BETWEEN_CARTESIAN_OBSERVATIONS = 10.0 * 60 # seconds
-OPTICAL_NOISE_STD = 0.1 # px
 CARTESIAN_NOISE_STD = 5.0 # m
 MAX_DEGREE = 20
 MAX_ORDER = 20
@@ -173,6 +182,7 @@ def parameter_set_creator(
     propagator_settings_object: propagation_setup.propagator.PropagatorSettings,
     system_of_bodies: environment.SystemOfBodies,
     optical_observations_manager_object: OpticalObservationCollectionManager,
+    eclipse_fraction_per_arc: dict[str, float],
 ):
     parameter_settings = parameters_setup.initial_states(
         propagator_settings_object,
@@ -196,8 +206,15 @@ def parameter_set_creator(
             maximum_order=MAX_ORDER_TO_ESTIMATE,
         )]
     if ESTIMATE_SRP:
+        # A probe shadowed over every arc has a zero Cr partial, which makes the covariance singular
+        lit_bodies = {
+            arc.observed_body
+            for arc_id, arc in optical_observations_manager_object.arc_dict.items()
+            if eclipse_fraction_per_arc[arc_id] < 1.0
+        }
         for body in optical_observations_manager_object.all_observed_bodies:
-            parameter_settings += [parameters_setup.radiation_pressure_coefficient(body)]
+            if body in lit_bodies:
+                parameter_settings += [parameters_setup.radiation_pressure_coefficient(body)]
     return parameters_setup.create_parameter_set(
         parameter_settings,
         system_of_bodies,
@@ -352,16 +369,10 @@ def run_case(case: CaseDefinition):
     )
 
     # Observer settings
-    camera_settings = [environment_setup.vehicle_systems.pinhole_camera(
-        camera_name = "Camera",
-        boresight_euler_angles=np.array([
-            np.deg2rad(0), #RA
-            np.deg2rad(0), #DEC
-            np.deg2rad(0), #Twist
-        ]),
-        focal_lengths=FOCAL_LENGTHS,
-        optical_center=OPTICAL_CENTER,
-    )]
+    camera_per_observer = {
+        observer: PRIMARY_CAMERA if i == 0 else SECONDARY_CAMERA
+        for i, observer in enumerate(observer_list)
+    }
 
     observer_initial_states = {}
     for i, observer in enumerate(observer_list):
@@ -372,7 +383,18 @@ def run_case(case: CaseDefinition):
             SIM_MIN_DURATION, TIME_BETWEEN_TARGETS * (n_targets - 1) + 2 * 3600
         )
 
-        observer_settings.camera_settings = camera_settings
+        camera = camera_per_observer[observer]
+        focal_length_px = camera["focal_length"] / camera["pixel_size"]
+        observer_settings.camera_settings = [environment_setup.vehicle_systems.pinhole_camera(
+            camera_name = "Camera",
+            boresight_euler_angles=np.array([
+                np.deg2rad(0), #RA
+                np.deg2rad(0), #DEC
+                np.deg2rad(0), #Twist
+            ]),
+            focal_lengths=(focal_length_px, focal_length_px),
+            optical_center=camera["optical_center"],
+        )]
 
         obs_angular_separation = case.observer_angular_separation
         observer_initial_states[observer] = keplerian_to_cartesian_elementwise(
@@ -455,7 +477,7 @@ def run_case(case: CaseDefinition):
         flight_path_angle_range=(30, 90), # degrees
         seed=SEED+2,
         first_obs_visible=True,
-        sensor_size=SENSOR_SIZE,
+        sensor_size=[camera["sensor_size"] for camera in camera_per_observer.values()],
         list_of_observers=[bodies.get(observer) for observer in observer_list],
         initial_times=list(target_initial_times.values()),
     ))}
@@ -587,30 +609,30 @@ def run_case(case: CaseDefinition):
 
     ## Get simulated observations
     original_simulated_observations = camera_pixels_simulator.simulate_observations(
-        noise_level = OPTICAL_NOISE_STD,
+        noise_level = {
+            observer: camera["noise_std"] for observer, camera in camera_per_observer.items()
+        },
         time_between_observations = TIME_BETWEEN_OBSERVATIONS,
-        camera_sensor_size = SENSOR_SIZE,
+        camera_sensor_size = {
+            observer: camera["sensor_size"] for observer, camera in camera_per_observer.items()
+        },
         noise_level_observer_positions = CARTESIAN_NOISE_STD,
         observation_times_buffer = LIGHT_TIME_BUFFER,
         time_between_position_observations = TIME_BETWEEN_CARTESIAN_OBSERVATIONS
     )
 
-    pixels_parser = observations_processing.observation_parser(
-        observable_models_setup.model_settings.pixel_coordinates_type
-    )
-
-    cartesian_parser = observations_processing.observation_parser(
-        observable_models_setup.model_settings.position_observable_type
-    )
-
-    # Define weighting of the observations in the inversion
-    weights_per_observable = {
-        pixels_parser: OPTICAL_NOISE_STD ** -2,
-        cartesian_parser: CARTESIAN_NOISE_STD ** -2
-    }
-
-    original_simulated_observations.set_constant_weight_per_observation_parser(
-        weights_per_observable
+    # Define weighting of the observations in the inversion. The body parser also catches the
+    # observer's position observations, so those are re-weighted last.
+    for observer, camera in camera_per_observer.items():
+        original_simulated_observations.set_constant_weight(
+            camera["noise_std"] ** -2,
+            observations_processing.observation_parser(observer),
+        )
+    original_simulated_observations.set_constant_weight(
+        CARTESIAN_NOISE_STD ** -2,
+        observations_processing.observation_parser(
+            observable_models_setup.model_settings.position_observable_type
+        ),
     )
 
     # Create an observations manager object to handle the simulated observations
@@ -656,6 +678,22 @@ def run_case(case: CaseDefinition):
             )
         )
 
+    # Shadow by the small body, sampled on the true trajectory over each arc
+    eclipse_fraction_per_arc = {}
+    for arc_id, arc in optical_observations_manager.full_arc_dict.items():
+        eclipse_fraction_per_arc[arc_id] = float(np.mean([
+            is_in_eclipse(
+                bodies.get("Sun").state_in_base_frame_from_ephemeris(time)[:3],
+                bodies.get(arc.observed_body).ephemeris.cartesian_position(time),
+                small_body_radius,
+            )
+            for time in np.linspace(
+                arc.arc_start_time,
+                arc.arc_end_time,
+                int((arc.arc_end_time - arc.arc_start_time) / TIME_BETWEEN_OBSERVATIONS) + 1,
+            )
+        ]))
+
     ## Full covariance analysis phase
     full_covariance_propagator_settings = create_optical_arcs_propagator(
         optical_observations_manager=optical_observations_manager,
@@ -675,6 +713,7 @@ def run_case(case: CaseDefinition):
         full_covariance_propagator_settings,
         bodies,
         optical_observations_manager,
+        eclipse_fraction_per_arc,
     )
     # taken before the arc removal below, which reshuffles the arc indices
     full_covariance_indices = ParameterIndices.from_parameter_set(
@@ -792,6 +831,7 @@ def run_case(case: CaseDefinition):
         covariance_propagator_settings,
         bodies,
         optical_observations_manager,
+        eclipse_fraction_per_arc,
     )
     covariance_indices = ParameterIndices.from_parameter_set(
         parameters_to_estimate_covariance,
