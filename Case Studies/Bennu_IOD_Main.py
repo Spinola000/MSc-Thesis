@@ -31,6 +31,7 @@ from NABOO import DATA_DIR, OUTPUT_DIR
 from NABOO.data_processing.data_handling import (
     OpticalObservationCollectionManager,
     load_all_spice_kernels,
+    write_error_statistics_latex_table,
 )
 from NABOO.data_processing.plotting import (
     plot_arc_orbit_data_historiogram,
@@ -45,9 +46,11 @@ from NABOO.data_processing.plotting import (
 from NABOO.estimation.initial_orbit_determination import (
     IOD_N_Gooding,
     estimate_gravitational_parameter_and_observer_states,
+    pixels_to_inertial_lines_of_sight,
 )
 from NABOO.simulation.observation_simulators import SimpleCameraPixelsSimulator
 from NABOO.simulation.simulation_inputs import (
+    get_maximum_reachable_radius,
     get_rnd_kaula_coeff_matrices,
     get_rnd_surface_initial_states,
 )
@@ -78,12 +81,21 @@ STD_KAULA_RMS = 0.005
 KAULA_ALPHA_RMS = 2.01
 STD_KAULA_ALPHA_RMS = 0.12
 
-# Camera properties
-SENSOR_SIZE = (2592, 2192)
-PIXEL_SIZE = 6.5e-3 # mm
-FOCAL_LENGTH_MM = 85 # mm
-FOCAL_LENGTHS = (FOCAL_LENGTH_MM/PIXEL_SIZE, FOCAL_LENGTH_MM/PIXEL_SIZE) # px
-OPTICAL_CENTER = (1296.0, 1096.0) # px
+# Camera properties - the first observer carries the primary camera, all others the secondary
+PRIMARY_CAMERA = {
+    "sensor_size": (2592, 2192), # px
+    "pixel_size": 6.5e-3, # mm
+    "focal_length": 85, # mm
+    "optical_center": (1296.0, 1096.0), # px
+    "noise_std": 0.1, # px
+}
+SECONDARY_CAMERA = {
+    "sensor_size": (2000, 2000), # px
+    "pixel_size": 3.5e-3, # mm
+    "focal_length": 5.76, # mm
+    "optical_center": (1000, 1000), # px
+    "noise_std": 1.0, # px
+}
 
 # Optical target properties
 SRP_COEFFICIENT = 1.2
@@ -91,9 +103,11 @@ SRP_REFERENCE_AREA = np.pi * 0.03**2 # m^2
 TARGET_MASS = 0.2 # kg
 
 # Case geometry
-N_OBSERVERS = 1
+N_OBSERVERS = 2
 N_TARGETS = 500
 TIME_BETWEEN_TARGETS = 150.111111 # seconds
+TARGET_LAUNCH_ALTITUDE = 5 # m
+TARGET_MAXIMUM_LAUNCH_SPEED = 0.9 # fraction of the escape velocity at the surface
 TIME_UNTIL_FIRST_TARGET_LAUNCH = 10.0 # seconds, due to interpolation errors
 OBSERVER_ANGULAR_SEPARATION = 20.0 # degrees of true anomaly between consecutive observers
 OBSERVER_SEMI_MAJOR_AXIS = 4000 # m
@@ -104,7 +118,7 @@ OBSERVER_LONGITUDE_OF_ASCENDING_NODE = 164 # degrees
 OBSERVER_FIRST_TRUE_ANOMALY = 111 # degrees
 
 # Simulation settings
-SEED = 2026
+SEED = 42
 GRAVITY_FIELD_SEED = 42
 RNG = np.random.default_rng(SEED)
 SIM_START = DateTime(2026, 4, 14 , 12, 0, 0).to_epoch()
@@ -112,7 +126,6 @@ SIM_MIN_DURATION = 24 * 3600 # seconds (Simulation can continue past if targets 
 MIN_NUMBER_OF_OBSERVATIONS = 50
 TIME_BETWEEN_OBSERVATIONS = 10.0 # seconds
 TIME_BETWEEN_CARTESIAN_OBSERVATIONS = 10.0 * 60 # seconds
-OPTICAL_NOISE_STD = 0.1 # px
 CARTESIAN_NOISE_STD = 5.0 # m
 MAX_DEGREE = 20
 MAX_ORDER = 20
@@ -125,9 +138,10 @@ IOD_MAX_ORDER_TO_ESTIMATE = 4
 IOD_MAXIMUM_GOODING_DURATION = 1e5 # seconds
 IOD_OCCLUSION_PENALTY_WEIGHT = 1e2
 IOD_OBSERVER_STATE_PERTURBATION = [5, 5, 5, 0.01, 0.01, 0.01] # m and m/s
-IOD_RESIDUAL_LIMIT = 1.5 # px, refined residual std above which the single case drops an arc
-IOD_PATCHED_SEGMENT_LENGTH = 400.0 # seconds, None refines the two-range Gooding state only
+IOD_RESIDUAL_LIMIT = 3 # px, refined residual std above which the single case drops an arc
+IOD_PATCHED_SEGMENT_LENGTH = 500.0 # seconds, None refines the two-range Gooding state only
 IOD_PATCHED_SIGMA_DV = 1e-4 # m/s
+IOD_INITIAL_REFINEMENT_WINDOW = 2000.0 # seconds, doubled up to the full arc; None fits it at once
 
 # Plotting
 PLOT_BOTH_LAMBERT_SOLUTIONS = True # False: only the Lambert solution the refinement kept
@@ -222,23 +236,28 @@ small_body_settings.shape_settings = environment_setup.shape.spherical(
 
 # %%
 # Environment - observers
-camera_settings = [environment_setup.vehicle_systems.pinhole_camera(
-    camera_name = "Camera",
-    boresight_euler_angles=np.array([
-        np.deg2rad(0), #RA
-        np.deg2rad(0), #DEC
-        np.deg2rad(0), #Twist
-    ]),
-    focal_lengths=FOCAL_LENGTHS,
-    optical_center=OPTICAL_CENTER,
-)]
+camera_per_observer = {
+    observer: PRIMARY_CAMERA if i == 0 else SECONDARY_CAMERA
+    for i, observer in enumerate(observer_list)
+}
 
 observer_initial_states = {}
 for i, observer in enumerate(observer_list):
     body_settings.add_empty_settings(observer)
     observer_settings = body_settings.get(observer)
 
-    observer_settings.camera_settings = camera_settings
+    camera = camera_per_observer[observer]
+    focal_length_px = camera["focal_length"] / camera["pixel_size"]
+    observer_settings.camera_settings = [environment_setup.vehicle_systems.pinhole_camera(
+        camera_name = "Camera",
+        boresight_euler_angles=np.array([
+            np.deg2rad(0), #RA
+            np.deg2rad(0), #DEC
+            np.deg2rad(0), #Twist
+        ]),
+        focal_lengths=(focal_length_px, focal_length_px),
+        optical_center=camera["optical_center"],
+    )]
 
     observer_initial_states[observer] = keplerian_to_cartesian_elementwise(
         semi_major_axis=OBSERVER_SEMI_MAJOR_AXIS, # m
@@ -313,17 +332,17 @@ escape_velocity = np.sqrt(2 * gravitational_parameter / small_body_radius)
 target_initial_states = {target: target_initial_state
 for target, target_initial_state in zip(target_list, get_rnd_surface_initial_states(
     number_of_initial_states=N_TARGETS,
-    surface_radius=small_body_radius + 5, # m
+    surface_radius=small_body_radius + TARGET_LAUNCH_ALTITUDE, # m
     latitude_range=(-90, 90), # degrees
     longitude_range=(-180, 180), # degrees
     speed_mean=0.1, # m/s
     speed_std=0.03, # m/s
     speed_min = 0.02,
-    speed_max = 0.9 * escape_velocity, # m/s
+    speed_max = TARGET_MAXIMUM_LAUNCH_SPEED * escape_velocity, # m/s
     flight_path_angle_range=(30, 90), # degrees
     seed=SEED+2,
     first_obs_visible=True,
-    sensor_size=SENSOR_SIZE,
+    sensor_size=[camera["sensor_size"] for camera in camera_per_observer.values()],
     list_of_observers=[bodies.get(observer) for observer in observer_list],
     initial_times=list(target_initial_times.values()),
 ))}
@@ -362,10 +381,20 @@ for SS_body in solar_system_bodies:
 
 # %%
 # Integrator settings - shared between all arcs
-integrator_settings_multi_arcs = propagation_setup.integrator.runge_kutta_fixed_step_size(
-    initial_time_step=50.0,
-    coefficient_set=propagation_setup.integrator.rkf_45,
-    order_to_use = propagation_setup.integrator.OrderToIntegrate.higher
+integrator_settings_multi_arcs = propagation_setup.integrator.runge_kutta_variable_step(
+    initial_time_step=1,
+    coefficient_set=propagation_setup.integrator.rkdp_87,
+    step_size_control_settings=(
+        propagation_setup.integrator.step_size_control_elementwise_scalar_tolerance(
+            1e-10,
+            1e-10,
+        )
+    ),
+    step_size_validation_settings=propagation_setup.integrator.step_size_validation(
+        minimum_step=1,
+        maximum_step=200,
+        minimum_step_size_handling=propagation_setup.integrator.set_to_minimum_step_silently,
+    ),
 )
 integrator_settings_single_arc = propagation_setup.integrator.runge_kutta_fixed_step_size(
     initial_time_step=100.0,
@@ -422,9 +451,13 @@ fig.savefig(CASE_STUDY_OUTPUT / "trajectory_3d_no_identification.svg", dpi=300)
 # %%
 # Simulate observations with the camera pixels simulator
 original_simulated_observations = camera_pixels_simulator.simulate_observations(
-    noise_level = OPTICAL_NOISE_STD,
+    noise_level = {
+        observer: camera["noise_std"] for observer, camera in camera_per_observer.items()
+    },
     time_between_observations = TIME_BETWEEN_OBSERVATIONS,
-    camera_sensor_size = SENSOR_SIZE,
+    camera_sensor_size = {
+        observer: camera["sensor_size"] for observer, camera in camera_per_observer.items()
+    },
     noise_level_observer_positions = CARTESIAN_NOISE_STD,
     observation_times_buffer = LIGHT_TIME_BUFFER,
     time_between_position_observations = TIME_BETWEEN_CARTESIAN_OBSERVATIONS
@@ -432,19 +465,17 @@ original_simulated_observations = camera_pixels_simulator.simulate_observations(
 
 # %%
 # Weight the observations in the inversion and wrap them in a manager
-pixels_parser = observations_processing.observation_parser(
-    observable_models_setup.model_settings.pixel_coordinates_type
-)
-cartesian_parser = observations_processing.observation_parser(
-    observable_models_setup.model_settings.position_observable_type
-)
-
-weights_per_observable = {
-    pixels_parser: OPTICAL_NOISE_STD ** -2,
-    cartesian_parser: CARTESIAN_NOISE_STD ** -2
-}
-original_simulated_observations.set_constant_weight_per_observation_parser(
-    weights_per_observable
+# The body parser also catches the observer's position observations, so those are re-weighted last
+for observer, camera in camera_per_observer.items():
+    original_simulated_observations.set_constant_weight(
+        camera["noise_std"] ** -2,
+        observations_processing.observation_parser(observer),
+    )
+original_simulated_observations.set_constant_weight(
+    CARTESIAN_NOISE_STD ** -2,
+    observations_processing.observation_parser(
+        observable_models_setup.model_settings.position_observable_type
+    ),
 )
 
 optical_observations_manager = OpticalObservationCollectionManager(
@@ -464,6 +495,7 @@ fig, ax = plot_kepler_deviation_per_arc(
     optical_observations_manager,
     bodies,
     central_body_name=SMALL_BODY_NAME,
+    reference_time=IOD_PATCHED_SEGMENT_LENGTH,
 )
 fig.show()
 fig.savefig(CASE_STUDY_OUTPUT / "kepler_deviation_per_arc.svg", dpi=300)
@@ -487,12 +519,17 @@ fig.show()
 fig.savefig(CASE_STUDY_OUTPUT / "pixel_coordinates.svg", dpi=300)
 
 # %%
-# True arc initial states
+# True arc initial states and mean altitude over the arc
 true_arc_initial_states = {}
+arc_mean_altitudes = {}
 for arc_id, arc in optical_observations_manager.full_arc_dict.items():
     true_arc_initial_states[arc_id] = bodies.get(arc.observed_body).ephemeris.cartesian_state(
         arc.arc_start_time
     )
+    arc_mean_altitudes[arc_id] = np.mean([
+        np.linalg.norm(bodies.get(arc.observed_body).ephemeris.cartesian_position(epoch))
+        for epoch in np.linspace(arc.arc_start_time, arc.arc_end_time, 100)
+    ]) - small_body_radius
 
 # %%
 # Initial Orbit Determination - gravitational parameter and observer states
@@ -547,15 +584,22 @@ IOD_results = IOD_N_Gooding(
     maximum_order_to_estimate = IOD_MAX_ORDER_TO_ESTIMATE,
     initial_guess_J2 = J2_GUESS,
     use_triangulated_endpoints = True,
-    reference_area_srp = SRP_REFERENCE_AREA,
-    srp_coeff = SRP_COEFFICIENT,
+    pixel_noise = {
+        observer: camera["noise_std"] for observer, camera in camera_per_observer.items()
+    },
     kaula_K_zonal = KAULA_ZONAL,
     kaula_K_rms = KAULA_RMS,
     kaula_alpha_rms = KAULA_ALPHA_RMS,
     kaula_alpha_zonal = KAULA_ALPHA_ZONAL,
+    maximum_radius = get_maximum_reachable_radius(
+        gravitational_parameter_IOD.estimated_gravitational_parameter,
+        small_body_radius + TARGET_LAUNCH_ALTITUDE,
+        TARGET_MAXIMUM_LAUNCH_SPEED * escape_velocity,
+    ),
     seed_from_previous_arc=True,
     patched_segment_length = IOD_PATCHED_SEGMENT_LENGTH,
     patched_sigma_dv = IOD_PATCHED_SIGMA_DV,
+    initial_refinement_window = IOD_INITIAL_REFINEMENT_WINDOW,
 )
 iod_run_time = time() - iod_start_time
 
@@ -648,6 +692,77 @@ fig.show()
 fig.savefig(CASE_STUDY_OUTPUT / "IOD_errors_per_arc_length.svg", dpi=300)
 
 # %%
+# IOD errors against the mean altitude of the arc, per stage
+fig, axes = plt.subplots(1, 2, figsize=(14, 6), dpi=150)
+for stage_name, stage in IOD_STAGES.items():
+    errors_per_arc = errors_per_stage[stage_name]
+    for ax, quantity in zip(axes, ("position", "velocity")):
+        ax.scatter(
+            [arc_mean_altitudes[arc_id] for arc_id in errors_per_arc],
+            [errors[quantity] for errors in errors_per_arc.values()],
+            color=stage["color"], s=20, alpha=0.7, label=stage["label"],
+        )
+axes[0].set_ylabel("Position error [m]")
+axes[1].set_ylabel("Velocity error [m/s]")
+for ax in axes:
+    ax.set_xlabel("Mean altitude over the arc [m]")
+    ax.set_yscale("log")
+    ax.grid(True, which="both", alpha=0.3)
+    ax.legend(loc="best")
+fig.suptitle("IOD errors at the arc start against the mean altitude of the arc")
+fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "IOD_errors_per_mean_altitude.svg", dpi=300)
+
+# %%
+# IOD errors against the share of the arc's observations seen outside the body's limb, against
+# the sky rather than the disc: the line of sight further from the body centre than its angular
+# radius
+percentage_outside_limb = {}
+for arc_id, arc in optical_observations_manager.full_arc_dict.items():
+    outside_limb = []
+    for observation_set in arc.observation_sets:
+        receiver = observation_set.link_definition.link_end_id(
+            observable_models_setup.links.LinkEndType.receiver
+        )
+        times = np.array([time.to_float() for time in observation_set.observation_times])
+        lines_of_sight, _ = pixels_to_inertial_lines_of_sight(
+            np.array(observation_set.list_of_observations), times,
+            bodies.get(receiver.body_name).system_models.get_camera(receiver.station_name),
+            bodies.get(receiver.body_name).rotation_model,
+        )
+        observer_positions = np.array([
+            true_observer_ephemerides[receiver.body_name].cartesian_position(time)
+            for time in times
+        ])
+        observer_distances = np.linalg.norm(observer_positions, axis=1)
+        outside_limb.append(
+            np.arccos(np.einsum("ij,ij->i", lines_of_sight, -observer_positions)
+                      / observer_distances)
+            > np.arcsin(small_body_radius / observer_distances)
+        )
+    percentage_outside_limb[arc_id] = 100 * np.mean(np.concatenate(outside_limb))
+
+fig, axes = plt.subplots(1, 2, figsize=(14, 6), dpi=150)
+refined_errors_per_arc = errors_per_stage["Refined"]
+for ax, quantity in zip(axes, ("position", "velocity")):
+    ax.scatter(
+        [percentage_outside_limb[arc_id] for arc_id in refined_errors_per_arc],
+        [errors[quantity] for errors in refined_errors_per_arc.values()],
+        color=IOD_STAGES["Refined"]["color"], s=20, alpha=0.7,
+    )
+axes[0].set_ylabel("Position error [m]")
+axes[1].set_ylabel("Velocity error [m/s]")
+for ax in axes:
+    ax.set_xlabel("Observations outside the limb, against the sky [%]")
+    ax.set_yscale("log")
+    ax.grid(True, which="both", alpha=0.3)
+fig.suptitle(
+    "Refined IOD errors at the arc start against the share of the arc seen outside the limb"
+)
+fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "IOD_errors_per_percentage_outside_limb.svg", dpi=300)
+
+# %%
 # Cumulative distribution of the IOD errors, per stage
 fig, axes = plt.subplots(1, 2, figsize=(14, 6), dpi=150)
 for stage_name, stage in IOD_STAGES.items():
@@ -709,6 +824,53 @@ if errors_per_stage["Patched Lambert"]:
     fig.savefig(CASE_STUDY_OUTPUT / "IOD_gooding_vs_patched_lambert.svg", dpi=300)
 
 # %%
+# Refinement from the Gooding state against refinement from the patched-Lambert state, per arc,
+# coloured by the one kept; on the diagonal both refinements reached the same solution
+refined_from_both = {
+    arc_id: states for arc_id, states in IOD_results.refined_states_per_candidate_per_arc.items()
+    if {"Gooding", "patched Lambert"} <= states.keys()
+}
+if refined_from_both:
+    fig, axes = plt.subplots(1, 2, figsize=(14, 6), dpi=150)
+    for ax, quantity, part, unit in zip(
+        axes, ("position", "velocity"), (slice(0, 3), slice(3, 6)), ("m", "m/s")
+    ):
+        errors = {
+            arc_id: {
+                candidate: np.linalg.norm(state[part] - true_arc_initial_states[arc_id][part])
+                for candidate, state in states.items()
+            }
+            for arc_id, states in refined_from_both.items()
+        }
+        for candidate, color in (("Gooding", "tab:blue"), ("patched Lambert", "tab:green")):
+            arcs = [
+                arc_id for arc_id in errors
+                if IOD_results.refinement_candidate_per_arc[arc_id] == candidate
+            ]
+            ax.scatter(
+                [errors[arc_id]["Gooding"] for arc_id in arcs],
+                [errors[arc_id]["patched Lambert"] for arc_id in arcs],
+                color=color, s=25, alpha=0.8, label=f"Kept: {candidate} ({len(arcs)})",
+            )
+        values = [value for arc_errors in errors.values() for value in arc_errors.values()]
+        ax.plot(
+            [min(values), max(values)], [min(values), max(values)],
+            color="k", linewidth=0.8, linestyle="--",
+        )
+        ax.set_xscale("log")
+        ax.set_yscale("log")
+        ax.set_xlabel(f"Refined from Gooding, {quantity} error [{unit}]")
+        ax.set_ylabel(f"Refined from patched Lambert, {quantity} error [{unit}]")
+        ax.grid(True, which="both", alpha=0.3)
+        ax.legend(loc="best")
+    fig.suptitle(
+        f"Refinement from each candidate, {len(refined_from_both)} arcs with both "
+        "(below the diagonal: patched Lambert's refinement better)"
+    )
+    fig.show()
+    fig.savefig(CASE_STUDY_OUTPUT / "IOD_refined_gooding_vs_refined_patched_lambert.svg", dpi=300)
+
+# %%
 # Position error split along and across the line of sight, per stage
 fig, axes = plt.subplots(1, len(IOD_STAGES), figsize=(6 * len(IOD_STAGES), 6), dpi=150,
                          sharex=True, sharey=True)
@@ -764,7 +926,9 @@ scatter = axes[1].scatter(
 axes[1].axvline(
     IOD_RESIDUAL_LIMIT, color="tab:red", linestyle="--", label="Single case removal limit"
 )
-axes[1].axvline(OPTICAL_NOISE_STD, color="k", linestyle=":", label="Pixel noise")
+axes[1].axvline(
+    PRIMARY_CAMERA["noise_std"], color="k", linestyle=":", label="Primary camera pixel noise"
+)
 axes[1].set_xlabel("Refined pixel residual std [px]")
 axes[1].set_ylabel("Refined position error [m]")
 axes[1].legend(loc="best")
@@ -833,14 +997,22 @@ fig, ax = plot_arc_orbit_data_historiogram(
     },
     gravitational_parameter,
     small_body_radius,
+    colors_per_group={
+        "High IOD error": "tab:red",
+        "Medium IOD error": "tab:orange",
+        "Low IOD error": "tab:green",
+    },
 )
 fig.show()
 fig.savefig(CASE_STUDY_OUTPUT / "arc_orbit_data_iod_error_histogram.svg", dpi=300)
 
 # %%
-# Pixel tracks coloured by the refined IOD error coefficient
+# Pixel tracks coloured by the refined IOD error coefficient. Position is scaled by half the body
+# radius: an error of R/2 is about as damaging as one of the escape velocity
 iod_error_coefficient = {
-    arc_id: np.log(errors["position"]/small_body_radius + errors["velocity"]/escape_velocity)
+    arc_id: np.log(
+        errors["position"]/(0.5*small_body_radius) + errors["velocity"]/escape_velocity
+    )
     for arc_id, errors in refined_errors.items()
 }
 fig, axes = plot_arc_pixel_coordinates_with_gradient(
@@ -866,33 +1038,22 @@ errors_per_table_row = {
         for arc_id in errors_per_stage["Gooding"]
     },
     "Refined": errors_per_stage["Refined"],
+    "Refined (res. filt.)": {
+        arc_id: errors
+        for arc_id, errors in errors_per_stage["Refined"].items()
+        if IOD_results.residuals_std_per_arc.get(arc_id, np.nan) <= IOD_RESIDUAL_LIMIT
+    },
 }
-IOD_error_statistics = {}
-for stage_name, errors_per_arc in errors_per_table_row.items():
-    IOD_error_statistics[stage_name] = {"arcs": len(errors_per_arc)}
-    for quantity in ("position", "velocity"):
-        values = np.array([errors[quantity] for errors in errors_per_arc.values()])
-        IOD_error_statistics[stage_name][quantity] = {
-            "mean": float(values.mean()) if values.size else np.nan,
-            "median": float(np.median(values)) if values.size else np.nan,
-            "p90": float(np.percentile(values, 95)) if values.size else np.nan,
-            "max": float(values.max()) if values.size else np.nan,
-        }
-
-statistics_header = f"{'mean':>8} {'median':>8} {'p95':>8} {'max':>8}"
-print(f"\nIOD run time: {iod_run_time/60:.2f} minutes")
-print(f"{'Stage':<16} {'arcs':>4} | {'position error [m]':^35} | {'velocity error [mm/s]':^35}")
-print(f"{'':<16} {'':>4} | {statistics_header} | {statistics_header}")
-for stage_name, statistics in IOD_error_statistics.items():
-    position = statistics["position"]
-    velocity = {name: value * 1e3 for name, value in statistics["velocity"].items()}
-    print(
-        f"{stage_name:<16} {statistics['arcs']:>4} | "
-        + " ".join(f"{position[name]:8.2f}" for name in ("mean", "median", "p90", "max"))
-        + " | "
-        + " ".join(f"{velocity[name]:8.2f}" for name in ("mean", "median", "p90", "max"))
-    )
+number_of_simulated_arcs = len(IOD_results.initial_states_per_arc)
+write_error_statistics_latex_table(
+    errors_per_table_row,
+    CASE_STUDY_OUTPUT / "IOD_error_statistics.txt",
+    caption=rf"\acrshort{{iod}} results for {number_of_simulated_arcs} simulated arcs",
+    label=f"tab: IOD results for {number_of_simulated_arcs} simulated arcs",
+    row_header="IOD Type",
+)
 candidates_used = list(IOD_results.refinement_candidate_per_arc.values())
+print(f"IOD run time: {iod_run_time/60:.2f} minutes")
 print(
     "Refinement kept: "
     + ", ".join(f"{name} {candidates_used.count(name)}" for name in sorted(set(candidates_used)))

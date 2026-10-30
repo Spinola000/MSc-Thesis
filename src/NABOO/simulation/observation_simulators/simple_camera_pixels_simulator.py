@@ -151,15 +151,19 @@ class SimpleCameraPixelsSimulator:
 
     def simulate_observations(
             self,
-            noise_level: float,
+            noise_level: float | dict[str, float],
             time_between_observations: float,
-            camera_sensor_size: tuple[int, int] = (np.inf, np.inf),
+            camera_sensor_size: tuple[int, int] | dict[str, tuple[int, int]] = (np.inf, np.inf),
             *,
             noise_level_observer_positions: float = 0.0,
             time_between_position_observations: float | None = None,
             observation_times_buffer: float = 20.0,
         ) -> ObservationCollection:
-        """Simulate observations by integrating the equations of motion."""
+        """Simulate observations by integrating the equations of motion.
+
+        `noise_level` and `camera_sensor_size` apply to every observer, or are given per observer
+        as dictionaries keyed by observer name.
+        """
         if not self._propagation_was_run:
             self._run_propagation()
 
@@ -200,11 +204,15 @@ class SimpleCameraPixelsSimulator:
                 for i in range(len(self.observers))
             ]
         
-        observations_setup.random_noise.add_gaussian_noise_to_observable(
-            observations_simulation_settings,
-            noise_level,
-            observable_models_setup.model_settings.pixel_coordinates_type,
-        )
+        if not isinstance(noise_level, dict):
+            noise_level = dict.fromkeys(self.observers, noise_level)
+        number_of_pixel_settings = len(self.optical_targets)*len(self.observers)
+        for i, observer in enumerate(self.observers):
+            observations_setup.random_noise.add_gaussian_noise_to_observable(
+                observations_simulation_settings[i:number_of_pixel_settings:len(self.observers)],
+                noise_level[observer],
+                observable_models_setup.model_settings.pixel_coordinates_type,
+            )
 
         if self.observer_positions_available and noise_level_observer_positions > 0.0:
             observations_setup.random_noise.add_gaussian_noise_to_observable(
@@ -213,10 +221,12 @@ class SimpleCameraPixelsSimulator:
                 observable_models_setup.model_settings.position_observable_type,
             )
 
+        if not isinstance(camera_sensor_size, dict):
+            camera_sensor_size = dict.fromkeys(self.observers, camera_sensor_size)
         sensor_size_viability_settings = [
             observations_setup.viability.observation_boundaries_viability(
             [observer, "Camera"],
-            [(0, camera_sensor_size[0]), (0, camera_sensor_size[1])],
+            [(0, camera_sensor_size[observer][0]), (0, camera_sensor_size[observer][1])],
             )
         for observer in self.observers]
         body_occultation_viability_settings = [

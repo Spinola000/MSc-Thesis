@@ -3,18 +3,25 @@
 This script provides a simple and fast way to test multiple integrator settings
 for observer orbit propagation.
 """
-import numpy as np
-import matplotlib.pyplot as plt
+import argparse
+import sys
+from pathlib import Path
 
+import matplotlib.pyplot as plt
+import numpy as np
+from tudatpy.astro.element_conversion import keplerian_to_cartesian_elementwise
 from tudatpy.astro.time_representation import DateTime
-from tudatpy.interface import spice
 from tudatpy.dynamics import environment_setup, propagation_setup
 from tudatpy.dynamics.simulator import create_dynamics_simulator
 
-from NABOO import DATA_DIR, OUTPUT_DIR
-from NABOO.data_processing.data_handling import (
-    load_all_spice_kernels
-)
+from NABOO import OUTPUT_DIR
+from NABOO.data_processing.data_handling import load_all_spice_kernels
+from NABOO.simulation.simulation_inputs import get_rnd_kaula_coeff_matrices
+
+arg_parser = argparse.ArgumentParser()
+arg_parser.add_argument("-o", "--output_dir")
+parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
+argument_ditc = {key: value for key, value in vars(parsed_args).items() if value is not None}
 
 load_all_spice_kernels()
 
@@ -23,11 +30,20 @@ small_body_name = "Bennu"
 base_frame_origin = small_body_name
 base_frame_orientation = "J2000"
 propagation_time = 3600*24 # secondss
-t_init = DateTime(2019, 9, 1 , 12, 0, 0).to_epoch()
+t_init = DateTime(2026, 4, 14, 12, 0, 0).to_epoch()
+gravitational_parameter = 4.8904496746 # m^3/s^2
+reference_radius = 246 # m
+gravity_field_degree = 20
+gravity_field_order = 20
+gravity_field_seed = 2003
 
 integrators_to_test = {
     "rk4": propagation_setup.integrator.rkf_45,
     "rk5": propagation_setup.integrator.rkf_56,
+    "rk5 (rkf45 higher, Bennu_01)": (
+        propagation_setup.integrator.rkf_45,
+        propagation_setup.integrator.OrderToIntegrate.higher,
+    ),
     #"rk6": (
     #    propagation_setup.integrator.rkf_56,
     #    propagation_setup.integrator.OrderToIntegrate.higher
@@ -39,18 +55,25 @@ integrators_to_test = {
 benchmark_settings = [propagation_setup.integrator.rkf_89, 0.1]
 
 
-time_steps_to_test = [1, 5, 10, 20, 30, 60, 100, 200, 300, 600, 1000]
+time_steps_to_test = [1, 5, 10, 20, 50, 100, 200, 300]
 
-t_orbital_c = DateTime(2019, 9, 1 , 12, 0, 0).to_epoch()
-observer_initial_state = spice.get_body_cartesian_state_at_epoch(
-    "ORX",
-    "Bennu",
-    "J2000",
-    "NONE",
-    t_orbital_c
+if "output_dir" in argument_ditc:
+    CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
+else:
+    CASE_STUDY_OUTPUT = OUTPUT_DIR / "observer_integrator_test"
+CASE_STUDY_OUTPUT.mkdir(parents=True, exist_ok=True)
+
+observer_initial_state = keplerian_to_cartesian_elementwise(
+    semi_major_axis=1500.0, # m
+    eccentricity=0.1,
+    inclination=np.deg2rad(62.0),
+    argument_of_periapsis=np.deg2rad(97.15),
+    longitude_of_ascending_node=np.deg2rad(164.0),
+    true_anomaly=np.deg2rad(111.0),
+    gravitational_parameter=gravitational_parameter,
 )
 
-bodies_to_create = ["Earth", "Sun", "Jupiter"]
+bodies_to_create = ["Sun"]
 
 bodies_settings = environment_setup.get_default_body_settings(
     bodies_to_create,
@@ -59,8 +82,6 @@ bodies_settings = environment_setup.get_default_body_settings(
 )
 
 bodies_settings.add_empty_settings(observer)
-observer_settings = bodies_settings.get(observer)
-observer_settings.constant_mass = 46 # kg
 
 # %% Add Bennu - This responsability of setting up the small body can be transfered to some
 #  other module.
@@ -80,18 +101,37 @@ bennu_settings.rotation_model_settings = environment_setup.rotation_model.simple
     t_init
 )
 
-# Bennu Gravity field, from (Chesley et al., 2020)
-bennu_settings.gravity_field_settings = (
-    environment_setup.gravity_field.from_file_spherical_harmonic(
-    str(DATA_DIR / "bennu_SH.txt"), 10, 10, small_body_name
-))
+# Bennu Gravity field, Kaula draw as in Bennu_01
+normalized_cosine_coefficients, normalized_sine_coefficients = get_rnd_kaula_coeff_matrices(
+    max_degree=gravity_field_degree,
+    max_order=gravity_field_order,
+    K_zonal=0.084,
+    std_K_zonal=0.021,
+    K_rms=0.026,
+    std_K_rms=0.005,
+    alpha_rms=2.01,
+    std_alpha_rms=0.12,
+    alpha_zonal=2.08,
+    std_alpha_zonal=0.13,
+    min_degree=2,
+    seed=gravity_field_seed,
+)
+bennu_settings.gravity_field_settings = environment_setup.gravity_field.spherical_harmonic(
+    gravitational_parameter=gravitational_parameter,
+    reference_radius=reference_radius,
+    normalized_cosine_coefficients=normalized_cosine_coefficients,
+    normalized_sine_coefficients=normalized_sine_coefficients,
+    associated_reference_frame=small_body_name,
+)
 
 bodies = environment_setup.create_system_of_bodies(bodies_settings)
 acceleration_settings = {
-    "Earth": [propagation_setup.acceleration.point_mass_gravity()],
+    small_body_name: [
+        propagation_setup.acceleration.spherical_harmonic_gravity(
+            gravity_field_degree, gravity_field_order
+        )
+    ],
     "Sun": [propagation_setup.acceleration.point_mass_gravity()],
-    "Jupiter": [propagation_setup.acceleration.point_mass_gravity()],
-    small_body_name: [propagation_setup.acceleration.spherical_harmonic_gravity(10, 10)],
 }
 
 acceleration_models = propagation_setup.create_acceleration_models(
@@ -180,20 +220,33 @@ for integrator_name, results in propagation_results.items():
         max_velocity_error_per_integrator[integrator_name] += [np.max(velocity_errors_array)]
 
 # %% Plot error as a function of number of function evaluations for each integrator
-fig, axs = plt.subplots(1,1, figsize=(10, 6))
+fig, axs = plt.subplots(1, 2, figsize=(14, 6))
 for integrator_name, max_position_errors in max_position_error_per_integrator.items():
     num_function_evaluations = []
     for i, time_step in enumerate(time_steps_to_test):
         num_func_eval = propagation_results[integrator_name][i].total_number_of_function_evaluations
         num_function_evaluations += [num_func_eval]
-    axs.plot(num_function_evaluations, max_position_errors, label=integrator_name, marker="o")
-axs.set_xlabel("Number of function evaluations")
-axs.set_ylabel("Max position error (m)")
-axs.set_title("Max position error vs number of function evaluations for different integrators")
-axs.set_xscale("log")
-axs.set_yscale("log")
-axs.legend()
-plt.grid()
+    axs[0].plot(num_function_evaluations, max_position_errors, label=integrator_name, marker="o")
+    axs[1].plot(
+        num_function_evaluations,
+        max_velocity_error_per_integrator[integrator_name],
+        label=integrator_name,
+        marker="o",
+    )
+axs[0].set_ylabel("Max position error (m)")
+axs[0].set_title("Max position error vs number of function evaluations")
+axs[1].set_ylabel("Max velocity error (m/s)")
+axs[1].set_title("Max velocity error vs number of function evaluations")
+for ax in axs:
+    ax.set_xlabel("Number of function evaluations")
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    ax.legend()
+    ax.grid()
+fig.tight_layout()
 fig.text(0.5, -0.02, f"Each dot corresponds to a tested time step: {time_steps_to_test} s", ha="center", fontsize=9)
+fig.savefig(
+    CASE_STUDY_OUTPUT / "max_error_vs_function_evaluations.svg", dpi=300, bbox_inches="tight"
+)
 plt.show()
 # %%

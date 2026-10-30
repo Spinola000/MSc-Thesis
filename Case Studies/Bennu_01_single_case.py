@@ -34,6 +34,8 @@ from NABOO.data_processing.data_handling import (
     get_pixel_residuals_per_arc,
     get_values_per_arc,
     load_all_spice_kernels,
+    transfer_parameter_values,
+    write_error_statistics_latex_table,
 )
 from NABOO.data_processing.plotting import (
     plot_arc_orbit_data_historiogram,
@@ -69,6 +71,7 @@ from NABOO.estimation.initial_orbit_determination import (
 from NABOO.simulation.observation_simulators import SimpleCameraPixelsSimulator
 from NABOO.simulation.simulation_inputs import (
     create_optical_arcs_propagator,
+    get_maximum_reachable_radius,
     get_rnd_kaula_coeff_matrices,
     get_rnd_surface_initial_states,
 )
@@ -123,6 +126,8 @@ TARGET_MASS = 0.2 # kg
 N_OBSERVERS = 1
 N_TARGETS = 100
 TIME_BETWEEN_TARGETS = 150.111111 # seconds
+TARGET_LAUNCH_ALTITUDE = 5 # m
+TARGET_MAXIMUM_LAUNCH_SPEED = 0.9 # fraction of the escape velocity at the surface
 TIME_UNTIL_FIRST_TARGET_LAUNCH = 10.0 # seconds, due to interpolation errors
 OBSERVER_ANGULAR_SEPARATION = 20.0 # degrees of true anomaly between consecutive observers
 OBSERVER_SEMI_MAJOR_AXIS = 4000 # m
@@ -133,7 +138,7 @@ OBSERVER_LONGITUDE_OF_ASCENDING_NODE = 164 # degrees
 OBSERVER_FIRST_TRUE_ANOMALY = 111 # degrees
 
 # Simulation settings
-SEED = 2026
+SEED = 42
 GRAVITY_FIELD_SEED = 2003
 RNG = np.random.default_rng(SEED)
 SIM_START = DateTime(2026, 4, 14 , 12, 0, 0).to_epoch()
@@ -159,7 +164,7 @@ MAX_ORDER_TO_ESTIMATE = 20
 LIGHT_TIME_BUFFER = 1e-4 # seconds
 
 # Arc removal - automatic, on the conditioning of the full covariance
-CONDITIONING_THRESHOLD = 1e5
+CONDITIONING_THRESHOLD = 1e6
 
 # Arc removal - range-basin scan at the end of the run, printed for the next run: arcs that are
 # ambiguous, cannot be fitted, or need a radiation pressure coefficient outside this range
@@ -171,6 +176,14 @@ ARCS_TO_REMOVE_CORR: list[str] = [
 ARCS_TO_REMOVE_IOD_STAB: list[str] = [
 ]
 ARCS_TO_REMOVE_HIGH_RES: list[str] = [
+    'Arc 6: (Probe-006 -> Observer-1 (Camera))',
+    'Arc 9: (Probe-009 -> Observer-1 (Camera))',
+    'Arc 33: (Probe-033 -> Observer-1 (Camera))',
+    'Arc 36: (Probe-035 -> Observer-1 (Camera))',
+    'Arc 76: (Probe-071 -> Observer-1 (Camera))',
+    'Arc 69: (Probe-066 -> Observer-1 (Camera))',
+    'Arc 101: (Probe-052 -> Observer-1 (Camera))',
+    'Arc 111: (Probe-054 -> Observer-1 (Camera))',
 ]
 # IOD settings
 IOD_INITIAL_GUESS_GRAVITATIONAL_PARAMETER = 3.0 # m^3/s^2
@@ -194,8 +207,11 @@ PHASE_I_FAIL_ITERATIONS = 4
 # Phase - II
 PHASE_II_MAX_ITERATIONS = 15
 
-# Phase - III
-PHASE_III_ACTIVE = False
+# Phase - III, re-admitting removed arcs from their final range-scan states
+PHASE_III = False
+PHASE_III_MAX_ITERATIONS = 15
+PHASE_III_SKIP_SCAN_FLAGGED_ARCS = True # ambiguous or high chi-squared in the final range scan
+PHASE_III_SKIP_ILL_CONDITIONED_ARCS = True
 
 # Plotting and reporting
 TRUE_TO_FORMAL_ERROR_RATIO_THRESHOLD = 10.0
@@ -446,13 +462,13 @@ escape_velocity = np.sqrt(2 * gravitational_parameter / small_body_radius)
 target_initial_states = {target: target_initial_state
 for target, target_initial_state in zip(target_list, get_rnd_surface_initial_states(
     number_of_initial_states=N_TARGETS,
-    surface_radius=small_body_radius + 5, # m
+    surface_radius=small_body_radius + TARGET_LAUNCH_ALTITUDE, # m
     latitude_range=(-90, 90), # degrees
     longitude_range=(-180, 180), # degrees
     speed_mean=0.1, # m/s
     speed_std=0.03, # m/s
     speed_min = 0.02,
-    speed_max = 0.9 * escape_velocity, # m/s
+    speed_max = TARGET_MAXIMUM_LAUNCH_SPEED * escape_velocity, # m/s
     flight_path_angle_range=(30, 90), # degrees
     seed=SEED+2,
     first_obs_visible=True,
@@ -527,10 +543,20 @@ for SS_body in solar_system_bodies:
 
 # %%
 # Integrator settings - shared between all arcs
-integrator_settings_multi_arcs = propagation_setup.integrator.runge_kutta_fixed_step_size(
-    initial_time_step=50.0,
-    coefficient_set=propagation_setup.integrator.rkf_45,
-    order_to_use = propagation_setup.integrator.OrderToIntegrate.higher
+integrator_settings_multi_arcs = propagation_setup.integrator.runge_kutta_variable_step(
+    initial_time_step=1,
+    coefficient_set=propagation_setup.integrator.rkdp_87,
+    step_size_control_settings=(
+        propagation_setup.integrator.step_size_control_elementwise_scalar_tolerance(
+            1e-10,
+            1e-10,
+        )
+    ),
+    step_size_validation_settings=propagation_setup.integrator.step_size_validation(
+        minimum_step=1,
+        maximum_step=200,
+        minimum_step_size_handling=propagation_setup.integrator.set_to_minimum_step_silently,
+    ),
 )
 integrator_settings_single_arc = propagation_setup.integrator.runge_kutta_fixed_step_size(
     initial_time_step=100.0,
@@ -720,12 +746,15 @@ if IOD_RUN:
         maximum_order_to_estimate = IOD_MAX_ORDER_TO_ESTIMATE,
         initial_guess_J2 = J2_GUESS,
         use_triangulated_endpoints = True,
-        reference_area_srp = SRP_REFERENCE_AREA,
-        srp_coeff = SRP_COEFFICIENT,
         kaula_K_zonal = KAULA_ZONAL,
         kaula_K_rms = KAULA_RMS,
         kaula_alpha_rms = KAULA_ALPHA_RMS,
         kaula_alpha_zonal = KAULA_ALPHA_ZONAL,
+        maximum_radius = get_maximum_reachable_radius(
+            gravitational_parameter_IOD.estimated_gravitational_parameter,
+            small_body_radius + TARGET_LAUNCH_ALTITUDE,
+            TARGET_MAXIMUM_LAUNCH_SPEED * escape_velocity,
+        ),
         seed_from_previous_arc=True,
         patched_segment_length = IOD_PATCHED_SEGMENT_LENGTH,
         patched_sigma_dv = IOD_PATCHED_SIGMA_DV,
@@ -771,14 +800,20 @@ fig, ax = plot_arc_orbit_data_historiogram(
     },
     gravitational_parameter,
     small_body_radius,
+    colors_per_group={
+        "High IOD error": "tab:red",
+        "Medium IOD error": "tab:orange",
+        "Low IOD error": "tab:green",
+    },
 )
 fig.show()
 fig.savefig(CASE_STUDY_OUTPUT / "arc_orbit_data_iod_error_histogram.svg", dpi=300)
 
 # %%
-# Plot iod error coefficient
+# Plot iod error coefficient. Position is scaled by half the body radius: an error of R/2 is about
+# as damaging as one of the escape velocity
 iod_error_coefficient = {
-    arc_id: np.log(pos_err/small_body_radius + vel_err/escape_velocity)
+    arc_id: np.log(pos_err/(0.5*small_body_radius) + vel_err/escape_velocity)
     for arc_id, (pos_err, vel_err) in  IOD_errors_per_arc_mags.items()
 }
 fig, axes = plot_arc_pixel_coordinates_with_gradient(
@@ -1456,66 +1491,6 @@ if SIMULATE_ESTIMATION:
     parameters_to_estimate.parameter_vector = phase_ii_output.final_parameters
 
 # %%
-# Phase III - Try convergence again after arc re-fit
-# Do a post-fit for all arcs with fixed gravity field
-if SIMULATE_ESTIMATION and PHASE_III_ACTIVE:
-    estimation_analysis.Estimator(
-        bodies,
-        estimated_parameters=parameters_to_estimate,
-        observation_settings=camera_pixels_simulator.observation_settings,
-        propagator_settings=estimation_propagator_settings,
-    )
-    small_body_gravity_field = bodies.get(SMALL_BODY_NAME).gravity_field_model
-    range_scan = fit_arcs_to_field(
-        bodies,
-        SMALL_BODY_NAME,
-        {SMALL_BODY_NAME: (
-            small_body_gravity_field.cosine_coefficients,
-            small_body_gravity_field.sine_coefficients,
-        )},
-        get_values_per_arc(
-            phase_ii_output.final_parameters,
-            estimation_indices.arc_initial_state_indices,
-        ),
-        optical_observations_manager,
-        optical_target_acceleration_settings_est,
-        integrator_settings_multi_arcs,
-        bodies_to_estimate_srp=bodies_to_estimate_SRP or (),
-        srp_coefficient_guess=SRP_COEFFICIENT,
-        light_time_buffer=LIGHT_TIME_BUFFER,
-    )
-
-    post_fit_errors = {
-        arc: range_scan.fitted_states[arc] - true_arc_initial_states[arc]
-        for arc in range_scan.fitted_states
-    }
-
-    parameters_to_estimate.parameter_vector = phase_ii_output.final_parameters
-    set_arc_initial_states_to_IOD_values(
-        parameters_to_estimate,
-        optical_observations_manager,
-        range_scan.fitted_states
-    )
-
-    convergence_checker = estimation_analysis.estimation_convergence_checker(
-        maximum_iterations=PHASE_II_MAX_ITERATIONS,
-    )
-    estimation_input = estimation_analysis.EstimationInput(
-        optical_observations_manager.observation_collection,
-        convergence_checker=convergence_checker,
-        inverse_apriori_covariance=inverse_apriori_covariance,
-        apply_final_parameter_correction=False,
-    )
-    estimation_input.define_estimation_settings(
-        reintegrate_variational_equations=True,
-    )
-
-    # Phase II naming used for compatibility with inactive Phase III
-    phase_ii_output = estimator.perform_estimation(estimation_input)
-    parameters_to_estimate.parameter_vector = phase_ii_output.final_parameters
-
-
-# %%
 # Residual magnitudes per arc at the best iteration
 if SIMULATE_ESTIMATION:
     res_per_arc = get_pixel_residuals_per_arc(
@@ -1857,8 +1832,18 @@ if SIMULATE_ESTIMATION:
         light_time_buffer=LIGHT_TIME_BUFFER,
     )
 
+    final_post_fit_errors = {
+        arc: final_range_scan.fitted_states[arc] - true_arc_initial_states[arc]
+        for arc in final_range_scan.fitted_states
+    }
+
+    final_post_fit_errors_mags = {
+        arc: (np.linalg.norm(error[:3]), np.linalg.norm(error[3:]))
+        for arc, error in final_post_fit_errors.items()
+    }
+
     arcs_with_large_chi = [
-        arc for arc, chi_2 in final_range_scan.chi_squared_per_residual.items() if chi_2 > 1.2
+        arc for arc, chi_2 in final_range_scan.chi_squared_per_residual.items() if chi_2 > 1.5
     ]
     arcs_to_remove_next_run = sorted(
         set(final_range_scan.ambiguous_arcs)
@@ -1869,18 +1854,18 @@ if SIMULATE_ESTIMATION:
 
 
     print(
-        f"Range-basin scan: {len(range_scan.ambiguous_arcs)} ambiguous, "
-        f"{len(range_scan.failed_arcs)} failed, {len(arcs_with_large_chi)} with high chi "
+        f"Range-basin scan: {len(final_range_scan.ambiguous_arcs)} ambiguous, "
+        f"{len(final_range_scan.failed_arcs)} failed, {len(arcs_with_large_chi)} with high chi "
     )
     print("Arcs to remove next run:")
     for arc_id in arcs_to_remove_next_run:
         print(f"    '{arc_id}',")
 
 # %%
-# Plot final estimation error coefficient
+# Plot final estimation error coefficient, scaled as the IOD one
 if SIMULATE_ESTIMATION:
     estimation_error_coefficient = {
-        arc_id: np.log(pos_err/small_body_radius + vel_err/escape_velocity)
+        arc_id: np.log(pos_err/(0.5*small_body_radius) + vel_err/escape_velocity)
         for arc_id, (pos_err, vel_err) in true_errors_per_arc_mags.items()
     }
     fig, axes = plot_arc_pixel_coordinates_with_gradient(
@@ -1905,6 +1890,326 @@ if SIMULATE_ESTIMATION:
     )
     fig.show()
     fig.savefig(CASE_STUDY_OUTPUT / "arc_true_to_formal_ratio_gradient.svg", dpi=300)
+
+# %%
+# Phase III - re-admit the removed arcs the final range scan fits cleanly
+phase_iii_output = None
+if SIMULATE_ESTIMATION and PHASE_III:
+    readmitted_arcs = [
+        arc_id for arc_id in optical_observations_manager.removed_arc_dict
+        if arc_id in final_range_scan.fitted_states
+        and not (PHASE_III_SKIP_SCAN_FLAGGED_ARCS and arc_id in arcs_to_remove_next_run)
+        and not (PHASE_III_SKIP_ILL_CONDITIONED_ARCS and arc_id in arcs_removed_by_conditioning)
+    ]
+    print(
+        f"Phase III re-admits {len(readmitted_arcs)} of "
+        f"{len(optical_observations_manager.removed_arc_dict)} removed arcs"
+    )
+
+    phase_iii_manager = optical_observations_manager.original_manager
+    if set(phase_iii_manager.full_arc_dict) != set(optical_observations_manager.full_arc_dict):
+        raise ValueError("The original manager does not reproduce the arc identifiers.")
+    phase_iii_manager.observation_collection.set_constant_weight_per_observation_parser(
+        weights_per_observable
+    )
+    for arc_id, arc in phase_iii_manager.arc_dict.items():
+        arc.to_remove = (
+            arc_id not in optical_observations_manager.arc_dict and arc_id not in readmitted_arcs
+        )
+    if any(arc.to_remove for arc in phase_iii_manager.arcs_info):
+        phase_iii_manager.remove_tagged_arcs()
+
+    phase_iii_propagator_settings = create_optical_arcs_propagator(
+        optical_observations_manager=phase_iii_manager,
+        bodies=bodies,
+        central_body=SMALL_BODY_NAME,
+        acceleration_settings=observer_acceleration_settings_est,
+        acceleration_settings_targets=optical_target_acceleration_settings_est,
+        integrator_settings_multi_arcs=integrator_settings_multi_arcs,
+        integrator_settings_single_arc=integrator_settings_single_arc,
+        targets_initial_states=true_arc_initial_states,
+        observers_initial_states=observer_initial_states,
+        light_time_buffer=LIGHT_TIME_BUFFER
+    )
+    phase_iii_parameters = parameter_set_creator(
+        phase_iii_propagator_settings,
+        bodies,
+        phase_iii_manager,
+        bodies_to_estimate_srp=bodies_to_estimate_SRP
+    )
+    phase_iii_indices = ParameterIndices.from_parameter_set(
+        phase_iii_parameters,
+        phase_iii_manager,
+        harmonic_limits={SMALL_BODY_NAME: (MAX_DEGREE_TO_ESTIMATE, MAX_ORDER_TO_ESTIMATE)},
+        reference_radii={SMALL_BODY_NAME: small_body_radius},
+    )
+    # Built from the pre-estimation truth vector, never from the environment, which by now holds
+    # the estimates and the range scans' trial radiation pressure coefficients.
+    phase_iii_truth_parameters = transfer_parameter_values(
+        truth_parameters,
+        covariance_indices,
+        phase_iii_parameters.parameter_vector,
+        phase_iii_indices,
+    )
+    for arc_id, index in phase_iii_indices.arc_initial_state_indices.items():
+        phase_iii_truth_parameters[index:index + 6] = true_arc_initial_states[arc_id]
+    for body, index in phase_iii_indices.radiation_pressure_indices.items():
+        if body not in covariance_indices.radiation_pressure_indices:
+            phase_iii_truth_parameters[index] = SRP_COEFFICIENT
+
+# %%
+# Phase III - covariance analysis at the truth, for the true-to-formal ratios
+if SIMULATE_ESTIMATION and PHASE_III:
+    phase_iii_parameters.parameter_vector = phase_iii_truth_parameters
+    covariance_estimator = estimation_analysis.Estimator(
+        bodies,
+        estimated_parameters=phase_iii_parameters,
+        observation_settings=camera_pixels_simulator.observation_settings,
+        propagator_settings=phase_iii_propagator_settings,
+    )
+    covariance_input = estimation_analysis.CovarianceAnalysisInput(
+        phase_iii_manager.observation_collection,
+        inverse_apriori_covariance=get_inverse_apriori_covariance_matrix(
+            phase_iii_parameters,
+            cov_inverse_apriori_covariance_per_type,
+        ),
+    )
+    covariance_input.define_covariance_settings(reintegrate_variational_equations=False)
+
+    print("Running Phase III covariance analysis")
+    phase_iii_covariance_output = covariance_estimator.compute_covariance(covariance_input)
+    phase_iii_formal_errors = phase_iii_covariance_output.formal_errors
+
+# %%
+# Phase III - estimation from the Phase II field and the final range-scan arc states
+if SIMULATE_ESTIMATION and PHASE_III:
+    phase_iii_start_parameters = transfer_parameter_values(
+        phase_ii_output.final_parameters,
+        estimation_indices,
+        phase_iii_truth_parameters,
+        phase_iii_indices,
+    )
+    for arc_id, index in phase_iii_indices.arc_initial_state_indices.items():
+        phase_iii_start_parameters[index:index + 6] = final_range_scan.fitted_states.get(
+            arc_id, estimated_states_per_arc.get(arc_id)
+        )
+    phase_iii_parameters.parameter_vector = phase_iii_start_parameters
+
+    try:
+        estimator = estimation_analysis.Estimator(
+            bodies,
+            estimated_parameters=phase_iii_parameters,
+            observation_settings=camera_pixels_simulator.observation_settings,
+            propagator_settings=phase_iii_propagator_settings,
+        )
+        phase_iii_observations = phase_iii_manager.get_residual_reduced_observation_collection(
+            max_residual = MAX_RESIDUAL_MAGNITUDE,
+            min_number_of_observations = MIN_NUMBER_OF_OBSERVATIONS,
+            observations_simulators = estimator.observation_simulators,
+            bodies = bodies,
+        )
+        estimation_input = estimation_analysis.EstimationInput(
+            phase_iii_observations,
+            convergence_checker=estimation_analysis.estimation_convergence_checker(
+                maximum_iterations=PHASE_III_MAX_ITERATIONS,
+            ),
+            inverse_apriori_covariance=get_inverse_apriori_covariance_matrix(
+                phase_iii_parameters,
+                inverse_apriori_covariance_per_type,
+            ),
+            apply_final_parameter_correction=False,
+        )
+        estimation_input.define_estimation_settings(reintegrate_variational_equations=True)
+        phase_iii_output = estimator.perform_estimation(estimation_input)
+        phase_iii_parameters.parameter_vector = phase_iii_output.final_parameters
+    except RuntimeError as error:
+        print(f"Phase III failed, the Phase II results stand: {error}")
+
+# %%
+# Phase III - estimation errors
+if phase_iii_output is not None:
+    phase_iii_true_errors = phase_iii_output.final_parameters - phase_iii_truth_parameters
+    phase_iii_errors_per_arc = {
+        arc_id: state - true_arc_initial_states[arc_id]
+        for arc_id, state in get_values_per_arc(
+            phase_iii_output.final_parameters, phase_iii_indices.arc_initial_state_indices
+        ).items()
+    }
+    phase_iii_errors_per_arc_mags = {
+        arc_id: (np.linalg.norm(error[:3]), np.linalg.norm(error[3:]))
+        for arc_id, error in phase_iii_errors_per_arc.items()
+    }
+    phase_iii_formal_errors_per_arc = get_values_per_arc(
+        phase_iii_formal_errors, phase_iii_indices.arc_initial_state_indices
+    )
+    phase_iii_true_to_formal_error_ratio_per_arc = {
+        arc_id: (
+            np.linalg.norm(error[:3] / phase_iii_formal_errors_per_arc[arc_id][:3]),
+            np.linalg.norm(error[3:] / phase_iii_formal_errors_per_arc[arc_id][3:]),
+        )
+        for arc_id, error in phase_iii_errors_per_arc.items()
+    }
+
+    phase_iii_index_gravitational_parameter = phase_iii_indices.gravitational_parameter_indices[
+        SMALL_BODY_NAME
+    ]
+    print(
+        "True error for gravitational parameter, Phase II: "
+        f"{true_errors[index_gravitational_parameter]}, Phase III: "
+        f"{phase_iii_true_errors[phase_iii_index_gravitational_parameter]}"
+    )
+    print(
+        "True-to-formal error ratio for gravitational parameter, Phase III: "
+        f"{np.abs(phase_iii_true_errors[phase_iii_index_gravitational_parameter] / phase_iii_formal_errors[phase_iii_index_gravitational_parameter])}"  # noqa: E501
+    )
+    print(
+        f"Arcs with residuals on average greater than {RESIDUAL_STD_THRESHOLD} px "
+        "after Phase III:"
+    )
+    for arc_id, res in get_pixel_residuals_per_arc(
+        phase_iii_output,
+        phase_iii_manager,
+        use_residual_reduced_observations=True,
+    ).items():
+        res_scalar = np.std(res[:, phase_iii_output.best_iteration]) / RAYLEIGH_STD_OVER_SIGMA
+        if res_scalar > RESIDUAL_STD_THRESHOLD:
+            print(f"{arc_id}: {res_scalar}")
+
+# %%
+# Phase III - harmonic coefficient SNR and true-to-formal ratio, against Phase II
+if phase_iii_output is not None:
+    phase_ii_label = f"Phase II, {optical_observations_manager.number_of_arcs} arcs"
+    phase_iii_label = f"Phase III, {phase_iii_manager.number_of_arcs} arcs"
+
+    fig, ax = plot_spherical_harmonics_SNR(
+        {phase_ii_label: estimation_indices, phase_iii_label: phase_iii_indices},
+        {phase_ii_label: true_errors, phase_iii_label: phase_iii_true_errors},
+        {
+            phase_ii_label: get_snr_signal_values(
+                estimation_indices.harmonic_blocks[SMALL_BODY_NAME], truth_parameters
+            ),
+            phase_iii_label: get_snr_signal_values(
+                phase_iii_indices.harmonic_blocks[SMALL_BODY_NAME], phase_iii_truth_parameters
+            ),
+        },
+        central_body_name=SMALL_BODY_NAME,
+        maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+        maximum_order=MAX_ORDER_TO_ESTIMATE
+    )
+    fig.suptitle("True Errors SNR, Phase II against Phase III")
+    fig.show()
+    fig.savefig(CASE_STUDY_OUTPUT / "true_errors_SNR_spherical_harmonics_phase_iii.svg", dpi=300)
+
+    fig, ax = plot_spherical_harmonics_SNR(
+        {phase_ii_label: covariance_indices, phase_iii_label: phase_iii_indices},
+        {
+            phase_ii_label: formal_errors_covariance_analysis,
+            phase_iii_label: phase_iii_formal_errors,
+        },
+        {
+            phase_ii_label: get_snr_signal_values(
+                covariance_indices.harmonic_blocks[SMALL_BODY_NAME], truth_parameters
+            ),
+            phase_iii_label: get_snr_signal_values(
+                phase_iii_indices.harmonic_blocks[SMALL_BODY_NAME], phase_iii_truth_parameters
+            ),
+        },
+        central_body_name=SMALL_BODY_NAME,
+        maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+        maximum_order=MAX_ORDER_TO_ESTIMATE
+    )
+    fig.suptitle("Formal Errors SNR, Phase II against Phase III")
+    fig.show()
+    fig.savefig(CASE_STUDY_OUTPUT / "formal_errors_SNR_spherical_harmonics_phase_iii.svg", dpi=300)
+
+    fig, ax = plot_spherical_harmonics_true_to_formal_error_ratio(
+        estimated_parameters_set_per_case={
+            phase_ii_label: estimation_indices, phase_iii_label: phase_iii_indices
+        },
+        true_errors_per_case={phase_ii_label: true_errors, phase_iii_label: phase_iii_true_errors},
+        formal_errors_per_case={
+            phase_ii_label: formal_errors_covariance_analysis,
+            phase_iii_label: phase_iii_formal_errors,
+        },
+        central_body_name=SMALL_BODY_NAME,
+        maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+        maximum_order=MAX_ORDER_TO_ESTIMATE
+    )
+    fig.suptitle("True-to-formal error ratio, Phase II against Phase III")
+    fig.show()
+    fig.savefig(
+        CASE_STUDY_OUTPUT / "true_to_formal_error_ratio_spherical_harmonics_phase_iii.svg", dpi=300
+    )
+
+# %%
+# Phase III - zonal coefficients per iteration and per-arc true-to-formal ratio
+if phase_iii_output is not None:
+    fig, ax = plot_zonal_coefficients_per_iteration(
+        phase_iii_output,
+        phase_iii_indices,
+        phase_iii_truth_parameters,
+        SMALL_BODY_NAME,
+        maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+        maximum_order=MAX_ORDER_TO_ESTIMATE,
+        symlog=True,
+        formal_errors=phase_iii_formal_errors
+    )
+    fig.show()
+    fig.savefig(CASE_STUDY_OUTPUT / "zonal_coefficients_per_iteration_phase_iii.svg", dpi=300)
+
+    fig, axes = plot_arc_pixel_coordinates_with_gradient(
+        phase_iii_manager,
+        {
+            arc_id: np.log10(max(pos_ratio, vel_ratio))
+            for arc_id, (pos_ratio, vel_ratio) in
+            phase_iii_true_to_formal_error_ratio_per_arc.items()
+        },
+        "log10 true to formal error ratio [-]"
+    )
+    fig.show()
+    fig.savefig(CASE_STUDY_OUTPUT / "arc_true_to_formal_ratio_gradient_phase_iii.svg", dpi=300)
+
+# %%
+# Arc initial state error statistics per stage. IOD and the final fit cover every arc, the
+# estimation phases only the kept ones, so IOD is also given over the kept arcs alone.
+if SIMULATE_ESTIMATION:
+    errors_per_table_row = {
+        stage_name: {
+            arc_id: {"position": position_error, "velocity": velocity_error}
+            for arc_id, (position_error, velocity_error) in errors_per_arc.items()
+        }
+        for stage_name, errors_per_arc in {
+            "IOD": IOD_errors_per_arc_mags,
+            "IOD (kept arcs)": {
+                arc_id: IOD_errors_per_arc_mags[arc_id]
+                for arc_id in optical_observations_manager.arc_dict
+            },
+            "Phase I": phase_i_errors_per_arc_mags,
+            "Phase II": true_errors_per_arc_mags,
+            "Final fit": final_post_fit_errors_mags,
+            **({
+                "Phase III": phase_iii_errors_per_arc_mags,
+                "Phase III (Phase II arcs)": {
+                    arc_id: phase_iii_errors_per_arc_mags[arc_id]
+                    for arc_id in optical_observations_manager.arc_dict
+                },
+                "Phase III (re-admitted)": {
+                    arc_id: phase_iii_errors_per_arc_mags[arc_id] for arc_id in readmitted_arcs
+                },
+            } if phase_iii_output is not None else {}),
+        }.items()
+    }
+    write_error_statistics_latex_table(
+        errors_per_table_row,
+        CASE_STUDY_OUTPUT / "estimation_error_statistics.txt",
+        caption=(
+            "Arc initial state errors per estimation stage, "
+            f"{optical_observations_manager.number_of_arcs} kept arcs out of "
+            f"{len(optical_observations_manager.full_arc_dict)}. Seed {SEED}"
+        ),
+        label="tab: arc initial state errors per estimation stage",
+    )
+
 
 # %%
 run_time = time() - start_time

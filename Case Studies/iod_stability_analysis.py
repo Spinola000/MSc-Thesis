@@ -1,54 +1,78 @@
-"""IOD Stability Analysis
+"""IOD stability analysis.
 
-The purpose of this script is to analyze the stability of the Initial Orbit Determination
-through a grid search with the initial and final range and the lambert solver.
+Maps the cost IOD_N_Gooding minimises, the pixel RMS of the two-range Lambert arc, over a grid
+of first and last ranges for every arc, and flags the arcs whose Gooding solution may not be the
+global minimum. Same scenario as Bennu_01_single_case.py up to and including its IOD, so the
+flagged arcs can be pasted into its ARCS_TO_REMOVE_IOD_STAB.
 
-This script mimics Bennu_01_single_case.py up to the IOD phase, and shares its settings, then
-performs a grid search on the initial and final range estimates instead of using IOD_N_Gooding.
-For each arc, a heatmap is generated showing residuals across all range combinations.
+The grid is Gooding's own problem: the same Gooding window, anchors, occlusion penalty,
+estimated gravitational parameter and estimated observer ephemerides. Both anchor ranges are
+mapped as free; with several observers sharing an anchor epoch the IOD may instead fix that end
+by triangulation.
 
-The grid search keeps the truth gravitational parameter, so that the residual surface it maps
-is not confounded with the error of the estimated one; the IOD_N_Gooding overlay uses the
-estimated value, exactly as Bennu_01_single_case.py does.
+An arc is flagged when
+- Gooding is outside the basin of the grid minimum: no path joins Gooding's range pair to the
+  minimum through cells costing at most BASIN_COST_TOLERANCE times Gooding's own cell, or
+- it is ambiguous: the cells costing at most AMBIGUITY_COST_RATIO times the minimum form more
+  than one connected region.
+Only admissible ranges count, those short of the body's near side as in IOD_N_Gooding.
 """
-
-# %% IMPORTS
+import argparse
+import gc
+import multiprocessing
+import re
+import sys
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
 from time import time
+from types import SimpleNamespace
 
-import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib import pyplot as plt
+from matplotlib.colors import LogNorm
+from scipy.ndimage import label  # type: ignore[import-untyped]
 from tudatpy.astro.element_conversion import (
     cartesian_to_keplerian,
     keplerian_to_cartesian,
     keplerian_to_cartesian_elementwise,
 )
 from tudatpy.astro.time_representation import DateTime
-from tudatpy.astro.two_body_dynamics import LambertTargeterIzzo, propagate_kepler_orbit
+from tudatpy.astro.two_body_dynamics import propagate_kepler_orbit
 from tudatpy.dynamics import environment_setup, parameters_setup, propagation_setup
 from tudatpy.estimation import observable_models_setup
 from tudatpy.estimation.observations import observations_processing
 
-from NABOO import DATA_DIR
+from NABOO import DATA_DIR, OUTPUT_DIR
 from NABOO.data_processing.data_handling import (
     OpticalObservationCollectionManager,
     load_all_spice_kernels,
 )
 from NABOO.data_processing.plotting import plot_IOD_errors_per_arc_length
 from NABOO.estimation.initial_orbit_determination import (
+    EPOCH_TOLERANCE,
+    LIMB_MARGIN_FRACTION,
     IOD_N_Gooding,
+    ProbeBehindCamera,
     estimate_gravitational_parameter_and_observer_states,
+    gooding_pixel_residuals,
+    pixels_to_inertial_lines_of_sight,
 )
 from NABOO.simulation.observation_simulators import SimpleCameraPixelsSimulator
 from NABOO.simulation.simulation_inputs import (
+    get_maximum_reachable_radius,
     get_rnd_kaula_coeff_matrices,
     get_rnd_surface_initial_states,
 )
 
+arg_parser = argparse.ArgumentParser()
+arg_parser.add_argument("-o", "--output_dir")
+parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
+argument_ditc = {key: value for key, value in vars(parsed_args).items() if value is not None}
+
 start_time = time()
 
-# %% ==============================================================================
-# CONFIGURATION PARAMETERS - kept in step with Bennu_01_single_case.py
-# ==============================================================================
+# %%
+# Case study constants - kept in step with Bennu_01_single_case.py
 
 # Small body properties
 SMALL_BODY_NAME = "Bennu"
@@ -67,82 +91,73 @@ STD_KAULA_ALPHA_RMS = 0.12
 
 # Camera properties
 SENSOR_SIZE = (2592, 2192)
-PIXEL_SIZE = 6.5e-3  # mm
-FOCAL_LENGTH_MM = 85  # mm
-FOCAL_LENGTHS = (FOCAL_LENGTH_MM/PIXEL_SIZE, FOCAL_LENGTH_MM/PIXEL_SIZE)  # px
-OPTICAL_CENTER = (1296.0, 1096.0)  # px
+PIXEL_SIZE = 6.5e-3 # mm
+FOCAL_LENGTH_MM = 85 # mm
+FOCAL_LENGTHS = (FOCAL_LENGTH_MM/PIXEL_SIZE, FOCAL_LENGTH_MM/PIXEL_SIZE) # px
+OPTICAL_CENTER = (1296.0, 1096.0) # px
 
 # Optical target properties
 SRP_COEFFICIENT = 1.2
-SRP_REFERENCE_AREA = np.pi * 0.03**2  # m^2
-TARGET_MASS = 0.2  # kg
+SRP_REFERENCE_AREA = np.pi * 0.03**2 # m^2
+TARGET_MASS = 0.2 # kg
 
 # Case geometry
 N_OBSERVERS = 1
-N_TARGETS = 100
-TIME_BETWEEN_TARGETS = 150.111111  # seconds
-TIME_UNTIL_FIRST_TARGET_LAUNCH = 10.0  # seconds, due to interpolation errors
-OBSERVER_ANGULAR_SEPARATION = 20.0  # degrees of true anomaly between consecutive observers
-OBSERVER_SEMI_MAJOR_AXIS = 4000  # m
+N_TARGETS = 500
+TIME_BETWEEN_TARGETS = 150.111111 # seconds
+TARGET_LAUNCH_ALTITUDE = 5 # m
+TARGET_MAXIMUM_LAUNCH_SPEED = 0.9 # fraction of the escape velocity at the surface
+TIME_UNTIL_FIRST_TARGET_LAUNCH = 10.0 # seconds, due to interpolation errors
+OBSERVER_ANGULAR_SEPARATION = 20.0 # degrees of true anomaly between consecutive observers
+OBSERVER_SEMI_MAJOR_AXIS = 4000 # m
 OBSERVER_ECCENTRICITY = 0.1
-OBSERVER_INCLINATION = 62  # degrees
-OBSERVER_ARGUMENT_OF_PERIAPSIS = 97.15  # degrees
-OBSERVER_LONGITUDE_OF_ASCENDING_NODE = 164  # degrees
-OBSERVER_FIRST_TRUE_ANOMALY = 111  # degrees
+OBSERVER_INCLINATION = 62 # degrees
+OBSERVER_ARGUMENT_OF_PERIAPSIS = 97.15 # degrees
+OBSERVER_LONGITUDE_OF_ASCENDING_NODE = 164 # degrees
+OBSERVER_FIRST_TRUE_ANOMALY = 111 # degrees
 
 # Simulation settings
 SEED = 42
+GRAVITY_FIELD_SEED = 42
 RNG = np.random.default_rng(SEED)
-SIM_START = DateTime(2026, 4, 14, 12, 0, 0).to_epoch()
-SIM_MIN_DURATION = 24 * 3600  # seconds (Simulation can continue past if targets stay alive)
+SIM_START = DateTime(2026, 4, 14 , 12, 0, 0).to_epoch()
+SIM_MIN_DURATION = 24 * 3600 # seconds (Simulation can continue past if targets stay alive)
 MIN_NUMBER_OF_OBSERVATIONS = 50
-TIME_BETWEEN_OBSERVATIONS = 10.0  # seconds
-TIME_BETWEEN_CARTESIAN_OBSERVATIONS = 10.0 * 60  # seconds
-OPTICAL_NOISE_STD = 0.1  # px
-CARTESIAN_NOISE_STD = 5.0  # m
+TIME_BETWEEN_OBSERVATIONS = 10.0 # seconds
+TIME_BETWEEN_CARTESIAN_OBSERVATIONS = 10.0 * 60 # seconds
+OPTICAL_NOISE_STD = 0.1 # px
+CARTESIAN_NOISE_STD = 5.0 # m
 MAX_DEGREE = 20
 MAX_ORDER = 20
-LIGHT_TIME_BUFFER = 1e-4  # seconds
+LIGHT_TIME_BUFFER = 1e-4 # seconds
 
 # IOD settings
-ENABLE_IOD_N_GOODING_OVERLAY = True
-IOD_INITIAL_GUESS_GRAVITATIONAL_PARAMETER = 3.0  # m^3/s^2
-IOD_INITIAL_GUESS_J2 = 0.0
+IOD_INITIAL_GUESS_GRAVITATIONAL_PARAMETER = 3.0 # m^3/s^2
 IOD_MAX_DEGREE_TO_ESTIMATE = 4
 IOD_MAX_ORDER_TO_ESTIMATE = 4
-IOD_MAXIMUM_GOODING_DURATION = 1e5  # seconds
-IOD_OCCLUSION_PENALTY_WEIGHT = 1e2  # px
-IOD_OBSERVER_STATE_PERTURBATION = [5, 5, 5, 0.01, 0.01, 0.01]  # m and m/s
+IOD_MAXIMUM_GOODING_DURATION = 1e5 # seconds
+IOD_OCCLUSION_PENALTY_WEIGHT = 1e2
+IOD_OBSERVER_STATE_PERTURBATION = [5, 5, 5, 0.01, 0.01, 0.01] # m and m/s
+IOD_PATCHED_SEGMENT_LENGTH = 500.0 # seconds, None refines the two-range Gooding state only
+IOD_PATCHED_SIGMA_DV = 1e-4 # m/s
+IOD_INITIAL_REFINEMENT_WINDOW = 2000.0 # seconds, doubled up to the full arc; None fits it at once
 
-# Grid search parameters
-GRID_DENSITY = 10  # meters - distance between grid points
-MIN_RANGE = 3500  # meters
-MAX_RANGE = 4500  # meters
+# Grid search settings
+GRID_POINTS_PER_AXIS = 61
+GRID_HALF_WIDTH = 300.0 # m, margin around the true, Gooding and patched-Lambert ranges
+BASIN_COST_TOLERANCE = 1.1
+AMBIGUITY_COST_RATIO = 2.0
+N_WORKERS = 4 # arcs mapped in parallel, by forked processes; 1 maps them serially
 
-# Occlusion penalty for the grid search: adds a smooth cost for any propagated arc segment
-# whose line of sight from observer to probe passes through (or inside) the asteroid sphere.
-# The penalty per occluded observation is ((R - min_clearance) / R)^2, summed over all
-# observations and scaled by OCCLUSION_PENALTY_WEIGHT [px].  Tune the weight so that a
-# single fully-occluded observation contributes a cost comparable to a bad pixel residual.
-ENABLE_OCCLUSION_PENALTY = True
-OCCLUSION_PENALTY_WEIGHT = 100.0  # px
+if "output_dir" in argument_ditc:
+    CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
+else:
+    CASE_STUDY_OUTPUT = OUTPUT_DIR / ("IOD_stability_" + str(SEED) + "_" + str(GRAVITY_FIELD_SEED))
+GRID_OUTPUT = CASE_STUDY_OUTPUT / "range_grid"
+GRID_OUTPUT.mkdir(parents=True, exist_ok=True)
 
-# %% ==============================================================================
-# SETUP PHASE - Mimic Bennu_01_single_case.py
-# ==============================================================================
-
-print("=" * 80)
-print("IOD STABILITY ANALYSIS - GRID SEARCH")
-print("=" * 80)
-print(f"Grid density: {GRID_DENSITY} m")
-print(f"Range: {MIN_RANGE} - {MAX_RANGE} m")
-print(f"IOD_N_Gooding overlay enabled: {ENABLE_IOD_N_GOODING_OVERLAY}")
-print(f"Occlusion penalty enabled: {ENABLE_OCCLUSION_PENALTY}" +
-      (f" (weight={OCCLUSION_PENALTY_WEIGHT} px)" if ENABLE_OCCLUSION_PENALTY else ""))
-print("=" * 80)
-
-# Load SPICE kernels
-print("Loading SPICE kernels...")
+# %%
+# Kernels, body names and simulation window
 load_all_spice_kernels()
 
 target_list = [f"Probe-{i+1:0{len(str(N_TARGETS))}d}" for i in range(N_TARGETS)]
@@ -152,8 +167,8 @@ sim_end = SIM_START + max(
     SIM_MIN_DURATION, TIME_BETWEEN_TARGETS * (N_TARGETS - 1) + 2 * 3600
 )
 
-# Setup environment and bodies
-print("Setting up environment and bodies...")
+# %%
+# Environment - small body
 solar_system_bodies = ["Sun"]
 global_frame_origin = SMALL_BODY_NAME
 global_frame_orientation = "J2000"
@@ -164,7 +179,6 @@ body_settings = environment_setup.get_default_body_settings(
     base_frame_orientation=global_frame_orientation,
 )
 
-# Small body settings
 body_settings.add_empty_settings(SMALL_BODY_NAME)
 small_body_settings = body_settings.get(SMALL_BODY_NAME)
 
@@ -174,13 +188,21 @@ small_body_settings.ephemeris_settings = environment_setup.ephemeris.direct_spic
 
 small_body_settings.rotation_model_settings = (
     environment_setup.rotation_model.simple_from_spice(
-        base_frame=global_frame_orientation,
-        target_frame=SMALL_BODY_NAME,
-        target_frame_spice="IAU_" + SMALL_BODY_NAME,
-        initial_time=SIM_START,
+        base_frame = global_frame_orientation,
+        target_frame = SMALL_BODY_NAME,
+        target_frame_spice = "IAU_" + SMALL_BODY_NAME,
+        initial_time = SIM_START,
     )
 )
-
+if not USE_KAULA_GRAVITY:
+    small_body_settings.gravity_field_settings = (
+        environment_setup.gravity_field.from_file_spherical_harmonic(
+            file = str(SPHERICAL_HARMONIC_FILE),
+            maximum_degree = MAX_DEGREE,
+            maximum_order = MAX_ORDER,
+            associated_reference_frame = SMALL_BODY_NAME,
+        )
+    )
 if USE_KAULA_GRAVITY:
     normalized_cosine_coefficients, normalized_sine_coefficients = (
         get_rnd_kaula_coeff_matrices(
@@ -195,42 +217,35 @@ if USE_KAULA_GRAVITY:
             alpha_zonal=KAULA_ALPHA_ZONAL,
             std_alpha_zonal=STD_KAULA_ALPHA_ZONAL,
             min_degree=2,
-            seed=SEED + 1,
+            seed=GRAVITY_FIELD_SEED,
         )
     )
     small_body_settings.gravity_field_settings = (
         environment_setup.gravity_field.spherical_harmonic(
-            gravitational_parameter=GRAVITATIONAL_PARAMETER,
-            reference_radius=REFERENCE_RADIUS,
-            normalized_cosine_coefficients=normalized_cosine_coefficients,
-            normalized_sine_coefficients=normalized_sine_coefficients,
-            associated_reference_frame=SMALL_BODY_NAME,
-        )
-    )
-else:
-    small_body_settings.gravity_field_settings = (
-        environment_setup.gravity_field.from_file_spherical_harmonic(
-            file=str(SPHERICAL_HARMONIC_FILE),
-            maximum_degree=MAX_DEGREE,
-            maximum_order=MAX_ORDER,
-            associated_reference_frame=SMALL_BODY_NAME,
+            gravitational_parameter = GRAVITATIONAL_PARAMETER,
+            reference_radius = REFERENCE_RADIUS,
+            normalized_cosine_coefficients = normalized_cosine_coefficients,
+            normalized_sine_coefficients = normalized_sine_coefficients,
+            associated_reference_frame = SMALL_BODY_NAME,
         )
     )
 
 small_body_radius = small_body_settings.gravity_field_settings.reference_radius
+
 gravitational_parameter = small_body_settings.gravity_field_settings.gravitational_parameter
 
 small_body_settings.shape_settings = environment_setup.shape.spherical(
-    radius=small_body_radius
+    radius = small_body_radius
 )
 
-# Observer settings
+# %%
+# Environment - observers
 camera_settings = [environment_setup.vehicle_systems.pinhole_camera(
-    camera_name="Camera",
+    camera_name = "Camera",
     boresight_euler_angles=np.array([
-        np.deg2rad(0),  # RA
-        np.deg2rad(0),  # DEC
-        np.deg2rad(0),  # Twist
+        np.deg2rad(0), #RA
+        np.deg2rad(0), #DEC
+        np.deg2rad(0), #Twist
     ]),
     focal_lengths=FOCAL_LENGTHS,
     optical_center=OPTICAL_CENTER,
@@ -244,66 +259,68 @@ for i, observer in enumerate(observer_list):
     observer_settings.camera_settings = camera_settings
 
     observer_initial_states[observer] = keplerian_to_cartesian_elementwise(
-        semi_major_axis=OBSERVER_SEMI_MAJOR_AXIS,  # m
+        semi_major_axis=OBSERVER_SEMI_MAJOR_AXIS, # m
         eccentricity=OBSERVER_ECCENTRICITY,
-        inclination=np.deg2rad(OBSERVER_INCLINATION),  # rad
-        argument_of_periapsis=np.deg2rad(OBSERVER_ARGUMENT_OF_PERIAPSIS),  # rad
-        longitude_of_ascending_node=np.deg2rad(OBSERVER_LONGITUDE_OF_ASCENDING_NODE),  # rad
+        inclination=np.deg2rad(OBSERVER_INCLINATION), # rad
+        argument_of_periapsis=np.deg2rad(OBSERVER_ARGUMENT_OF_PERIAPSIS), # rad
+        longitude_of_ascending_node=np.deg2rad(OBSERVER_LONGITUDE_OF_ASCENDING_NODE), # rad
         true_anomaly=np.deg2rad(
             OBSERVER_FIRST_TRUE_ANOMALY + OBSERVER_ANGULAR_SEPARATION*i
-        ),  # rad
+        ), # rad
         gravitational_parameter=gravitational_parameter
     )
     kepler_ephemeris_settings = environment_setup.ephemeris.keplerian(
-        initial_keplerian_state=cartesian_to_keplerian(
+        initial_keplerian_state = cartesian_to_keplerian(
             observer_initial_states[observer],
             gravitational_parameter=gravitational_parameter,
         ),
-        initial_state_epoch=SIM_START,
-        central_body_gravitational_parameter=gravitational_parameter,
-        frame_origin=global_frame_origin,
-        frame_orientation=global_frame_orientation,
+        initial_state_epoch = SIM_START,
+        central_body_gravitational_parameter = gravitational_parameter,
+        frame_origin = global_frame_origin,
+        frame_orientation = global_frame_orientation
     )
 
     observer_settings.ephemeris_settings = environment_setup.ephemeris.tabulated_from_existing(
-        ephemeris_settings=kepler_ephemeris_settings,
-        start_time=SIM_START,
-        end_time=sim_end,
-        time_step=10.0,
+        ephemeris_settings = kepler_ephemeris_settings,
+        start_time = SIM_START,
+        end_time = sim_end,
+        time_step = 10.0
     )
 
     observer_settings.rotation_model_settings = environment_setup.rotation_model.synchronous(
-        central_body_name=SMALL_BODY_NAME,
-        base_frame=global_frame_orientation,
-        target_frame=observer,
+       central_body_name = SMALL_BODY_NAME,
+       base_frame = global_frame_orientation,
+       target_frame = observer
     )
 
-# Target settings
+# %%
+# Environment - optical targets
 for target in target_list:
     body_settings.add_empty_settings(target)
     target_settings = body_settings.get(target)
 
     target_settings.rigid_body_settings = (
         environment_setup.rigid_body.constant_rigid_body_properties(
-            mass=TARGET_MASS,
+            mass = TARGET_MASS,
         )
     )
 
     target_settings.radiation_pressure_target_settings = (
         environment_setup.radiation_pressure.cannonball_radiation_target(
-            reference_area=SRP_REFERENCE_AREA,
-            radiation_pressure_coefficient=SRP_COEFFICIENT,
-            per_source_occulting_bodies={
+            reference_area = SRP_REFERENCE_AREA,
+            radiation_pressure_coefficient = SRP_COEFFICIENT,
+            per_source_occulting_bodies = {
                 "Sun": [SMALL_BODY_NAME]
-            },
+            }
         )
     )
 
-# Create system of bodies
+# %%
+# Create the system of bodies
 bodies = environment_setup.create_system_of_bodies(body_settings)
 
+# %%
 # Target initial states and launch times
-print("Generating target initial states...")
 target_initial_times = {
     target: SIM_START + TIME_UNTIL_FIRST_TARGET_LAUNCH + i * TIME_BETWEEN_TARGETS
     for i, target in enumerate(target_list)
@@ -314,21 +331,22 @@ escape_velocity = np.sqrt(2 * gravitational_parameter / small_body_radius)
 target_initial_states = {target: target_initial_state
 for target, target_initial_state in zip(target_list, get_rnd_surface_initial_states(
     number_of_initial_states=N_TARGETS,
-    surface_radius=small_body_radius + 5,  # m
-    latitude_range=(-90, 90),  # degrees
-    longitude_range=(-180, 180),  # degrees
-    speed_mean=0.1,  # m/s
-    speed_std=0.03,  # m/s
-    speed_min=0.02,
-    speed_max=0.9 * escape_velocity,  # m/s
-    flight_path_angle_range=(30, 90),  # degrees
-    seed=SEED + 2,
+    surface_radius=small_body_radius + TARGET_LAUNCH_ALTITUDE, # m
+    latitude_range=(-90, 90), # degrees
+    longitude_range=(-180, 180), # degrees
+    speed_mean=0.1, # m/s
+    speed_std=0.03, # m/s
+    speed_min = 0.02,
+    speed_max = TARGET_MAXIMUM_LAUNCH_SPEED * escape_velocity, # m/s
+    flight_path_angle_range=(30, 90), # degrees
+    seed=SEED+2,
     first_obs_visible=True,
     sensor_size=SENSOR_SIZE,
     list_of_observers=[bodies.get(observer) for observer in observer_list],
     initial_times=list(target_initial_times.values()),
 ))}
 
+# %%
 # Acceleration settings - truth model
 observer_acceleration_settings = {
     SMALL_BODY_NAME: [
@@ -360,20 +378,31 @@ for SS_body in solar_system_bodies:
             propagation_setup.acceleration.point_mass_gravity()
         ]
 
-integrator_settings_multi_arcs = propagation_setup.integrator.runge_kutta_fixed_step_size(
-    initial_time_step=50.0,
-    coefficient_set=propagation_setup.integrator.rkf_45,
-    order_to_use=propagation_setup.integrator.OrderToIntegrate.higher
+# %%
+# Integrator settings - shared between all arcs
+integrator_settings_multi_arcs = propagation_setup.integrator.runge_kutta_variable_step(
+    initial_time_step=1,
+    coefficient_set=propagation_setup.integrator.rkdp_87,
+    step_size_control_settings=(
+        propagation_setup.integrator.step_size_control_elementwise_scalar_tolerance(
+            1e-10,
+            1e-10,
+        )
+    ),
+    step_size_validation_settings=propagation_setup.integrator.step_size_validation(
+        minimum_step=1,
+        maximum_step=200,
+        minimum_step_size_handling=propagation_setup.integrator.set_to_minimum_step_silently,
+    ),
 )
-
 integrator_settings_single_arc = propagation_setup.integrator.runge_kutta_fixed_step_size(
     initial_time_step=100.0,
     coefficient_set=propagation_setup.integrator.rkf_45,
-    order_to_use=propagation_setup.integrator.OrderToIntegrate.higher
+    order_to_use = propagation_setup.integrator.OrderToIntegrate.higher
 )
 
-# Create observations
-print("Simulating observations...")
+# %%
+# Propagate the dynamics and simulate the observations
 camera_pixels_simulator = SimpleCameraPixelsSimulator(
     bodies=bodies,
     central_body_name=SMALL_BODY_NAME,
@@ -386,24 +415,23 @@ camera_pixels_simulator = SimpleCameraPixelsSimulator(
     integrator_settings_multi_arcs=integrator_settings_multi_arcs,
     integrator_settings_single_arc=integrator_settings_single_arc,
     observer_positions_available=True,
-    optical_target_acceleration_settings=optical_target_acceleration_settings,
+    optical_target_acceleration_settings=optical_target_acceleration_settings
 )
 
-# Simulate observations
-simulated_observations = camera_pixels_simulator.simulate_observations(
-    noise_level=OPTICAL_NOISE_STD,
-    time_between_observations=TIME_BETWEEN_OBSERVATIONS,
-    camera_sensor_size=SENSOR_SIZE,
-    noise_level_observer_positions=CARTESIAN_NOISE_STD,
-    observation_times_buffer=LIGHT_TIME_BUFFER,
-    time_between_position_observations=TIME_BETWEEN_CARTESIAN_OBSERVATIONS,
+original_simulated_observations = camera_pixels_simulator.simulate_observations(
+    noise_level = OPTICAL_NOISE_STD,
+    time_between_observations = TIME_BETWEEN_OBSERVATIONS,
+    camera_sensor_size = SENSOR_SIZE,
+    noise_level_observer_positions = CARTESIAN_NOISE_STD,
+    observation_times_buffer = LIGHT_TIME_BUFFER,
+    time_between_position_observations = TIME_BETWEEN_CARTESIAN_OBSERVATIONS
 )
 
-# Add weights to observations
+# %%
+# Weight the observations in the inversion and wrap them in a manager
 pixels_parser = observations_processing.observation_parser(
     observable_models_setup.model_settings.pixel_coordinates_type
 )
-
 cartesian_parser = observations_processing.observation_parser(
     observable_models_setup.model_settings.position_observable_type
 )
@@ -412,625 +440,580 @@ weights_per_observable = {
     pixels_parser: OPTICAL_NOISE_STD ** -2,
     cartesian_parser: CARTESIAN_NOISE_STD ** -2
 }
-simulated_observations.set_constant_weight_per_observation_parser(weights_per_observable)
-
-# Wrap in manager and split into arcs
-optical_observations_manager = OpticalObservationCollectionManager(
-    observation_collection=simulated_observations
+original_simulated_observations.set_constant_weight_per_observation_parser(
+    weights_per_observable
 )
+
+optical_observations_manager = OpticalObservationCollectionManager(
+    observation_collection=original_simulated_observations,
+)
+
 optical_observations_manager.split_arcs(
     time_threshold=TIME_BETWEEN_OBSERVATIONS * 5,
     minimum_number_of_observations=MIN_NUMBER_OF_OBSERVATIONS,
     split_original=True,
 )
-pixel_observations = optical_observations_manager.optical_collection
 
-print("Observations simulated, processed, and split into arcs.")
-
-iod_gooding_output = None
-if ENABLE_IOD_N_GOODING_OVERLAY:
-    print("Estimating the gravitational parameter and the observer states...")
-    perturbations = {
-        parameters_setup.EstimatableParameterTypes.initial_body_state_type:
-            lambda: RNG.normal(
-                loc=0.0, scale=np.array(IOD_OBSERVER_STATE_PERTURBATION)*1e0, size=6
-            ),
-        parameters_setup.EstimatableParameterTypes.gravitational_parameter_type:
-            lambda: RNG.normal(loc=0.0, scale=0.01, size=1),  # m^3/s^2
-    }
-
-    gravitational_parameter_IOD = estimate_gravitational_parameter_and_observer_states(
-        optical_observations_manager.non_optical_collection,
-        initial_states_guess=np.concatenate([
-            state + perturbations[
-                parameters_setup.EstimatableParameterTypes.initial_body_state_type
-            ]()
-            for state in observer_initial_states.values()
-        ]),
-        initial_guess=IOD_INITIAL_GUESS_GRAVITATIONAL_PARAMETER,
-        central_body_ephemeris=bodies.get(SMALL_BODY_NAME).ephemeris,
-        central_body_name=SMALL_BODY_NAME,
+# %%
+# True arc initial states and maximum altitude over the arc
+true_arc_initial_states = {}
+arc_maximum_altitudes = {}
+for arc_id, arc in optical_observations_manager.full_arc_dict.items():
+    true_arc_initial_states[arc_id] = bodies.get(arc.observed_body).ephemeris.cartesian_state(
+        arc.arc_start_time
     )
+    arc_maximum_altitudes[arc_id] = np.max([
+        np.linalg.norm(bodies.get(arc.observed_body).ephemeris.cartesian_position(epoch))
+        for epoch in np.linspace(arc.arc_start_time, arc.arc_end_time, 100)
+    ]) - small_body_radius
 
-    print(
-        "Initial Orbit Determination estimate of gravitational parameter: "
-        f"{gravitational_parameter_IOD.estimated_gravitational_parameter} "
-        f"(truth {gravitational_parameter})"
-    )
-
-    print("Running IOD_N_Gooding for overlay diagnostics...")
-    iod_gooding_output = IOD_N_Gooding(
-        optical_observations_manager,
-        bodies,
-        gravitational_parameter=gravitational_parameter_IOD.estimated_gravitational_parameter,
-        surface_radius=small_body_radius,
-        enable_occlusion_penalty=ENABLE_OCCLUSION_PENALTY,
-        occlusion_penalty_weight=IOD_OCCLUSION_PENALTY_WEIGHT,
-        maximum_gooding_duration=IOD_MAXIMUM_GOODING_DURATION,
-        estimate_spherical_harmonics=True,
-        maximum_degree_to_estimate=IOD_MAX_DEGREE_TO_ESTIMATE,
-        maximum_order_to_estimate=IOD_MAX_ORDER_TO_ESTIMATE,
-        initial_guess_J2=IOD_INITIAL_GUESS_J2,
-        use_triangulated_endpoints=True,
-        reference_area_srp=SRP_REFERENCE_AREA,
-        srp_coeff=SRP_COEFFICIENT,
-        kaula_K_zonal=KAULA_ZONAL,
-        kaula_K_rms=KAULA_RMS,
-        kaula_alpha_rms=KAULA_ALPHA_RMS,
-        kaula_alpha_zonal=KAULA_ALPHA_ZONAL,
-    )
-
-# %% ==============================================================================
-# IOD GRID SEARCH PHASE
-# ==============================================================================
-
-def compute_residuals_for_range_pair(
-    initial_range,
-    final_range,
-    observations_values,
-    times,
-    observer_positions,
-    pixel_lines,
-    body_fixed_to_inertial,
-    camera,
-    gravitational_parameter,
-    surface_radius,
-    enable_occlusion_penalty=False,
-    occlusion_penalty_weight=100.0,
-):
-    """Compute residuals for a specific initial and final range pair.
-
-    When enable_occlusion_penalty is True, a smooth penalty is added for each
-    observation where the probe is occluded.  Only probes in the back hemisphere
-    (cos of angle between observer and probe positions < 0) are checked.  For
-    those, the perpendicular distance from the asteroid centre to the LOS is
-    computed as obs_norm * sin(alpha), where alpha is the angle between the
-    observer position vector and the LOS direction.  If this distance is below
-    surface_radius, the penalty (clearance / R)² ∈ (0, 1] is accumulated and
-    scaled by occlusion_penalty_weight [px].
-    """
-    rhos = np.array([initial_range, final_range])
-    
-    # Compute final positions using ray tracing
-    final_initial_pos = observer_positions[[0, -1]] + pixel_lines[[0, -1]] * rhos.reshape(-1, 1)
-    is_retrograde = np.cross(final_initial_pos[0], final_initial_pos[-1])[2] < 0
-    
-    # Set up Lambert solver
-    try:
-        lambert = LambertTargeterIzzo(
-            departure_position=final_initial_pos[0],
-            arrival_position=final_initial_pos[-1],
-            time_of_flight=times[-1] - times[0],
-            gravitational_parameter=gravitational_parameter,
-            is_retrograde=is_retrograde,
-            tolerance=1e-12
-        )
-    except Exception:
-        return np.inf
-    
-    # Compute residuals
-    residuals = np.empty(times.size * 2)
-    camera_to_body_fixed = camera.rotation_from_body_fixed_to_camera_frame.T
-    focal_lengths = camera.focal_lengths
-    optical_center = camera.optical_center
-    
-    try:
-        occlusion_penalty = 0.0
-        for i in range(times.size):
-            tof = times[i] - times[0]
-            state = keplerian_to_cartesian(
-                propagate_kepler_orbit(
-                    cartesian_to_keplerian(
-                        np.concatenate([
-                            final_initial_pos[0],
-                            lambert.get_departure_velocity()
-                        ]),
-                        gravitational_parameter
-                    ),
-                    tof,
-                    gravitational_parameter
-                ),
-                gravitational_parameter,
-            )
-
-            if enable_occlusion_penalty:
-                obs = observer_positions[i]
-                pos = state[:3]
-                obs_norm = np.linalg.norm(obs)
-                pos_norm = np.linalg.norm(pos)
-
-                cos_sep = np.dot(obs, pos) / (obs_norm * pos_norm)
-                d = pos - obs
-                d_norm = np.sqrt(np.dot(d, d))
-                cos_alpha = np.dot(obs, d) / (obs_norm * d_norm)
-                min_dist = obs_norm * np.sqrt(max(0.0, 1.0 - cos_alpha ** 2))
-                clearance = min_dist - surface_radius
-                if cos_sep < 0:  # probe in back hemisphere
-                    # alpha = angle between obs and d (LOS direction)
-                    # min distance from asteroid centre to LOS = obs_norm * sin(alpha)
-                    if clearance < 0:
-                        occlusion_penalty += (clearance / surface_radius) ** 2
-                elif pos_norm < surface_radius:
-                    sin_sep = (1 - cos_sep ** 2) ** 0.5
-                    height = pos_norm * sin_sep
-                    r_height = (surface_radius**2 - height**2) ** 0.5
-                    occlusion_penalty += (clearance / surface_radius)**2 * (
-                        r_height - cos_sep * pos_norm
-                    )/r_height  # probe inside asteroid
-
-            relative_position = camera_to_body_fixed.T @ body_fixed_to_inertial[i].T @ (state[:3] - observer_positions[i])
-            if relative_position[2] <= 0:
-                return np.inf
-            
-            observation = focal_lengths @ (relative_position[:2] / relative_position[2]) + optical_center
-            residuals[i*2:(i+1)*2] = observation - observations_values[i]
-        
-        # Return L2 norm of residuals (excluding first and last 2 observations)
-        base_norm = np.linalg.norm(residuals[2:-2])
-        if enable_occlusion_penalty:
-            return base_norm + occlusion_penalty_weight * occlusion_penalty
-        return base_norm
-    except Exception:
-        return np.inf
-
-
-def get_iod_overlay_data_for_arc(
-    iod_output,
-    arc_id,
-    arc_start_time,
-    arc_end_time,
-    observer_ephemeris,
-    gravitational_parameter,
-):
-    """Get IOD-based rho pair and error magnitudes for a given arc."""
-    if iod_output is None:
-        return None
-    if arc_id not in iod_output.initial_states_per_arc:
-        return None
-
-    iod_initial_state = iod_output.initial_states_per_arc[arc_id]
-
-    observer_initial_position = observer_ephemeris.cartesian_position(arc_start_time)
-    observer_final_position = observer_ephemeris.cartesian_position(arc_end_time)
-
-    time_of_flight = arc_end_time - arc_start_time
-    iod_final_state = keplerian_to_cartesian(
-        propagate_kepler_orbit(
-            cartesian_to_keplerian(iod_initial_state, gravitational_parameter),
-            time_of_flight,
-            gravitational_parameter,
+# %%
+# Initial Orbit Determination - gravitational parameter and observer states
+perturbations = {
+    parameters_setup.EstimatableParameterTypes.initial_body_state_type:
+        lambda: RNG.normal(
+            loc=0.0, scale=np.array(IOD_OBSERVER_STATE_PERTURBATION)*1e0, size=6
         ),
-        gravitational_parameter,
-    )
+    parameters_setup.EstimatableParameterTypes.gravitational_parameter_type:
+        lambda: RNG.normal(loc=0.0, scale=0.01, size=1), # m^3/s^2
+}
 
-    iod_initial_rho = np.linalg.norm(iod_initial_state[:3] - observer_initial_position)
-    iod_final_rho = np.linalg.norm(iod_final_state[:3] - observer_final_position)
+gravitational_parameter_IOD = estimate_gravitational_parameter_and_observer_states(
+    optical_observations_manager.non_optical_collection,
+    initial_states_guess = np.concatenate([
+        state + perturbations[
+            parameters_setup.EstimatableParameterTypes.initial_body_state_type
+        ]()
+        for state in observer_initial_states.values()
+    ]),
+    initial_guess = IOD_INITIAL_GUESS_GRAVITATIONAL_PARAMETER,
+    central_body_ephemeris = bodies.get(SMALL_BODY_NAME).ephemeris,
+    central_body_name = SMALL_BODY_NAME,
+    final_time = optical_observations_manager.global_final_time,
+)
 
-    return {
-        "iod_initial_state": iod_initial_state,
-        "matched_iod_initial_time": iod_output.initial_times_per_arc[arc_id],
-        "iod_initial_rho": iod_initial_rho,
-        "iod_final_rho": iod_final_rho,
+for observer, ephemeris in gravitational_parameter_IOD.observers_ephemeris.items():
+    bodies.get(observer).ephemeris = ephemeris
+
+print(
+    "Initial Orbit Determination estimate of gravitational parameter: "
+    f"{gravitational_parameter_IOD.estimated_gravitational_parameter}"
+)
+
+# %%
+# Initial Orbit Determination - arc initial states
+truth_j2 = normalized_cosine_coefficients[2, 0]
+J2_GUESS = truth_j2 + RNG.normal(loc=0.0, scale=np.abs(truth_j2) * 1e-2, size=1)[0]
+IOD_results = IOD_N_Gooding(
+    optical_observations_manager,
+    bodies,
+    gravitational_parameter = gravitational_parameter_IOD.estimated_gravitational_parameter,
+    surface_radius = small_body_radius,
+    enable_occlusion_penalty = True,
+    occlusion_penalty_weight = IOD_OCCLUSION_PENALTY_WEIGHT,
+    maximum_gooding_duration = IOD_MAXIMUM_GOODING_DURATION,
+    estimate_spherical_harmonics = False,
+    maximum_degree_to_estimate = IOD_MAX_DEGREE_TO_ESTIMATE,
+    maximum_order_to_estimate = IOD_MAX_ORDER_TO_ESTIMATE,
+    initial_guess_J2 = J2_GUESS,
+    use_triangulated_endpoints = True,
+    kaula_K_zonal = KAULA_ZONAL,
+    kaula_K_rms = KAULA_RMS,
+    kaula_alpha_rms = KAULA_ALPHA_RMS,
+    kaula_alpha_zonal = KAULA_ALPHA_ZONAL,
+    maximum_radius = get_maximum_reachable_radius(
+        gravitational_parameter_IOD.estimated_gravitational_parameter,
+        small_body_radius + TARGET_LAUNCH_ALTITUDE,
+        TARGET_MAXIMUM_LAUNCH_SPEED * escape_velocity,
+    ),
+    seed_from_previous_arc=True,
+    patched_segment_length = IOD_PATCHED_SEGMENT_LENGTH,
+    patched_sigma_dv = IOD_PATCHED_SIGMA_DV,
+    initial_refinement_window = IOD_INITIAL_REFINEMENT_WINDOW,
+)
+
+IOD_errors_per_arc_mags = {
+    arc_id: {
+        "position": np.linalg.norm(state[:3] - true_arc_initial_states[arc_id][:3]),
+        "velocity": np.linalg.norm(state[3:] - true_arc_initial_states[arc_id][3:]),
     }
+    for arc_id, state in IOD_results.final_states_N_Good_per_arc.items()
+}
 
+fig, ax = plot_IOD_errors_per_arc_length(
+    IOD_results,
+    optical_observations_manager,
+    bodies,
+)
+fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "IOD_errors_per_arc_length.svg", dpi=300)
 
-def perform_grid_search_for_probe(
-    probe_name,
-    observations,
-    camera,
-    rotation_model,
-    observer_ephemeris,
-    probe_ephemeris,
-    surface_radius,
-    gravitational_parameter,
-    grid_density=1.0,
-    min_range=1.0,
-    max_range=700.0,
-    number_of_observations_to_use=None,
-    enable_occlusion_penalty=False,
-    occlusion_penalty_weight=100.0,
-):
-    """Perform grid search for a single probe."""
-    
-    # Extract observations
-    observations_values = np.array(observations.list_of_observations)
-    if number_of_observations_to_use is not None:
-        observations_values = observations_values[:number_of_observations_to_use]
-    
-    times = np.array([
-        obs_time.to_float()
-        for obs_time in observations.observation_times[:len(observations_values)]
-    ])
-    
-    # Convert pixel observations to direction vectors
-    optical_center = camera.optical_center
-    focal_lengths = camera.focal_lengths
-    pixel_lines = np.concatenate([
-        (observations_values - optical_center) @ np.linalg.inv(focal_lengths),
-        np.ones((observations_values.shape[0], 1))
-    ], axis=1)
-    pixel_lines = pixel_lines / np.linalg.norm(pixel_lines, axis=1).reshape(-1, 1)
-    
-    # Rotate to inertial frame
-    body_fixed_to_inertial = []
-    for i, pixel_line in enumerate(pixel_lines):
-        rot_matrix = rotation_model.body_fixed_to_inertial_rotation(times[i])
-        body_fixed_to_inertial.append(rot_matrix)
-        camera_to_body_fixed = camera.rotation_from_body_fixed_to_camera_frame.T
-        pixel_lines[i] = rot_matrix @ camera_to_body_fixed @ pixel_line
-    
-    # Get observer positions
-    observer_pos = np.array([observer_ephemeris.cartesian_position(time) for time in times])
-    obs_pos_norm = np.linalg.norm(observer_pos, axis=1)
-
-    true_probe_initial_position = probe_ephemeris.cartesian_position(times[0])
-    true_probe_final_position = probe_ephemeris.cartesian_position(times[-1])
-    true_initial_range = np.linalg.norm(true_probe_initial_position - observer_pos[0])
-    true_final_range = np.linalg.norm(true_probe_final_position - observer_pos[-1])
-    
-    # Surface-intersection ranges for the first and last lines of sight.
-    surface_intersection_rhos = [None, None]
-    for i in range(2):
-        j = i * (len(times) - 1)
-        cos_alpha = np.clip(
-            np.dot(pixel_lines[j], -observer_pos[j]) / obs_pos_norm[j],
-            -1.0,
-            1.0,
-        )
-        alpha = np.arccos(cos_alpha)
-        discriminant = (
-            surface_radius**2 - obs_pos_norm[j]**2 * np.sin(alpha)**2
-        )
-        if discriminant >= 0:
-            surface_intersection_rhos[i] = (
-                obs_pos_norm[j] * np.cos(alpha) - np.sqrt(discriminant)
-            )
-    
-    # Create range arrays
-    initial_ranges = np.arange(min_range, max_range + grid_density, grid_density)
-    final_ranges = np.arange(min_range, max_range + grid_density, grid_density)
-    
-    # Create grid and compute residuals
-    residuals_grid = np.zeros((len(initial_ranges), len(final_ranges)))
-    
-    print(f"  Grid search for {probe_name}: {len(initial_ranges)} x {len(final_ranges)} = {len(initial_ranges)*len(final_ranges)} combinations")
-    
-    for i, init_range in enumerate(initial_ranges):
-        if i % max(1, len(initial_ranges) // 10) == 0:
-            print(f"    Progress: {i}/{len(initial_ranges)}")
-        
-        for j, final_range in enumerate(final_ranges):
-            residuals_grid[i, j] = compute_residuals_for_range_pair(
-                init_range,
-                final_range,
-                observations_values,
-                times,
-                observer_pos,
-                pixel_lines,
-                body_fixed_to_inertial,
-                camera,
-                gravitational_parameter,
-                surface_radius,
-                enable_occlusion_penalty=enable_occlusion_penalty,
-                occlusion_penalty_weight=occlusion_penalty_weight,
-            )
-    
-    return (
-        residuals_grid,
-        initial_ranges,
-        final_ranges,
-        true_initial_range,
-        true_final_range,
-        surface_intersection_rhos[0],
-        surface_intersection_rhos[1],
-    )
-
-
-# Perform grid search for all probes
-print("\n" + "=" * 80)
-print("PERFORMING GRID SEARCH FOR ALL PROBES AND ARCS")
-print("=" * 80 + "\n")
-
-grid_search_results = {}
-IOD_errors_per_probe_mags = {}
-
+# %%
+# Grid inputs per arc: Gooding's window, anchors and range bounds, rebuilt as IOD_N_Gooding does
+mu_IOD = gravitational_parameter_IOD.estimated_gravitational_parameter
+grid_inputs = {}
 for arc_id, arc in optical_observations_manager.arc_dict.items():
-    probe_name = arc.observed_body
-    arc_start_time = arc.arc_start_time
-    arc_end_time = arc.arc_end_time
-    probe_ephemeris = bodies.get(probe_name).ephemeris
-
-    # Each arc may have observation sets from multiple observers; use the first one for
-    # camera/observer metadata (N_OBSERVERS = 1, so there is always exactly one).
-    observation_set = arc.observation_sets[0]
-    observer_name = observation_set.link_definition.link_end_id(
-        observable_models_setup.links.LinkEndType.receiver
-    ).body_name
-    camera_name = observation_set.link_definition.link_end_id(
-        observable_models_setup.links.LinkEndType.receiver
-    ).station_name
-    camera = bodies.get(observer_name).system_models.get_camera(camera_name)
-    rotation_model = bodies.get(observer_name).rotation_model
-    observer_ephemeris = bodies.get(observer_name).ephemeris
-
-    iod_overlay_data = get_iod_overlay_data_for_arc(
-        iod_gooding_output,
-        arc_id,
-        arc_start_time,
-        arc_end_time,
-        observer_ephemeris,
-        gravitational_parameter,
-    )
-    iod_initial_rho = None
-    iod_final_rho = None
-    iod_position_error_mag = None
-    iod_velocity_error_mag = None
-    matched_iod_initial_time = None
-    if iod_overlay_data is not None:
-        iod_initial_rho = iod_overlay_data["iod_initial_rho"]
-        iod_final_rho = iod_overlay_data["iod_final_rho"]
-        matched_iod_initial_time = iod_overlay_data["matched_iod_initial_time"]
-        true_probe_initial_state = probe_ephemeris.cartesian_state(arc_start_time)
-        iod_state_error = iod_overlay_data["iod_initial_state"] - true_probe_initial_state
-        iod_position_error_mag = np.linalg.norm(iod_state_error[:3])
-        iod_velocity_error_mag = np.linalg.norm(iod_state_error[3:])
-        if probe_name not in IOD_errors_per_probe_mags:
-            IOD_errors_per_probe_mags[probe_name] = []
-        IOD_errors_per_probe_mags[probe_name].append(
-            (iod_position_error_mag, iod_velocity_error_mag)
+    gooding_cutoff = arc.arc_start_time + IOD_MAXIMUM_GOODING_DURATION
+    observations_per_observer = {}
+    cameras = {}
+    for observation_set in arc.observation_sets:
+        receiver = observation_set.link_definition.link_end_id(
+            observable_models_setup.links.LinkEndType.receiver
         )
-
-    n_observations = sum(len(obs_set.observation_times) for obs_set in arc.observation_sets)
-    print(f"Processing {arc_id} ({n_observations} observations, "
-          f"t: {arc_start_time:.1f}s - {arc_end_time:.1f}s)...")
-
-    (
-        residuals_grid,
-        initial_ranges,
-        final_ranges,
-        true_initial_range,
-        true_final_range,
-        initial_surface_intersection_rho,
-        final_surface_intersection_rho,
-    ) = perform_grid_search_for_probe(
-        probe_name,
-        observation_set,
-        camera,
-        rotation_model,
-        observer_ephemeris,
-        probe_ephemeris,
-        small_body_radius,
-        gravitational_parameter,
-        grid_density=GRID_DENSITY,
-        min_range=MIN_RANGE,
-        max_range=MAX_RANGE,
-        number_of_observations_to_use=MIN_NUMBER_OF_OBSERVATIONS,
-        enable_occlusion_penalty=ENABLE_OCCLUSION_PENALTY,
-        occlusion_penalty_weight=OCCLUSION_PENALTY_WEIGHT,
-    )
-
-    grid_search_results[arc_id] = {
-        'probe_name': probe_name,
-        'observer_name': observer_name,
-        'arc_start_time': arc_start_time,
-        'arc_end_time': arc_end_time,
-        'n_observations': n_observations,
-        'residuals': residuals_grid,
-        'initial_ranges': initial_ranges,
-        'final_ranges': final_ranges,
-        'true_initial_range': true_initial_range,
-        'true_final_range': true_final_range,
-        'initial_surface_intersection_rho': initial_surface_intersection_rho,
-        'final_surface_intersection_rho': final_surface_intersection_rho,
-        'iod_initial_rho': iod_initial_rho,
-        'iod_final_rho': iod_final_rho,
-        'iod_position_error_mag': iod_position_error_mag,
-        'iod_velocity_error_mag': iod_velocity_error_mag,
-        'matched_iod_initial_time': matched_iod_initial_time,
+        observer_body = bodies.get(receiver.body_name)
+        camera = observer_body.system_models.get_camera(receiver.station_name)
+        # Plain arrays, so the camera survives the trip to a worker process
+        cameras[receiver.body_name] = SimpleNamespace(
+            focal_lengths=np.asarray(camera.focal_lengths),
+            optical_center=np.asarray(camera.optical_center),
+        )
+        set_times = np.array([
+            obs_time.to_float() for obs_time in observation_set.observation_times
+        ])
+        within_window = set_times <= gooding_cutoff
+        if not within_window.any():
+            continue
+        set_times = set_times[within_window]
+        set_pixels = np.array(observation_set.list_of_observations)[within_window]
+        set_lines, set_inertial_to_camera = pixels_to_inertial_lines_of_sight(
+            set_pixels, set_times, camera, observer_body.rotation_model
+        )
+        entry = observations_per_observer.setdefault(receiver.body_name, {
+            "times": [], "pixels": [], "lines": [], "inertial_to_camera": [], "positions": []
+        })
+        entry["times"].append(set_times)
+        entry["pixels"].append(set_pixels)
+        entry["lines"].append(set_lines)
+        entry["inertial_to_camera"].append(set_inertial_to_camera)
+        entry["positions"].append(np.array([
+            observer_body.ephemeris.cartesian_position(time) for time in set_times
+        ]))
+    observations_per_observer = {
+        name: {field: np.concatenate(chunks) for field, chunks in entry.items()}
+        for name, entry in observations_per_observer.items()
     }
 
-# %% ==============================================================================
-# PLOTTING PHASE
-# ==============================================================================
+    # Earliest and latest observation, ties to the lowest (time, observer); the range limit is
+    # the near-side body intersection when the line of sight crosses the disc
+    all_times = np.concatenate([obs["times"] for obs in observations_per_observer.values()])
+    anchors = {}
+    for end, target_epoch in (("initial", all_times.min()), ("final", all_times.max())):
+        anchor_time, name, k = min(
+            (obs["times"][k], name, int(k))
+            for name, obs in observations_per_observer.items()
+            for k in np.flatnonzero(np.abs(obs["times"] - target_epoch) <= EPOCH_TOLERANCE)
+        )
+        position = observations_per_observer[name]["positions"][k]
+        line = observations_per_observer[name]["lines"][k]
+        position_norm = np.linalg.norm(position)
+        alpha = np.arccos(np.dot(line, -position) / position_norm)
+        off_disc = small_body_radius**2 - position_norm**2 * np.sin(alpha)**2
+        near_side_range = position_norm * np.cos(alpha) - np.sqrt(max(0, off_disc))
+        anchors[end] = {
+            "observer": name,
+            "index": k,
+            "time": float(anchor_time),
+            "position": position,
+            "line": line,
+            "range_limit": (
+                near_side_range
+                if off_disc >= small_body_radius**2 * (1 - (1 - LIMB_MARGIN_FRACTION) ** 2)
+                and near_side_range > 0
+                else None
+            ),
+        }
 
-print("\n" + "=" * 80)
-print("GENERATING PLOTS")
-print("=" * 80 + "\n")
+    # Reference ranges along each anchor's line of sight, from the observer position the IOD used
+    true_ranges = {
+        end: float(
+            (bodies.get(arc.observed_body).ephemeris.cartesian_position(anchor["time"])
+             - anchor["position"]) @ anchor["line"]
+        )
+        for end, anchor in anchors.items()
+    }
+    time_of_flight = anchors["final"]["time"] - anchors["initial"]["time"]
+    iod_ranges = {}
+    for stage, states in (("Gooding", IOD_results.final_states_N_Good_per_arc),
+                          ("Patched Lambert", IOD_results.patched_lambert_states_per_arc)):
+        if arc_id not in states:
+            continue
+        final_state = keplerian_to_cartesian(
+            propagate_kepler_orbit(
+                cartesian_to_keplerian(states[arc_id], mu_IOD), time_of_flight, mu_IOD
+            ),
+            mu_IOD,
+        )
+        iod_ranges[stage] = {
+            end: float((state[:3] - anchors[end]["position"]) @ anchors[end]["line"])
+            for end, state in (("initial", states[arc_id]), ("final", final_state))
+        }
 
-for arc_id, result_data in grid_search_results.items():
-    probe_name = result_data['probe_name']
-    observer_name = result_data['observer_name']
-    arc_start_time = result_data['arc_start_time']
-    arc_end_time = result_data['arc_end_time']
-    n_observations = result_data['n_observations']
-    true_initial_range = result_data['true_initial_range']
-    true_final_range = result_data['true_final_range']
-    initial_surface_intersection_rho = result_data['initial_surface_intersection_rho']
-    final_surface_intersection_rho = result_data['final_surface_intersection_rho']
-    iod_initial_rho = result_data['iod_initial_rho']
-    iod_final_rho = result_data['iod_final_rho']
-    iod_position_error_mag = result_data['iod_position_error_mag']
-    iod_velocity_error_mag = result_data['iod_velocity_error_mag']
-    matched_iod_initial_time = result_data['matched_iod_initial_time']
-    
-    residuals_grid = result_data['residuals']
-    initial_ranges = result_data['initial_ranges']
-    final_ranges = result_data['final_ranges']
-    
-    # Find minimum residuals
-    min_idx = np.unravel_index(np.argmin(residuals_grid), residuals_grid.shape)
-    min_residual = residuals_grid[min_idx]
-    optimal_init_range = initial_ranges[min_idx[0]]
-    optimal_final_range = final_ranges[min_idx[1]]
-    admissible_mask = np.ones_like(residuals_grid, dtype=bool)
-    if initial_surface_intersection_rho is not None:
-        admissible_mask &= (
-            initial_ranges[:, np.newaxis] <= initial_surface_intersection_rho
+    grid_axes = {}
+    for end in anchors:
+        references = [true_ranges[end]] + [ranges[end] for ranges in iod_ranges.values()]
+        grid_axes[end] = np.linspace(
+            max(1.0, min(references) - GRID_HALF_WIDTH),
+            max(references) + GRID_HALF_WIDTH,
+            GRID_POINTS_PER_AXIS,
         )
-    if final_surface_intersection_rho is not None:
-        admissible_mask &= (
-            final_ranges[np.newaxis, :] <= final_surface_intersection_rho
-        )
-    bounded_min_residual = None
-    bounded_optimal_init_range = None
-    bounded_optimal_final_range = None
-    if np.any(admissible_mask):
-        bounded_residuals_grid = np.where(admissible_mask, residuals_grid, np.inf)
-        bounded_min_idx = np.unravel_index(
-            np.argmin(bounded_residuals_grid),
-            bounded_residuals_grid.shape,
-        )
-        bounded_min_residual = bounded_residuals_grid[bounded_min_idx]
-        if np.isfinite(bounded_min_residual):
-            bounded_optimal_init_range = initial_ranges[bounded_min_idx[0]]
-            bounded_optimal_final_range = final_ranges[bounded_min_idx[1]]
-    
-    # Create heatmap
-    fig, ax = plt.subplots(figsize=(11, 8))
-    
-    # Use contourf for heatmap visualization
-    im = ax.contourf(
-        final_ranges, initial_ranges, residuals_grid,
-        levels=75, cmap='viridis'
+
+    grid_inputs[arc_id] = {
+        "observations_per_observer": observations_per_observer,
+        "cameras": cameras,
+        "anchors": anchors,
+        "initial_ranges": grid_axes["initial"],
+        "final_ranges": grid_axes["final"],
+        "true_ranges": true_ranges,
+        "iod_ranges": iod_ranges,
+        # The refinement only estimates the start state, so it has an initial range alone
+        "refined_initial_range": (
+            float(
+                (IOD_results.initial_states_per_arc[arc_id][:3] - anchors["initial"]["position"])
+                @ anchors["initial"]["line"]
+            )
+            if arc_id in IOD_results.initial_states_per_arc
+            else None
+        ),
+    }
+
+# %%
+# Grid search: Gooding's cost at every range pair, arcs mapped in parallel
+def map_gooding_cost(grid_input: dict) -> np.ndarray:
+    """Pixel RMS of the two-range Lambert arc over the range grid, inf where it is infeasible."""
+    initial, final = grid_input["anchors"]["initial"], grid_input["anchors"]["final"]
+    skipped_observations = {
+        (initial["observer"], initial["index"]), (final["observer"], final["index"])
+    }
+    cost = np.full((grid_input["initial_ranges"].size, grid_input["final_ranges"].size), np.inf)
+    for i, initial_range in enumerate(grid_input["initial_ranges"]):
+        for j, final_range in enumerate(grid_input["final_ranges"]):
+            endpoints = np.array([
+                initial["position"] + initial["line"] * initial_range,
+                final["position"] + final["line"] * final_range,
+            ])
+            try:
+                _, residuals = gooding_pixel_residuals(
+                    endpoints,
+                    np.cross(endpoints[0], endpoints[1])[2] < 0,
+                    initial["time"],
+                    final["time"],
+                    grid_input["observations_per_observer"],
+                    grid_input["cameras"],
+                    mu_IOD,
+                    small_body_radius,
+                    skipped_observations,
+                    enable_occlusion_penalty=True,
+                    occlusion_penalty_weight=IOD_OCCLUSION_PENALTY_WEIGHT,
+                )
+            except (ProbeBehindCamera, RuntimeError):
+                continue
+            cost[i, j] = np.sqrt(np.mean(residuals**2))
+    return cost
+
+
+grid_start_time = time()
+grid_costs = {}
+if N_WORKERS > 1:
+    # Forked workers share the parent's memory; freezing keeps the collector from copying it
+    gc.freeze()
+    with ProcessPoolExecutor(
+        N_WORKERS, mp_context=multiprocessing.get_context("fork")
+    ) as pool:
+        futures = {
+            pool.submit(map_gooding_cost, grid_input): arc_id
+            for arc_id, grid_input in grid_inputs.items()
+        }
+        for future in as_completed(futures):
+            grid_costs[futures[future]] = future.result()
+            print(f"Range grid {len(grid_costs)}/{len(grid_inputs)}: {futures[future]}")
+    gc.unfreeze()
+else:
+    for arc_id, grid_input in grid_inputs.items():
+        grid_costs[arc_id] = map_gooding_cost(grid_input)
+        print(f"Range grid {len(grid_costs)}/{len(grid_inputs)}: {arc_id}")
+print(f"Grid search took {(time() - grid_start_time) / 60:.1f} minutes")
+
+# %%
+# Basin and ambiguity checks on the admissible part of each grid
+eight_connected = np.ones((3, 3), dtype=int)
+grid_analysis = {}
+for arc_id, grid_input in grid_inputs.items():
+    initial_ranges = grid_input["initial_ranges"]
+    final_ranges = grid_input["final_ranges"]
+    cost = grid_costs[arc_id]
+    admissible = np.isfinite(cost)
+    for end, axis in (("initial", initial_ranges[:, None]), ("final", final_ranges[None, :])):
+        if grid_input["anchors"][end]["range_limit"] is not None:
+            admissible &= axis <= grid_input["anchors"][end]["range_limit"]
+    analysis = {"reasons": []}
+    grid_analysis[arc_id] = analysis
+    if not admissible.any():
+        analysis["reasons"].append("no admissible grid point")
+        continue
+    bounded_cost = np.where(admissible, cost, np.inf)
+    minimum_index = np.unravel_index(np.argmin(bounded_cost), bounded_cost.shape)
+    analysis["minimum_cost"] = float(bounded_cost[minimum_index])
+    analysis["minimum_ranges"] = {
+        "initial": float(initial_ranges[minimum_index[0]]),
+        "final": float(final_ranges[minimum_index[1]]),
+    }
+    if (minimum_index[0] in (0, initial_ranges.size - 1)
+            or minimum_index[1] in (0, final_ranges.size - 1)):
+        analysis["reasons"].append("grid minimum on the grid edge")
+
+    regions, n_regions = label(
+        bounded_cost <= AMBIGUITY_COST_RATIO * analysis["minimum_cost"], eight_connected
     )
-    
-    # Mark the minimum
-    ax.plot(optimal_final_range, optimal_init_range, 'r*', markersize=15, label=f'Min: {min_residual:.2f}')
+    analysis["n_low_cost_regions"] = n_regions
+    if n_regions > 1:
+        analysis["reasons"].append(
+            f"{n_regions} separate regions below {AMBIGUITY_COST_RATIO} x the minimum cost"
+        )
+
+    if "Gooding" not in grid_input["iod_ranges"]:
+        analysis["reasons"].append("no Gooding solution")
+        continue
+    # Gooding is often clamped on a range limit, so its nearest cell is taken on the admissible side
+    distance_to_gooding = np.hypot(
+        initial_ranges[:, None] - grid_input["iod_ranges"]["Gooding"]["initial"],
+        final_ranges[None, :] - grid_input["iod_ranges"]["Gooding"]["final"],
+    )
+    gooding_index = np.unravel_index(
+        np.argmin(np.where(admissible, distance_to_gooding, np.inf)), cost.shape
+    )
+    basins, _ = label(
+        bounded_cost <= BASIN_COST_TOLERANCE * bounded_cost[gooding_index], eight_connected
+    )
+    if (basins[gooding_index] != basins[minimum_index]
+            and IOD_results.gooding_residuals_per_arc[arc_id]
+            > BASIN_COST_TOLERANCE * analysis["minimum_cost"]):
+        analysis["reasons"].append("Gooding outside the basin of the grid minimum")
+
+# %%
+# Heatmap per arc, file names numbered from the worst IOD start state down
+# Error coefficient as in Bennu_IOD_Main.py, on the refined state (Gooding where it failed)
+error_coefficients = {
+    arc_id: np.linalg.norm(state[:3] - true_arc_initial_states[arc_id][:3])
+    / (0.5 * small_body_radius)
+    + np.linalg.norm(state[3:] - true_arc_initial_states[arc_id][3:]) / escape_velocity
+    for arc_id, state in IOD_results.initial_states_per_arc.items()
+}
+error_ranks = {
+    arc_id: rank
+    for rank, arc_id in enumerate(
+        sorted(grid_inputs, key=lambda arc_id: -error_coefficients.get(arc_id, -np.inf)), 1
+    )
+}
+arcs_per_probe = {}
+for arc_id, arc in sorted(
+    optical_observations_manager.full_arc_dict.items(), key=lambda item: item[1].arc_start_time
+):
+    arcs_per_probe.setdefault(arc.observed_body, []).append(arc_id)
+
+for arc_id, grid_input in grid_inputs.items():
+    analysis = grid_analysis[arc_id]
+    cost = grid_costs[arc_id]
+    file_stem = (
+        f"{error_ranks[arc_id]:0{len(str(len(grid_inputs)))}d}_"
+        + re.sub(r"[^A-Za-z0-9-]+", "_", arc_id).strip("_")
+    )
+    probe_arcs = arcs_per_probe[optical_observations_manager.full_arc_dict[arc_id].observed_body]
+    finite_cost = np.ma.masked_invalid(cost)
+    if finite_cost.count() == 0:
+        continue
+    fig, (ax, pixel_ax) = plt.subplots(
+        1, 2, figsize=(20, 8), gridspec_kw={"width_ratios": [1.25, 1]}
+    )
+    mesh = ax.pcolormesh(
+        grid_input["final_ranges"], grid_input["initial_ranges"], finite_cost,
+        norm=LogNorm(vmin=finite_cost.min(), vmax=finite_cost.max()),
+        cmap="viridis", shading="nearest",
+    )
+    if "minimum_cost" in analysis:
+        ax.contour(
+            grid_input["final_ranges"], grid_input["initial_ranges"], finite_cost,
+            levels=[AMBIGUITY_COST_RATIO * analysis["minimum_cost"]],
+            colors="white", linewidths=1.0,
+        )
+        ax.plot(
+            analysis["minimum_ranges"]["final"], analysis["minimum_ranges"]["initial"],
+            "wx", markersize=12, markeredgewidth=2,
+            label=f"Grid minimum: {analysis['minimum_cost']:.3f} px",
+        )
     ax.plot(
-        true_final_range,
-        true_initial_range,
-        marker='o',
-        linestyle='None',
-        markerfacecolor='none',
-        markeredgecolor='Red',
-        markeredgewidth=2.0,
-        markersize=10,
-        label='True ranges',
+        grid_input["true_ranges"]["final"], grid_input["true_ranges"]["initial"],
+        marker="o", linestyle="None", markerfacecolor="none", markeredgecolor="red",
+        markeredgewidth=2.0, markersize=10, label="True ranges",
     )
-    if iod_initial_rho is not None and iod_final_rho is not None:
-        ax.plot(
-            iod_final_rho,
-            iod_initial_rho,
-            marker='*',
-            linestyle='None',
-            color='cyan',
-            markersize=13,
-            label='IOD_N_Gooding rho',
+    # Position and velocity error at the arc start, per stage
+    stage_errors = {
+        stage: (
+            f"{np.linalg.norm(states[arc_id][:3] - true_arc_initial_states[arc_id][:3]):.1f} m, "
+            f"{1e3 * np.linalg.norm(states[arc_id][3:] - true_arc_initial_states[arc_id][3:]):.1f}"
+            " mm/s"
         )
-    if bounded_min_residual is not None and np.isfinite(bounded_min_residual):
+        for stage, states in (("Gooding", IOD_results.final_states_N_Good_per_arc),
+                              ("Patched Lambert", IOD_results.patched_lambert_states_per_arc),
+                              ("Refined", IOD_results.initial_states_per_arc))
+        if arc_id in states
+    }
+    if "Gooding" in grid_input["iod_ranges"]:
         ax.plot(
-            bounded_optimal_final_range,
-            bounded_optimal_init_range,
-            'g*',
-            markersize=14,
-            label=f'Bounded min: {bounded_min_residual:.2f}',
+            grid_input["iod_ranges"]["Gooding"]["final"],
+            grid_input["iod_ranges"]["Gooding"]["initial"],
+            marker="*", linestyle="None", color="cyan", markersize=14,
+            label=(
+                f"Gooding: {IOD_results.gooding_residuals_per_arc[arc_id]:.3f} px, "
+                f"error {stage_errors['Gooding']}"
+            ),
         )
-    if initial_surface_intersection_rho is not None:
+    if "Patched Lambert" in grid_input["iod_ranges"]:
+        ax.plot(
+            grid_input["iod_ranges"]["Patched Lambert"]["final"],
+            grid_input["iod_ranges"]["Patched Lambert"]["initial"],
+            marker="D", linestyle="None", markerfacecolor="none", markeredgecolor="lime",
+            markeredgewidth=2.0, markersize=9,
+            label=(
+                "Patched Lambert (start state Kepler-propagated to the end): "
+                f"error {stage_errors['Patched Lambert']}"
+            ),
+        )
+    if grid_input["refined_initial_range"] is not None:
         ax.axhline(
-            initial_surface_intersection_rho,
-            color='red',
-            linestyle='--',
-            linewidth=1.5,
-            label='Initial LOS asteroid crossing',
+            grid_input["refined_initial_range"], color="orange", linestyle=":", linewidth=2.0,
+            label=f"Refined initial range: error {stage_errors['Refined']}",
         )
-    if final_surface_intersection_rho is not None:
+    if grid_input["anchors"]["initial"]["range_limit"] is not None:
+        ax.axhline(
+            grid_input["anchors"]["initial"]["range_limit"], color="red", linestyle="--",
+            linewidth=1.5, label="Initial line of sight meets the body",
+        )
+    if grid_input["anchors"]["final"]["range_limit"] is not None:
         ax.axvline(
-            final_surface_intersection_rho,
-            color='red',
-            linestyle='-',
-            linewidth=1.5,
-            label='Final LOS asteroid crossing',
+            grid_input["anchors"]["final"]["range_limit"], color="red", linestyle="-",
+            linewidth=1.5, label="Final line of sight meets the body",
         )
-    
-    ax.set_xlabel('Final Range (m)', fontsize=12)
-    ax.set_ylabel('Initial Range (m)', fontsize=12)
-    
-    # Enhanced title with arc information
-    title = f'IOD Grid Search - {arc_id} ({n_observations} obs)\nResidual L2 Norm'
-    ax.set_title(title, fontsize=14)
-    ax.legend(fontsize=10)
-    
-    cbar = fig.colorbar(im, ax=ax)
-    cbar.set_label('Residual L2 Norm (pixels)', fontsize=11)
-    
-    fig.tight_layout()
-    fig.show()
-    
-    # Print detailed arc information
-    print(f"{probe_name} (observed by {observer_name}):")
-    print(f"  Arc start time: {arc_start_time:.1f} s")
-    print(f"  Arc end time: {arc_end_time:.1f} s")
-    print(f"  Number of observations: {n_observations}")
-    print(f"  True initial range: {true_initial_range:.1f} m")
-    print(f"  True final range: {true_final_range:.1f} m")
-    if iod_initial_rho is not None and iod_final_rho is not None:
-        print(f"  IOD initial range: {iod_initial_rho:.1f} m")
-        print(f"  IOD final range: {iod_final_rho:.1f} m")
-        print(f"  IOD matched initial epoch: {matched_iod_initial_time:.1f} s")
-        print(f"  IOD initial position error magnitude: {iod_position_error_mag:.3f} m")
-        print(f"  IOD initial velocity error magnitude: {iod_velocity_error_mag:.6f} m/s")
-    if initial_surface_intersection_rho is not None:
-        print(
-            f"  Initial LOS asteroid crossing rho: "
-            f"{initial_surface_intersection_rho:.1f} m"
-        )
-    if final_surface_intersection_rho is not None:
-        print(
-            f"  Final LOS asteroid crossing rho: "
-            f"{final_surface_intersection_rho:.1f} m"
-        )
-    print(f"  Optimal initial range: {optimal_init_range:.1f} m")
-    print(f"  Optimal final range: {optimal_final_range:.1f} m")
-    print(f"  Minimum residual: {min_residual:.2f}")
-    if bounded_min_residual is not None and np.isfinite(bounded_min_residual):
-        print(f"  Bounded optimal initial range: {bounded_optimal_init_range:.1f} m")
-        print(f"  Bounded optimal final range: {bounded_optimal_final_range:.1f} m")
-        print(f"  Bounded minimum residual: {bounded_min_residual:.2f}")
-    print()
-
-# %% ==============================================================================
-# IOD OVERLAY ERROR SUMMARY
-# ==============================================================================
-
-if ENABLE_IOD_N_GOODING_OVERLAY:
-    print("\n" + "=" * 80)
-    print("IOD_N_Gooding ERROR MAGNITUDES PER PROBE")
-    print("=" * 80)
-    for probe_name, arc_errors in IOD_errors_per_probe_mags.items():
-        print(f"{probe_name}: {arc_errors}")
-
-    fig, ax, IOD_errors_per_arc = plot_IOD_errors_per_arc_length(
-        iod_gooding_output,
-        optical_observations_manager,
-        bodies,
+    ax.set_xlim(grid_input["final_ranges"][[0, -1]])
+    ax.set_ylim(grid_input["initial_ranges"][[0, -1]])
+    ax.set_xlabel("Final range (m)", fontsize=12)
+    ax.set_ylabel("Initial range (m)", fontsize=12)
+    n_observations = sum(
+        obs["times"].size for obs in grid_input["observations_per_observer"].values()
     )
-    fig.show()
+    ax.set_title(
+        f"Gooding cost - {arc_id} ({n_observations} obs)\n"
+        f"Error rank {error_ranks[arc_id]}/{len(grid_inputs)} (coefficient "
+        f"{error_coefficients.get(arc_id, np.nan):.3f}), "
+        f"maximum altitude {arc_maximum_altitudes[arc_id]:.0f} m, "
+        + (
+            f"continuation arc {probe_arcs.index(arc_id) + 1} of {len(probe_arcs)} of the probe"
+            if probe_arcs.index(arc_id) > 0
+            else f"first arc of {len(probe_arcs)} of the probe"
+        )
+        + "\n"
+        + ("; ".join(analysis["reasons"]) if analysis["reasons"] else "stable"),
+        fontsize=12,
+    )
+    ax.legend(fontsize=9)
+    cbar = fig.colorbar(mesh, ax=ax)
+    cbar.set_label("Pixel residual RMS (px)", fontsize=11)
 
-# %% ==============================================================================
-# SUMMARY
-# ==============================================================================
+    # Pixel track next to the body's limb as the anchor observer saw it at both anchors
+    for name, obs in grid_input["observations_per_observer"].items():
+        track = pixel_ax.scatter(
+            obs["pixels"][:, 0], obs["pixels"][:, 1],
+            c=(obs["times"] - grid_input["anchors"]["initial"]["time"]) / 3600,
+            cmap="plasma", s=6, label=f"{name} observations",
+        )
+    limb_ratios = {}
+    for end, linestyle in (("initial", "-"), ("final", "--")):
+        anchor = grid_input["anchors"][end]
+        obs = grid_input["observations_per_observer"][anchor["observer"]]
+        camera = grid_input["cameras"][anchor["observer"]]
+        to_centre = -anchor["position"] / np.linalg.norm(anchor["position"])
+        angular_radius = np.arcsin(small_body_radius / np.linalg.norm(anchor["position"]))
+        limb_ratios[end] = np.arccos(anchor["line"] @ to_centre) / angular_radius
+        u = np.cross(to_centre, [0.0, 0.0, 1.0])
+        u /= np.linalg.norm(u)
+        v = np.cross(to_centre, u)
+        phi = np.linspace(0, 2 * np.pi, 200)[:, None]
+        limb_directions = np.cos(angular_radius) * to_centre + np.sin(angular_radius) * (
+            np.cos(phi) * u + np.sin(phi) * v
+        )
+        limb_in_camera = limb_directions @ obs["inertial_to_camera"][anchor["index"]].T
+        limb_pixels = (
+            camera.optical_center
+            + (limb_in_camera[:, :2] / limb_in_camera[:, 2:]) @ camera.focal_lengths
+        )
+        pixel_ax.plot(
+            limb_pixels[:, 0], limb_pixels[:, 1], color="k", linestyle=linestyle,
+            linewidth=1.2, label=f"Limb at the {end} anchor",
+        )
+        pixel_ax.plot(
+            *obs["pixels"][anchor["index"]], marker="o" if end == "initial" else "s",
+            linestyle="None", markerfacecolor="none", markeredgecolor="k", markersize=10,
+            markeredgewidth=1.5, label=f"{end.capitalize()} anchor",
+        )
+    pixel_ax.set_xlim(0, SENSOR_SIZE[0])
+    pixel_ax.set_ylim(0, SENSOR_SIZE[1])
+    pixel_ax.set_aspect("equal")
+    pixel_ax.set_xlabel("x (px)", fontsize=12)
+    pixel_ax.set_ylabel("y (px)", fontsize=12)
+    pixel_ax.set_title(
+        "Pixel track - first/last line of sight at "
+        f"{limb_ratios['initial']:.3f}/{limb_ratios['final']:.3f} limb radii from the centre",
+        fontsize=12,
+    )
+    pixel_ax.legend(fontsize=9, loc="upper right")
+    fig.colorbar(track, ax=pixel_ax).set_label("Time since initial anchor (h)", fontsize=11)
+    fig.tight_layout()
+    fig.savefig(GRID_OUTPUT / (file_stem + ".svg"), dpi=300)
+    if analysis["reasons"]:
+        plt.show()
+    plt.close(fig)
 
-elapsed_time = time() - start_time
-print("=" * 80)
-print(f"Total execution time: {elapsed_time/60:.2f} minutes")
-print("=" * 80)
+# %%
+# Gooding position error against how far its cost sits above the grid minimum
+flagged_arcs = [arc_id for arc_id, analysis in grid_analysis.items() if analysis["reasons"]]
+fig, ax = plt.subplots(figsize=(9, 6))
+for is_flagged, color, name in ((False, "tab:blue", "Stable"), (True, "tab:red", "Flagged")):
+    arcs = [
+        arc_id for arc_id, analysis in grid_analysis.items()
+        if (arc_id in flagged_arcs) == is_flagged and "minimum_cost" in analysis
+        and arc_id in IOD_results.gooding_residuals_per_arc
+    ]
+    ax.scatter(
+        [IOD_results.gooding_residuals_per_arc[arc_id] / grid_analysis[arc_id]["minimum_cost"]
+         for arc_id in arcs],
+        [IOD_errors_per_arc_mags[arc_id]["position"] for arc_id in arcs],
+        color=color, label=f"{name} ({len(arcs)})", s=20,
+    )
+ax.set_xscale("log")
+ax.set_yscale("log")
+ax.set_xlabel("Gooding cost / grid minimum cost")
+ax.set_ylabel("Gooding position error at arc start (m)")
+ax.legend()
+ax.grid(True, which="both", alpha=0.3)
+fig.tight_layout()
+fig.show()
+fig.savefig(CASE_STUDY_OUTPUT / "gooding_cost_ratio_vs_error.svg", dpi=300)
+
+# %%
+# Flagged arcs, ready to paste into ARCS_TO_REMOVE_IOD_STAB of Bennu_01_single_case.py
+summary_lines = [
+    f"{len(flagged_arcs)} of {len(grid_analysis)} arcs flagged",
+    "ARCS_TO_REMOVE_IOD_STAB: list[str] = [",
+    *(
+        f"    {arc_id!r},  # {'; '.join(grid_analysis[arc_id]['reasons'])}, Gooding error "
+        f"{IOD_errors_per_arc_mags[arc_id]['position']:.1f} m"
+        if arc_id in IOD_errors_per_arc_mags
+        else f"    {arc_id!r},  # {'; '.join(grid_analysis[arc_id]['reasons'])}"
+        for arc_id in flagged_arcs
+    ),
+    "]",
+]
+summary_text = "\n".join(summary_lines)
+print("\n" + summary_text)
+(CASE_STUDY_OUTPUT / "IOD_stability_flags.txt").write_text(summary_text + "\n")
+
+print(f"Total execution time: {(time() - start_time) / 60:.2f} minutes")

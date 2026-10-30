@@ -1,18 +1,26 @@
 """Dynamic environment analysis with one single-arc propagator per body."""
 
+import argparse
+import sys
+from pathlib import Path
+
 import numpy as np
 from matplotlib import pyplot as plt
-
-from tudatpy.astro.time_representation import DateTime
 from tudatpy.astro.element_conversion import keplerian_to_cartesian_elementwise
-from tudatpy.interface import spice
+from tudatpy.astro.time_representation import DateTime
 from tudatpy.dynamics import environment_setup, propagation_setup
 from tudatpy.dynamics.simulator import DynamicsSimulator, create_dynamics_simulator
+from tudatpy.interface import spice
 
-from NABOO import DATA_DIR
+from NABOO import DATA_DIR, OUTPUT_DIR
 from NABOO.data_processing.data_handling import load_all_spice_kernels
 from NABOO.data_processing.plotting import trajectory_3d, trajectory_3d_no_identification
 from NABOO.simulation.simulation_inputs import get_rnd_surface_initial_states
+
+arg_parser = argparse.ArgumentParser()
+arg_parser.add_argument("-o", "--output_dir")
+parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
+argument_ditc = {key: value for key, value in vars(parsed_args).items() if value is not None}
 
 # ============================================================================
 # EASILY MODIFIABLE PARAMETERS
@@ -25,7 +33,7 @@ global_frame_origin = small_body_name
 global_frame_orientation = "J2000"
 gravitational_parameter = 4.89044967462
 
-number_of_random_probes = 20
+number_of_random_probes = 100
 time_separation_between_probes = 150.1111111  # s
 time_until_first_launch = 10.0  # s
 time_after_last_launch = 2.0 * 3600.0  # s
@@ -55,6 +63,12 @@ spherical_harmonics_to_measure = [
     (3, 2), # C32 and S32 term
     (3, 3), # C33 and S33 term
 ]
+
+if "output_dir" in argument_ditc:
+    CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
+else:
+    CASE_STUDY_OUTPUT = OUTPUT_DIR / ("dynamic_environment_analysis_" + str(probe_random_seed))
+CASE_STUDY_OUTPUT.mkdir(parents=True, exist_ok=True)
 
 # ============================================================================
 # ENVIRONMENT SETUP
@@ -157,39 +171,6 @@ small_body_settings.gravity_field_settings = (
     )
 )
 
-
-def create_observer_body_settings(base_body_settings):
-    base_body_settings.add_empty_settings(observer_name)
-    return base_body_settings
-
-
-def create_probe_body_settings(
-    base_body_settings: environment_setup.BodyListSettings,
-    probe_name: str,
-):
-    base_body_settings.add_empty_settings(probe_name)
-    probe_settings = base_body_settings.get(probe_name)
-    probe_settings.radiation_pressure_target_settings = (
-        environment_setup.radiation_pressure.cannonball_radiation_target(
-            reference_area=probe_reference_area,
-            radiation_pressure_coefficient=1.2,
-            per_source_occulting_bodies={"Sun": [small_body_name]},
-        )
-    )
-    probe_settings.rigid_body_settings = (
-        environment_setup.rigid_body.constant_rigid_body_properties(mass=probe_mass)
-    )
-    return base_body_settings
-
-
-def create_integrator_settings():
-    return propagation_setup.integrator.runge_kutta_fixed_step_size(
-        initial_time_step=integrator_time_step,
-        coefficient_set=propagation_setup.integrator.rkf_45,
-        order_to_use=propagation_setup.integrator.OrderToIntegrate.higher,
-    )
-
-
 def create_probe_termination_settings(probe_name: str):
     return propagation_setup.propagator.hybrid_termination(
         [
@@ -264,13 +245,20 @@ def create_single_arc_simulator(
             )
         )
 
+    integrator = propagation_setup.integrator.runge_kutta_fixed_step_size(
+        initial_time_step=integrator_time_step,
+        coefficient_set=propagation_setup.integrator.rkf_45,
+        order_to_use=propagation_setup.integrator.OrderToIntegrate.higher,
+    )
+
+
     propagator_settings = propagation_setup.propagator.translational(
         central_bodies=[small_body_name],
         acceleration_models=acceleration_models,
         bodies_to_integrate=[body_name],
         initial_states=initial_state,
         initial_time=initial_time,
-        integrator_settings=create_integrator_settings(),
+        integrator_settings=integrator,
         termination_settings=termination_settings,
         propagator=propagation_setup.propagator.cowell,
         output_variables=dependent_variables_to_save,
@@ -414,18 +402,33 @@ def get_accelerations_dict(
 # PROPAGATION
 # ============================================================================
 
+body_settings.add_empty_settings(observer_name)
 observer_simulator = create_single_arc_simulator(
     observer_name,
-    create_observer_body_settings(body_settings),
+    body_settings,
     observer_initial_state,
     t_init,
     propagation_setup.propagator.time_termination(t_final),
 )
 
+for probe in probe_names:
+    body_settings.add_empty_settings(probe)
+    probe_settings = body_settings.get(probe)
+    probe_settings.radiation_pressure_target_settings = (
+        environment_setup.radiation_pressure.cannonball_radiation_target(
+            reference_area=probe_reference_area,
+            radiation_pressure_coefficient=1.2,
+            per_source_occulting_bodies={"Sun": [small_body_name]},
+        )
+    )
+    probe_settings.rigid_body_settings = (
+        environment_setup.rigid_body.constant_rigid_body_properties(mass=probe_mass)
+    )
+
 probe_simulators = {
     probe: create_single_arc_simulator(
         probe,
-        create_probe_body_settings(body_settings, probe),
+        body_settings,
         probe_initial_states[probe],
         probe_initial_times[probe],
         create_probe_termination_settings(probe),
@@ -453,6 +456,7 @@ x = surface_radius * np.outer(np.cos(u), np.sin(v))
 y = surface_radius * np.outer(np.sin(u), np.sin(v))
 z = surface_radius * np.outer(np.ones_like(u), np.cos(v))
 ax.plot_wireframe(x, y, z, color="gray", alpha=0.3, linewidth=0.5)
+fig.savefig(CASE_STUDY_OUTPUT / "trajectory_3d.svg", dpi=300)
 
 fig, ax = trajectory_3d_no_identification(
     state_history_per_body,
@@ -460,6 +464,7 @@ fig, ax = trajectory_3d_no_identification(
     central_body_name=small_body_name,
     mark_size=25,
 )
+fig.savefig(CASE_STUDY_OUTPUT / "trajectory_3d_no_identification.svg", dpi=300)
 
 plt.show()
 
@@ -478,16 +483,23 @@ observer_acceleration_fig, observer_acceleration_ax = plot_acceleration_magnitud
     acceleration_history_per_body[observer_name],
     observer_name,
 )
+observer_acceleration_fig.savefig(
+    CASE_STUDY_OUTPUT / "observer_acceleration_magnitudes.svg", dpi=300
+)
 
 first_probe_name = probe_names[0]
 probe_acceleration_fig, probe_acceleration_ax = plot_acceleration_magnitudes(
     acceleration_history_per_probe[first_probe_name],
     first_probe_name,
 )
+probe_acceleration_fig.savefig(
+    CASE_STUDY_OUTPUT / f"{first_probe_name}_acceleration_magnitudes.svg", dpi=300
+)
 
 probe_spread_fig, probe_spread_ax = plot_probe_acceleration_spread(
     acceleration_history_per_probe,
     list(acceleration_history_per_probe.keys()),
 )
+probe_spread_fig.savefig(CASE_STUDY_OUTPUT / "probe_acceleration_spread.svg", dpi=300)
 
 plt.show()

@@ -34,7 +34,7 @@ def get_rnd_surface_initial_states(
     heading_angle_range: tuple[float, float] = (0, 360),
     seed: int|None = None,
     first_obs_visible: bool = False,
-    sensor_size: tuple[float, float]|None = None,
+    sensor_size: tuple[float, float]|list[tuple[float, float]]|None = None,
     list_of_observers: list[Body] = [],
     initial_times: list[float]|None = None
 ) -> list[np.ndarray]:
@@ -44,6 +44,9 @@ def get_rnd_surface_initial_states(
         raise ValueError("Initial times must be provided if first_obs_visible is True")
     if first_obs_visible and sensor_size is None:
         raise ValueError("Sensor size must be provided if first_obs_visible is True")
+    # One sensor size for all observers, or one per observer in list_of_observers order
+    if first_obs_visible and np.ndim(sensor_size) == 1:
+        sensor_size = [sensor_size] * len(list_of_observers)
     rand_gen = rnd.default_rng(seed)
     initial_states = []
     for i in range(number_of_initial_states):
@@ -67,7 +70,7 @@ def get_rnd_surface_initial_states(
             if not first_obs_visible:
                 initial_state_accepted = True
             else:
-                for observer in list_of_observers:
+                for observer, observer_sensor_size in zip(list_of_observers, sensor_size):
                     camera = list(observer.system_models.camera_dict.values())[0]
                     observer_pos = observer.ephemeris.cartesian_position(initial_times[i])
                     pos = initial_state[:3]
@@ -77,9 +80,9 @@ def get_rnd_surface_initial_states(
                     camera_observation = camera.calculateObservableBodyFixedPosition(rel_pos_body_fixed)
                     if (
                             camera_observation[0] > 0 and
-                            camera_observation[0] < sensor_size[0] and
+                            camera_observation[0] < observer_sensor_size[0] and
                             camera_observation[1] > 0 and
-                            camera_observation[1] < sensor_size[1] and
+                            camera_observation[1] < observer_sensor_size[1] and
                             np.dot(pos[:3], observer_pos) > 0 # Target on observer side of asteroid
                         ):
                         initial_state_accepted = True
@@ -89,6 +92,34 @@ def get_rnd_surface_initial_states(
         initial_states.append(initial_state)
 
     return initial_states
+
+def get_maximum_reachable_radius(
+    gravitational_parameter: float,
+    launch_radius: float,
+    maximum_launch_speed: float,
+    energy_margin: float = 0.1,
+) -> float:
+    """Farthest distance from the central body that a probe launched from `launch_radius` at
+    no more than `maximum_launch_speed` can reach under point-mass gravity, climbing straight up
+    until its kinetic energy is spent.
+
+    Args:
+        gravitational_parameter: Gravitational parameter of the central body.
+        launch_radius: Distance of the launch point from the body centre [m].
+        maximum_launch_speed: Launch speed cap [m/s].
+        energy_margin: Fraction of the launch energy's magnitude added to it, for the forces
+            the point mass leaves out (higher harmonics, radiation pressure).
+
+    Raises:
+        ValueError: If the launch speed cap reaches escape, so no radius bounds the probes.
+    """
+    allowed_energy = (
+        0.5 * maximum_launch_speed**2 - gravitational_parameter / launch_radius
+    ) * (1 - energy_margin)
+    if allowed_energy >= 0:
+        raise ValueError("The launch speed cap reaches escape: the probes are not bounded.")
+    return -gravitational_parameter / allowed_energy
+
 
 def get_rnd_kaula_coeff_matrices(
     max_degree: int,

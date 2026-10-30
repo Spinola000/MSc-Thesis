@@ -4,6 +4,7 @@ This module contains tools for creation or handling data involved in the NABOO t
 """
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 from tudatpy.astro.time_representation import Time
@@ -1335,6 +1336,54 @@ def get_values_per_arc(
         for arc_id, index in arc_initial_state_indices.items()
     }
 
+def transfer_parameter_values(
+        source_values: np.ndarray,
+        source_indices: ParameterIndices,
+        target_values: np.ndarray,
+        target_indices: ParameterIndices,
+) -> np.ndarray:
+    """Copy of `target_values` with every parameter also held by the source taken from it.
+
+    Parameters are matched by what they are - arc, observer, body, harmonic coefficient - not
+    by position, so the two vectors may come from sets with different arcs or radiation pressure
+    coefficients. Parameters the source does not hold keep their target value.
+
+    Args:
+        source_values: Vector laid out as `source_indices`.
+        source_indices: Indices of the set `source_values` belongs to.
+        target_values: Vector laid out as `target_indices`, providing the values not transferred.
+        target_indices: Indices of the set the returned vector belongs to.
+
+    Returns:
+        The target vector with the shared parameters overwritten.
+    """
+    values = np.array(target_values, dtype=float)
+    for source_map, target_map, size in (
+        (source_indices.arc_initial_state_indices, target_indices.arc_initial_state_indices, 6),
+        (source_indices.observer_indices, target_indices.observer_indices, 6),
+        (
+            source_indices.gravitational_parameter_indices,
+            target_indices.gravitational_parameter_indices,
+            1,
+        ),
+        (source_indices.radiation_pressure_indices, target_indices.radiation_pressure_indices, 1),
+    ):
+        for key, target_index in target_map.items():
+            if key in source_map:
+                values[target_index:target_index + size] = (
+                    source_values[source_map[key]:source_map[key] + size]
+                )
+    for body_name, target_block in target_indices.harmonic_blocks.items():
+        if body_name not in source_indices.harmonic_blocks:
+            continue
+        source_index_per_coefficient = (
+            source_indices.harmonic_blocks[body_name].index_per_coefficient
+        )
+        for coefficient, target_index in target_block.index_per_coefficient.items():
+            if coefficient in source_index_per_coefficient:
+                values[target_index] = source_values[source_index_per_coefficient[coefficient]]
+    return values
+
 def get_arc_initial_states_from_parameter_set(
         parameter_set: EstimatableParameterSet,
         optical_observations_manager: OpticalObservationCollectionManager,
@@ -1642,3 +1691,72 @@ class CaseResults:
             target: self.covariance.formal_errors[index]
             for target, index in self.covariance_indices.radiation_pressure_indices.items()
         }
+
+
+def write_error_statistics_latex_table(
+    errors_per_row: dict[str, dict[str, dict[str, float]]],
+    file_path: Path,
+    *,
+    caption: str,
+    label: str,
+    row_header: str = "Stage",
+) -> str:
+    """Print and save a LaTeX table of position and velocity error statistics over the arcs.
+
+    Args:
+        errors_per_row: Per table row, the errors per arc as {"position": m, "velocity": m/s}.
+        file_path: Text file the table is written to.
+        caption: Table caption.
+        label: Table label.
+        row_header: Header of the row-name column.
+
+    Returns:
+        The LaTeX table.
+    """
+    rows = []
+    for row_name, errors_per_arc in errors_per_row.items():
+        cells = [row_name]
+        for quantity, scale in (("position", 1.0), ("velocity", 1e3)):
+            values = scale * np.array([errors[quantity] for errors in errors_per_arc.values()])
+            if values.size == 0:
+                cells += ["--"] * 4
+                continue
+            cells += [
+                f"{statistic:.2f}"
+                for statistic in (
+                    values.mean(), np.median(values), np.percentile(values, 95), values.max()
+                )
+            ]
+        rows.append(cells)
+    column_widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+
+    colour = "[rgb]{0,0.722,0.784}"
+    lines = [
+        r"\begin{table}[h!]",
+        r"\centering",
+        r"\arrayrulecolor{black}",
+        r"\begin{tabular}{|l|l|l|l|l|l|l|l|l|}",
+        r"\hline",
+        r"\rowcolor" + colour + r" {\cellcolor" + colour + r"}"
+        + r" & \multicolumn{4}{|c|}{Position errors [m]}"
+        + r" & \multicolumn{4}{|c|}{Velocity errors [mm/s]} \\",
+        r"\hhline{|>{\arrayrulecolor" + colour + r"}->{\arrayrulecolor{black}}--------|}",
+        r"\multirow{-2}{*}{{\cellcolor" + colour + "}" + row_header + "}"
+        + r" & Mean & Median & p95 & Max & Mean & Median & p95 & Max \\",
+        r"\hline",
+    ]
+    for cells in rows:
+        lines.append(
+            " & ".join(cell.ljust(width) for cell, width in zip(cells, column_widths)) + r" \\"
+        )
+        lines.append(r"\hline")
+    lines += [
+        r"\end{tabular}",
+        r"\caption{" + caption + "}",
+        r"\label{" + label + "}",
+        r"\end{table}",
+    ]
+    table = "\n".join(lines)
+    print("\n" + table)
+    Path(file_path).write_text(table + "\n")
+    return table
