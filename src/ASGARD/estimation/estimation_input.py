@@ -9,7 +9,7 @@ from tudatpy.dynamics import parameters_setup
 from tudatpy.dynamics.parameters import EstimatableParameterSet
 from tudatpy.dynamics.parameters_setup import EstimatableParameterTypes
 
-from NABOO.data_processing.data_handling import (
+from ASGARD.data_processing.data_handling import (
     HarmonicBlockIndices,
     OpticalObservationCollectionManager,
 )

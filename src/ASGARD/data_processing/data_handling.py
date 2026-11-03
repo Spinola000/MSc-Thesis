@@ -1,6 +1,6 @@
-""" Data handling tools for NABOO
+""" Data handling tools for ASGARD
 
-This module contains tools for creation or handling data involved in the NABOO tool.
+This module contains tools for creation or handling data involved in the ASGARD tool.
 """
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -16,7 +16,7 @@ from tudatpy.estimation.observable_models.observables_simulation import Observat
 from tudatpy.estimation.observations import ObservationCollection, observations_processing
 from tudatpy.interface import spice
 
-from NABOO import DATA_DIR
+from ASGARD import DATA_DIR
 
 
 def load_all_spice_kernels() -> None:
@@ -24,7 +24,7 @@ def load_all_spice_kernels() -> None:
     
     This function will load all the standard tudat spice kernels (see
     https://py.api.tudat.space/en/latest/interface/spice.html#tudatpy.interface.spice.load_standard_kernels),
-    plus the spice kernels located in the data folder of the NABOO tool.
+    plus the spice kernels located in the data folder of the ASGARD tool.
     """
     spice.load_standard_kernels()
     for kernel in DATA_DIR.glob("spice_kernels/*"):

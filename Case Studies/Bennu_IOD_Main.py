@@ -27,13 +27,13 @@ from tudatpy.dynamics import (
 from tudatpy.estimation import observable_models_setup
 from tudatpy.estimation.observations import observations_processing
 
-from NABOO import DATA_DIR, OUTPUT_DIR
-from NABOO.data_processing.data_handling import (
+from ASGARD import DATA_DIR, OUTPUT_DIR
+from ASGARD.data_processing.data_handling import (
     OpticalObservationCollectionManager,
     load_all_spice_kernels,
     write_error_statistics_latex_table,
 )
-from NABOO.data_processing.plotting import (
+from ASGARD.data_processing.plotting import (
     plot_arc_orbit_data_historiogram,
     plot_arc_pixel_coordinates_with_gradient,
     plot_IOD_errors_per_arc_length,
@@ -43,13 +43,13 @@ from NABOO.data_processing.plotting import (
     trajectory_3d,
     trajectory_3d_no_identification,
 )
-from NABOO.estimation.initial_orbit_determination import (
+from ASGARD.estimation.initial_orbit_determination import (
     IOD_N_Gooding,
     estimate_gravitational_parameter_and_observer_states,
     pixels_to_inertial_lines_of_sight,
 )
-from NABOO.simulation.observation_simulators import SingleBodyCameraPixelsSimulator
-from NABOO.simulation.simulation_inputs import (
+from ASGARD.simulation.observation_simulators import SingleBodyCameraPixelsSimulator
+from ASGARD.simulation.simulation_inputs import (
     get_maximum_reachable_radius,
     get_rnd_kaula_coeff_matrices,
     get_rnd_surface_initial_states,

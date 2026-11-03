@@ -21,8 +21,8 @@ from tudatpy.dynamics.environment import SystemOfBodies
 from tudatpy.estimation import estimation_analysis, observable_models_setup, observations
 from tudatpy.estimation.observations import ObservationCollection, observations_processing
 
-from NABOO.data_processing.data_handling import OpticalObservationCollectionManager
-from NABOO.estimation.estimation_input import (
+from ASGARD.data_processing.data_handling import OpticalObservationCollectionManager
+from ASGARD.estimation.estimation_input import (
     get_inverse_apriori_covariance_matrix,
     get_kaula_rule_coefficients,
 )

@@ -17,7 +17,7 @@ from tudatpy.dynamics.propagation_setup.propagator import (
     PropagatorSettings,
 )
 
-from NABOO.data_processing.data_handling import OpticalObservationCollectionManager
+from ASGARD.data_processing.data_handling import OpticalObservationCollectionManager
 
 
 def get_rnd_surface_initial_states(
@@ -150,7 +150,7 @@ def get_rnd_kaula_coeff_matrices(
     share the same draw of the parameters.
 
     The constants belong to the reference radius the field is given at; see
-    `NABOO.estimation.estimation_input.get_kaula_rule_coefficients` for why they cannot be
+    `ASGARD.estimation.estimation_input.get_kaula_rule_coefficients` for why they cannot be
     converted to another one.
     """
     rand_gen = rnd.default_rng(seed)

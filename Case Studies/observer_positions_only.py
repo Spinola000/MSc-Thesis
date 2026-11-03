@@ -14,17 +14,17 @@ from tudatpy.dynamics import environment_setup, parameters_setup, propagation_se
 from tudatpy.dynamics.simulator import create_variational_equations_solver
 from tudatpy.estimation import estimation_analysis, observable_models_setup, observations_setup
 
-from NABOO import DATA_DIR
-from NABOO.data_processing.data_handling import (
+from ASGARD import DATA_DIR
+from ASGARD.data_processing.data_handling import (
     get_data_per_harmonic_parameter,
     load_all_spice_kernels,
 )
-from NABOO.data_processing.plotting import (
+from ASGARD.data_processing.plotting import (
     plot_covariance_matrix,
     plot_spherical_harmonics_SNR,
     trajectory_3d,
 )
-from NABOO.estimation.estimation_input import (
+from ASGARD.estimation.estimation_input import (
     get_inverse_apriori_covariance_matrix,
     get_kaula_rule_coefficients,
     perturb_parameter_set,

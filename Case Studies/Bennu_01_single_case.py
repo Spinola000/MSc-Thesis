@@ -21,8 +21,8 @@ from tudatpy.dynamics import (
 from tudatpy.estimation import estimation_analysis, observable_models_setup
 from tudatpy.estimation.observations import observations_processing
 
-from NABOO import DATA_DIR, OUTPUT_DIR
-from NABOO.data_processing.data_handling import (
+from ASGARD import DATA_DIR, OUTPUT_DIR
+from ASGARD.data_processing.data_handling import (
     HarmonicBlockIndices,
     OpticalObservationCollectionManager,
     ParameterIndices,
@@ -37,7 +37,7 @@ from NABOO.data_processing.data_handling import (
     transfer_parameter_values,
     write_error_statistics_latex_table,
 )
-from NABOO.data_processing.plotting import (
+from ASGARD.data_processing.plotting import (
     plot_arc_orbit_data_historiogram,
     plot_arc_pixel_coordinates_with_gradient,
     plot_covariance_matrix,
@@ -55,7 +55,7 @@ from NABOO.data_processing.plotting import (
     trajectory_3d,
     trajectory_3d_no_identification,
 )
-from NABOO.estimation.estimation_input import (
+from ASGARD.estimation.estimation_input import (
     get_inverse_apriori_covariance_matrix,
     get_kaula_rule_coefficients,
     get_kaula_signal_values,
@@ -63,13 +63,13 @@ from NABOO.estimation.estimation_input import (
     set_gravitational_parameter_to_value,
     set_spherical_harmonic_coefficients_to_zero,
 )
-from NABOO.estimation.estimation_processing import fit_arcs_to_field
-from NABOO.estimation.initial_orbit_determination import (
+from ASGARD.estimation.estimation_processing import fit_arcs_to_field
+from ASGARD.estimation.initial_orbit_determination import (
     IOD_N_Gooding,
     estimate_gravitational_parameter_and_observer_states,
 )
-from NABOO.simulation.observation_simulators import SingleBodyCameraPixelsSimulator
-from NABOO.simulation.simulation_inputs import (
+from ASGARD.simulation.observation_simulators import SingleBodyCameraPixelsSimulator
+from ASGARD.simulation.simulation_inputs import (
     create_optical_arcs_propagator,
     get_maximum_reachable_radius,
     get_rnd_kaula_coeff_matrices,

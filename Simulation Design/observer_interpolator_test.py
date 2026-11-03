@@ -14,9 +14,9 @@ from tudatpy.dynamics import environment_setup, propagation_setup
 from tudatpy.dynamics.environment import SystemOfBodies
 from tudatpy.dynamics.simulator import create_dynamics_simulator
 
-from NABOO import OUTPUT_DIR
-from NABOO.data_processing.data_handling import load_all_spice_kernels
-from NABOO.simulation.simulation_inputs import get_rnd_kaula_coeff_matrices
+from ASGARD import OUTPUT_DIR
+from ASGARD.data_processing.data_handling import load_all_spice_kernels
+from ASGARD.simulation.simulation_inputs import get_rnd_kaula_coeff_matrices
 
 arg_parser = argparse.ArgumentParser()
 arg_parser.add_argument("-o", "--output_dir")

@@ -1,4 +1,4 @@
-""" NABOO Data processing package
+""" ASGARD Data processing package
 
 Contains modules for processing the data generated during the estimation process,
 such as state history of spacecrafts, camera readings, etc.

@@ -15,9 +15,9 @@ from tudatpy.dynamics import environment_setup, propagation_setup
 from tudatpy.dynamics.simulator import create_dynamics_simulator
 from tudatpy.math import interpolators
 
-from NABOO import OUTPUT_DIR
-from NABOO.data_processing.data_handling import load_all_spice_kernels
-from NABOO.simulation.simulation_inputs import (
+from ASGARD import OUTPUT_DIR
+from ASGARD.data_processing.data_handling import load_all_spice_kernels
+from ASGARD.simulation.simulation_inputs import (
     get_rnd_kaula_coeff_matrices,
     get_rnd_surface_initial_states,
 )

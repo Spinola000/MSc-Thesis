@@ -23,8 +23,8 @@ from tudatpy.dynamics import (
 from tudatpy.estimation import estimation_analysis, observable_models_setup
 from tudatpy.estimation.observations import observations_processing
 
-from NABOO import DATA_DIR, INPUT_DIR, OUTPUT_DIR
-from NABOO.data_processing.data_handling import (
+from ASGARD import DATA_DIR, INPUT_DIR, OUTPUT_DIR
+from ASGARD.data_processing.data_handling import (
     CaseResults,
     CovarianceRecord,
     HarmonicBlockIndices,
@@ -34,7 +34,7 @@ from NABOO.data_processing.data_handling import (
     get_information_gain_ratio_per_degree_per_arc,
     load_all_spice_kernels,
 )
-from NABOO.data_processing.plotting import (
+from ASGARD.data_processing.plotting import (
     plot_coefficient_SNR_per_number_of_observers,
     plot_covariance_matrix,
     plot_information_gain_per_degree,
@@ -44,14 +44,14 @@ from NABOO.data_processing.plotting import (
     trajectory_3d,
     trajectory_3d_no_identification,
 )
-from NABOO.estimation.estimation_input import (
+from ASGARD.estimation.estimation_input import (
     get_inverse_apriori_covariance_matrix,
     get_kaula_rule_coefficients,
     get_kaula_signal_values,
 )
-from NABOO.estimation.initial_orbit_determination import is_in_eclipse
-from NABOO.simulation.observation_simulators import SingleBodyCameraPixelsSimulator
-from NABOO.simulation.simulation_inputs import (
+from ASGARD.estimation.initial_orbit_determination import is_in_eclipse
+from ASGARD.simulation.observation_simulators import SingleBodyCameraPixelsSimulator
+from ASGARD.simulation.simulation_inputs import (
     create_optical_arcs_propagator,
     get_rnd_kaula_coeff_matrices,
     get_rnd_surface_initial_states,

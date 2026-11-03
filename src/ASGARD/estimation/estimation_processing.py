@@ -14,7 +14,7 @@ from tudatpy.dynamics.propagation_setup.acceleration import AccelerationSettings
 from tudatpy.dynamics.propagation_setup.integrator import IntegratorSettings
 from tudatpy.estimation import estimation_analysis
 
-from NABOO.data_processing.data_handling import OpticalObservationCollectionManager
+from ASGARD.data_processing.data_handling import OpticalObservationCollectionManager
 
 
 @dataclass(slots=True)

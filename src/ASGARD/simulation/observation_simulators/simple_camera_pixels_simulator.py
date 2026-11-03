@@ -11,11 +11,11 @@ import numpy as np
 from tudatpy.dynamics.simulator import create_dynamics_simulator
 from tudatpy.estimation import observable_models_setup, observations_setup
 
-from NABOO.data_processing.data_handling import (
+from ASGARD.data_processing.data_handling import (
     get_initial_final_epochs_per_arc,
     merge_all_arcs_state_history,
 )
-from NABOO.simulation.simulation_inputs import create_single_acceleration_propagator_settings
+from ASGARD.simulation.simulation_inputs import create_single_acceleration_propagator_settings
 
 if TYPE_CHECKING:
     from tudatpy.dynamics.environment import SystemOfBodies

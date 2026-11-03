@@ -1,4 +1,4 @@
-""" Plotting module for NABOO tool
+""" Plotting module for ASGARD tool
 
 Contains functions for plotting the results of the estimation process.
 """
@@ -19,7 +19,7 @@ from tudatpy.estimation.estimation_analysis import CovarianceAnalysisOutput
 from tudatpy.estimation.observations import ObservationCollection, observations_processing
 from tudatpy.plotting import trajectory_3d as tudat_trajectory_3d  # noqa: F401
 
-from NABOO.data_processing.data_handling import (
+from ASGARD.data_processing.data_handling import (
     CovarianceRecord,
     EstimationRecord,
     HarmonicBlockIndices,
@@ -31,7 +31,7 @@ from NABOO.data_processing.data_handling import (
     get_pixel_residual_components_per_arc,
     get_state_history_per_body,
 )
-from NABOO.estimation.initial_orbit_determination import IOD_Result
+from ASGARD.estimation.initial_orbit_determination import IOD_Result
 
 
 def _plot_bodies_on_3d_ax(
