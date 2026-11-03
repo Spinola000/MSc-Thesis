@@ -90,10 +90,10 @@ PRIMARY_CAMERA = {
     "noise_std": 0.1, # px
 }
 SECONDARY_CAMERA = {
-    "sensor_size": (2000, 2000), # px
+    "sensor_size": (1000, 1000), # px
     "pixel_size": 3.5e-3, # mm
     "focal_length": 5.76, # mm
-    "optical_center": (1000, 1000), # px
+    "optical_center": (500, 500), # px
     "noise_std": 1.0, # px
 }
 
@@ -579,7 +579,7 @@ IOD_results = IOD_N_Gooding(
     enable_occlusion_penalty = True,
     occlusion_penalty_weight = IOD_OCCLUSION_PENALTY_WEIGHT,
     maximum_gooding_duration = IOD_MAXIMUM_GOODING_DURATION,
-    estimate_spherical_harmonics = False,
+    estimate_spherical_harmonics = True,
     maximum_degree_to_estimate = IOD_MAX_DEGREE_TO_ESTIMATE,
     maximum_order_to_estimate = IOD_MAX_ORDER_TO_ESTIMATE,
     initial_guess_J2 = J2_GUESS,

@@ -758,6 +758,7 @@ if IOD_RUN:
         seed_from_previous_arc=True,
         patched_segment_length = IOD_PATCHED_SEGMENT_LENGTH,
         patched_sigma_dv = IOD_PATCHED_SIGMA_DV,
+        initial_refinement_window=IOD_INITIAL_REFINEMENT_WINDOW,
     )
 
     IOD_errors_per_arc = {
@@ -971,7 +972,7 @@ for arc_id, res in IOD_results.residuals_std_per_arc.items():
         print(f"{arc_id} has NaN residuals. Marking for removal.")
         arcs_to_remove.append(arc_id)
         arcs_removed_by_iod_stability.append(arc_id)
-    if res > IOD_RESIDUAL_LIMIT:
+    if res > IOD_RESIDUAL_LIMIT and N_OBSERVERS == 1:
         print(f"{arc_id} has extremelly excessive residuals. Marking for removal.")
         arcs_to_remove.append(arc_id)
         arcs_removed_by_iod_stability.append(arc_id)
@@ -1317,6 +1318,7 @@ if SIMULATE_ESTIMATION:
                 )
                 estimation_input.define_estimation_settings(
                     reintegrate_variational_equations=True,
+                    save_design_matrix=False,
                 )
         
                 phase_i_output = estimator.perform_estimation(estimation_input)
@@ -1333,6 +1335,7 @@ if SIMULATE_ESTIMATION:
         )
         estimation_input.define_estimation_settings(
             reintegrate_variational_equations=True,
+            save_design_matrix=False,
         )
 
         phase_i_output = estimator.perform_estimation(estimation_input)
@@ -1485,6 +1488,7 @@ if SIMULATE_ESTIMATION:
     )
     estimation_input.define_estimation_settings(
         reintegrate_variational_equations=True,
+        save_design_matrix=False,
     )
 
     phase_ii_output = estimator.perform_estimation(estimation_input)
@@ -2019,7 +2023,10 @@ if SIMULATE_ESTIMATION and PHASE_III:
             ),
             apply_final_parameter_correction=False,
         )
-        estimation_input.define_estimation_settings(reintegrate_variational_equations=True)
+        estimation_input.define_estimation_settings(
+            reintegrate_variational_equations=True,
+            save_design_matrix=False,
+        )
         phase_iii_output = estimator.perform_estimation(estimation_input)
         phase_iii_parameters.parameter_vector = phase_iii_output.final_parameters
     except RuntimeError as error:
