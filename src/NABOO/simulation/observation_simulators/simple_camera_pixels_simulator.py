@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from tudatpy.dynamics.simulator import DynamicsSimulator
     from tudatpy.estimation.observations import ObservationCollection
 
-class SimpleCameraPixelsSimulator:
+class SingleBodyCameraPixelsSimulator:
     """Simple Camera Pixels Simulator
 
     This class implements a simple camera pixels observation simulator, which can compute

@@ -51,7 +51,7 @@ from NABOO.estimation.initial_orbit_determination import (
     IOD_N_Gooding,
     estimate_gravitational_parameter_and_observer_states,
 )
-from NABOO.simulation.observation_simulators import SimpleCameraPixelsSimulator
+from NABOO.simulation.observation_simulators import SingleBodyCameraPixelsSimulator
 from NABOO.simulation.simulation_inputs import (
     create_single_acceleration_propagator_settings,
     get_rnd_surface_initial_states,
@@ -276,7 +276,7 @@ integrator_settings_single_arc = propagation_setup.integrator.runge_kutta_fixed_
 
 # %% Create Simple Camera Pixels Simulator.
 # %% Link Ends Definiton:
-camera_pixels_simulator = SimpleCameraPixelsSimulator(
+camera_pixels_simulator = SingleBodyCameraPixelsSimulator(
     bodies=bodies,
     central_body_name=small_body_name,
     global_initial_time=t_init,
