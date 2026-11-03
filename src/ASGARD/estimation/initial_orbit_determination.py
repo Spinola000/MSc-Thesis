@@ -1548,6 +1548,10 @@ def IOD_N_Gooding(
         estimation_output = None
         best_rms = np.inf
         for candidate_name, candidate_state in candidate_states.items():
+            # A non-finite state propagates to NaN and tudat segfaults instead of raising
+            if not np.all(np.isfinite(candidate_state)):
+                print(f"Skipping non-finite {candidate_name} state for probe {probe_name}")
+                continue
             window_end = (
                 np.inf if initial_refinement_window is None
                 else i_time + initial_refinement_window
@@ -1601,7 +1605,7 @@ def IOD_N_Gooding(
                     save_state_history_per_iteration=False,
                 )
                 try:
-                    candidate_state = estimation_analysis.Estimator(
+                    window_state = estimation_analysis.Estimator(
                         bodies_estimation,
                         window_parameters,
                         observation_settings,
@@ -1613,6 +1617,13 @@ def IOD_N_Gooding(
                         f"{candidate_name} state failed for probe {probe_name}: {e}"
                     )
                     break
+                if not np.all(np.isfinite(window_state)):
+                    print(
+                        f"Refinement window of {window_end - i_time:.0f} s from the "
+                        f"{candidate_name} state gave a non-finite state for probe {probe_name}"
+                    )
+                    break
+                candidate_state = window_state
                 window_end = i_time + 2 * (window_end - i_time)
             parameters_to_estimate.parameter_vector = np.concatenate(
                 [candidate_state, initial_parameters[6:]]
