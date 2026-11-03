@@ -1400,6 +1400,7 @@ def plot_spherical_harmonics_true_to_formal_error_ratio(
         axis.set_xlabel("Degree")
         axis.set_ylabel("True error / formal error")
         axis.set_yscale("log")
+        axis.xaxis.set_major_locator(MaxNLocator(integer=True))
         axis.grid(True)
         axis.legend()
 
