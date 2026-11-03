@@ -1670,6 +1670,17 @@ if SIMULATE_ESTIMATION:
     fig.savefig(CASE_STUDY_OUTPUT / "pixels_residuals_history_per_arc.svg", dpi=300)
 
 # %%
+# Plot residuals at the best iteration, one series per arc
+if SIMULATE_ESTIMATION:
+    fig, ax = plot_pixels_residuals_per_arc(
+        phase_ii_output,
+        optical_observations_manager,
+        phase_ii_output.best_iteration,
+    )
+    fig.show()
+    fig.savefig(CASE_STUDY_OUTPUT / "pixels_residuals_best_iteration_per_arc.svg", dpi=300)
+
+# %%
 # Signal to noise ratio of the harmonic coefficients, true errors and formal errors
 if SIMULATE_ESTIMATION:
     fig, ax = plot_spherical_harmonics_SNR(
@@ -1913,9 +1924,8 @@ if SIMULATE_ESTIMATION and PHASE_III:
     phase_iii_manager = optical_observations_manager.original_manager
     if set(phase_iii_manager.full_arc_dict) != set(optical_observations_manager.full_arc_dict):
         raise ValueError("The original manager does not reproduce the arc identifiers.")
-    phase_iii_manager.observation_collection.set_constant_weight_per_observation_parser(
-        weights_per_observable
-    )
+    for parser, weight in weights_per_parser.items():
+        phase_iii_manager.observation_collection.set_constant_weight(weight, parser)
     for arc_id, arc in phase_iii_manager.arc_dict.items():
         arc.to_remove = (
             arc_id not in optical_observations_manager.arc_dict and arc_id not in readmitted_arcs

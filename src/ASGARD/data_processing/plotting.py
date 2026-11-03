@@ -1073,6 +1073,69 @@ def plot_pixels_residuals_history_per_arc(
 
     return fig, axs
 
+def plot_pixels_residuals_per_arc(
+    estimation_output: estimation_analysis.EstimationOutput,
+    observation_manager: OpticalObservationCollectionManager,
+    iteration: int,
+    *,
+    show_legend: bool | None = None,
+    maximum_legend_entries: int = 20,
+) -> tuple[plt.Figure, plt.Axes]:
+    """Single-iteration counterpart of `plot_pixels_residuals_history_per_arc`.
+
+    `iteration` is the column of `residual_history`, so `estimation_output.best_iteration` can be
+    passed directly; the title numbers it as the history plot does.
+    """
+    components_per_arc = get_pixel_residual_components_per_arc(
+        estimation_output, observation_manager
+    )
+    if not components_per_arc:
+        raise ValueError("None of the arcs of the given manager have pixel residuals.")
+
+    number_of_iterations = next(iter(components_per_arc.values()))[0].shape[1]
+    if not 0 <= iteration < number_of_iterations:
+        raise ValueError(
+            f"Iteration {iteration} is outside the {number_of_iterations} stored iterations."
+        )
+    first_observation_time = min(times[0] for _, _, times in components_per_arc.values())
+    colors = plt.cm.viridis(np.linspace(0, 1, len(components_per_arc)))
+
+    fig, ax = plt.subplots(figsize=(10, 6), dpi=300, constrained_layout=True)
+    for color, (arc_id, (residuals_u, residuals_v, times)) in zip(
+        colors, components_per_arc.items()
+    ):
+        ax.scatter(
+            times - first_observation_time,
+            np.hypot(residuals_u[:, iteration], residuals_v[:, iteration]),
+            s=10,
+            color=color,
+            label=arc_id,
+        )
+    ax.set_title(f"Residuals at iteration {iteration + 1}")
+    ax.set_xlabel("Time since first observation [s]")
+    ax.set_ylabel("Residual Value")
+    ax.grid(True)
+    ax.set_yscale("log")
+
+    if show_legend is None:
+        show_legend = len(components_per_arc) <= maximum_legend_entries
+
+    if show_legend:
+        ax.legend(
+            loc='upper left',
+            bbox_to_anchor=(1.0, 1),
+            fontsize="medium",
+            title="Arcs"
+        )
+    else:
+        arc_numbering = plt.cm.ScalarMappable(
+            cmap="viridis",
+            norm=plt.Normalize(1, len(components_per_arc)),
+        )
+        fig.colorbar(arc_numbering, ax=ax, label="Arc, in chronological order")
+
+    return fig, ax
+
 def _check_case_vector_length(
     case: str, vector_name: str, vector: np.ndarray, parameter_count: int
 ) -> None:
