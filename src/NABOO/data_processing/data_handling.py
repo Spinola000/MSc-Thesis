@@ -910,7 +910,7 @@ class OpticalObservationCollectionManager:
     ) -> list[observable_models_setup.model_settings.ObservationModelSettings]:
         """Pixel-coordinate observation model settings for every observed body and camera.
 
-        Built as `SimpleCameraPixelsSimulator` builds them (no light-time corrections or biases).
+        Built as `SingleBodyCameraPixelsSimulator` builds them (no light-time corrections or biases).
         """
         link_ends = [
             {

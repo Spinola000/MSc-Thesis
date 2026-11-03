@@ -50,7 +50,7 @@ from NABOO.estimation.estimation_input import (
     get_kaula_signal_values,
 )
 from NABOO.estimation.initial_orbit_determination import is_in_eclipse
-from NABOO.simulation.observation_simulators import SimpleCameraPixelsSimulator
+from NABOO.simulation.observation_simulators import SingleBodyCameraPixelsSimulator
 from NABOO.simulation.simulation_inputs import (
     create_optical_arcs_propagator,
     get_rnd_kaula_coeff_matrices,
@@ -566,7 +566,7 @@ def run_case(case: CaseDefinition):
     )
 
     ## Run case simulation
-    camera_pixels_simulator = SimpleCameraPixelsSimulator(
+    camera_pixels_simulator = SingleBodyCameraPixelsSimulator(
         bodies=bodies,
         central_body_name=SMALL_BODY_NAME,
         global_initial_time=SIM_START,

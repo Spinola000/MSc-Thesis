@@ -68,7 +68,7 @@ from NABOO.estimation.initial_orbit_determination import (
     IOD_N_Gooding,
     estimate_gravitational_parameter_and_observer_states,
 )
-from NABOO.simulation.observation_simulators import SimpleCameraPixelsSimulator
+from NABOO.simulation.observation_simulators import SingleBodyCameraPixelsSimulator
 from NABOO.simulation.simulation_inputs import (
     create_optical_arcs_propagator,
     get_maximum_reachable_radius,
@@ -566,7 +566,7 @@ integrator_settings_single_arc = propagation_setup.integrator.runge_kutta_fixed_
 
 # %%
 # Propagate the dynamics through the camera pixels simulator
-camera_pixels_simulator = SimpleCameraPixelsSimulator(
+camera_pixels_simulator = SingleBodyCameraPixelsSimulator(
     bodies=bodies,
     central_body_name=SMALL_BODY_NAME,
     global_initial_time=SIM_START,
