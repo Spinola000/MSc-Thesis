@@ -765,15 +765,17 @@ def plot_pixel_coordinates_grouped_arcs(
     grouped_arcs: dict[str, tuple[list[OpticalObservationArcInfo], str]],
     sup_title: str = "Pixel tracks in image plane",
 ) -> tuple[plt.Figure, plt.Axes | np.ndarray]:
-    # Phase 1: Organise observations by observer and group.
+    # Phase 1: Organise observations by observer and group, one array per arc so each arc keeps
+    # its own first and last observation.
     # The key includes the group name so the same observed body can appear in multiple
     # groups while still being rendered with the requested legend entry and color.
-    observations_by_observer: dict[str, dict[str, np.ndarray]] = {}
+    observations_by_observer: dict[str, dict[str, list[np.ndarray]]] = {}
     group_colors: dict[str, str] = {}
 
     for group_label, (arcs, color) in grouped_arcs.items():
         group_colors[group_label] = color
         for arc in arcs:
+            arc_observations_per_observer: dict[str, list[np.ndarray]] = {}
             for observation_set in arc.observation_sets:
                 observations = np.array(observation_set.list_of_observations)
                 if observations.size == 0:
@@ -781,16 +783,12 @@ def plot_pixel_coordinates_grouped_arcs(
                 observer = observation_set.link_definition.link_end_id(
                     observable_models_setup.links.LinkEndType.receiver
                 ).body_name
+                arc_observations_per_observer.setdefault(observer, []).append(observations)
 
-                if observer not in observations_by_observer:
-                    observations_by_observer[observer] = {}
-
-                if group_label not in observations_by_observer[observer]:
-                    observations_by_observer[observer][group_label] = observations
-                else:
-                    observations_by_observer[observer][group_label] = np.vstack(
-                        (observations_by_observer[observer][group_label], observations)
-                    )
+            for observer, arc_observations in arc_observations_per_observer.items():
+                observations_by_observer.setdefault(observer, {}).setdefault(
+                    group_label, []
+                ).append(np.vstack(arc_observations))
 
     # Phase 2: Determine grid layout
     unique_observers = sorted(observations_by_observer.keys())
@@ -834,28 +832,30 @@ def plot_pixel_coordinates_grouped_arcs(
         col = plot_idx % ncols
         ax = axs[row, col]
 
-        first_obs_label_added = False
-        last_obs_label_added = False
-
+        all_arc_observations = []
         for group_label in sorted(observations_by_observer[observer].keys()):
-            observations = observations_by_observer[observer][group_label]
-            color = group_colors[group_label]
+            arc_observations = observations_by_observer[observer][group_label]
+            observations = np.vstack(arc_observations)
+            ax.scatter(
+                observations[:, 0],
+                observations[:, 1],
+                s=10,
+                color=group_colors[group_label],
+                label=group_label,
+            )
+            all_arc_observations.extend(arc_observations)
 
-            u = observations[:, 0]
-            v = observations[:, 1]
-
-            ax.scatter(u, v, s=10, color=color, label=group_label)
-
-            first_label = "First obs" if not first_obs_label_added else None
-            last_label = "Last obs" if not last_obs_label_added else None
-
-            ax.scatter(u[0], v[0], color="g", marker="o", s=50, label=first_label, zorder=5)
-            ax.scatter(u[-1], v[-1], color="r", marker="x", s=50, label=last_label, zorder=5)
-
-            if first_label:
-                first_obs_label_added = True
-            if last_label:
-                last_obs_label_added = True
+        # One scatter per marker type, so every arc is marked under a single legend entry
+        first_observations = np.array([observations[0] for observations in all_arc_observations])
+        last_observations = np.array([observations[-1] for observations in all_arc_observations])
+        ax.scatter(
+            first_observations[:, 0], first_observations[:, 1],
+            color="g", marker="o", s=50, label="First obs", zorder=5,
+        )
+        ax.scatter(
+            last_observations[:, 0], last_observations[:, 1],
+            color="r", marker="x", s=50, label="Last obs", zorder=5,
+        )
 
         ax.set_xlabel("u [px]")
         ax.set_ylabel("v [px]")
