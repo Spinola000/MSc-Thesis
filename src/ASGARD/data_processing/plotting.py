@@ -1203,7 +1203,7 @@ def plot_spherical_harmonics_SNR(
         raise ValueError(
             "The keys of truth_parameters and estimated_parameters_set_per_case must be the same."
         )
-    fig, ax = plt.subplots(1, 2, figsize=(10, 6), dpi=300, constrained_layout=True)
+    fig, ax = plt.subplots(1, 2, figsize=(13, 6), dpi=300, constrained_layout=True)
     for case, estimated_parameters in estimated_parameters_set_per_case.items():
         parameter_count = estimated_parameters.parameter_set_size
         case_truth = (
@@ -1233,7 +1233,6 @@ def plot_spherical_harmonics_SNR(
     ax[0].set_yscale("log")
     ax[0].xaxis.set_major_locator(MaxNLocator(integer=True))
     ax[0].grid(True)
-    ax[0].legend()
 
     ax[1].set_title("SNR of tesseral and sectoral coefficients")
     ax[1].set_xlabel("Degree")
@@ -1241,7 +1240,9 @@ def plot_spherical_harmonics_SNR(
     ax[1].set_yscale("log")
     ax[1].xaxis.set_major_locator(MaxNLocator(integer=True))
     ax[1].grid(True)
-    ax[1].legend()
+
+    # both panels draw the same cases in the same order, so they share colours and one legend
+    fig.legend(*ax[0].get_legend_handles_labels(), loc="outside right center")
 
     return fig, ax
 
