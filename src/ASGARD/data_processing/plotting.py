@@ -4,6 +4,7 @@ Contains functions for plotting the results of the estimation process.
 """
 
 import numpy as np
+from cycler import cycler
 from matplotlib import pyplot as plt
 from matplotlib.ticker import MaxNLocator
 from tudatpy.astro.element_conversion import (
@@ -1204,6 +1205,14 @@ def plot_spherical_harmonics_SNR(
             "The keys of truth_parameters and estimated_parameters_set_per_case must be the same."
         )
     fig, ax = plt.subplots(1, 2, figsize=(13, 6), dpi=300, constrained_layout=True)
+    # 20 distinct colour/marker/line-style combinations, so cases stay apart past tab10's 10
+    style_cycle = (
+        cycler(color=plt.cm.tab20.colors)
+        + cycler(marker=["o", "s", "^", "D", "v"] * 4)
+        + cycler(linestyle=["-", "--", ":", "-."] * 5)
+    )
+    ax[0].set_prop_cycle(style_cycle)
+    ax[1].set_prop_cycle(style_cycle)
     for case, estimated_parameters in estimated_parameters_set_per_case.items():
         parameter_count = estimated_parameters.parameter_set_size
         case_truth = (
@@ -1224,8 +1233,8 @@ def plot_spherical_harmonics_SNR(
         noise_zonal, noise_tess_sect = get_harmonic_magnitudes_per_degree(
             noise_per_case[case], harmonic_block
         )
-        ax[0].plot(degrees, np.abs(signal_zonal / noise_zonal), label=case, marker="o")
-        ax[1].plot(degrees, np.abs(signal_tess_sect / noise_tess_sect), label=case, marker="o")
+        ax[0].plot(degrees, np.abs(signal_zonal / noise_zonal), label=case)
+        ax[1].plot(degrees, np.abs(signal_tess_sect / noise_tess_sect), label=case)
 
     ax[0].set_title("SNR of zonal coefficients")
     ax[0].set_xlabel("Degree")
