@@ -48,6 +48,7 @@ from ASGARD.data_processing.plotting import (
     plot_pixel_coordinates_accepted_rejected_arcs,
     plot_pixel_coordinates_grouped_arcs,
     plot_pixels_residuals_history_per_arc,
+    plot_pixels_residuals_per_arc,
     plot_spherical_harmonics_SNR,
     plot_spherical_harmonics_true_to_formal_error_ratio,
     plot_straight_line_deviation_per_arc,
@@ -110,12 +111,21 @@ STD_KAULA_RMS = 0.005
 KAULA_ALPHA_RMS = 2.01
 STD_KAULA_ALPHA_RMS = 0.12
 
-# Camera properties
-SENSOR_SIZE = (2592, 2192)
-PIXEL_SIZE = 6.5e-3 # mm
-FOCAL_LENGTH_MM = 85 # mm
-FOCAL_LENGTHS = (FOCAL_LENGTH_MM/PIXEL_SIZE, FOCAL_LENGTH_MM/PIXEL_SIZE) # px
-OPTICAL_CENTER = (1296.0, 1096.0) # px
+# Camera properties - the first observer carries the primary camera, all others the secondary
+PRIMARY_CAMERA = {
+    "sensor_size": (2592, 2192), # px
+    "pixel_size": 6.5e-3, # mm
+    "focal_length": 85, # mm
+    "optical_center": (1296.0, 1096.0), # px
+    "noise_std": 0.1, # px
+}
+SECONDARY_CAMERA = {
+    "sensor_size": (1000, 1000), # px
+    "pixel_size": 3.5e-3, # mm
+    "focal_length": 5.76, # mm
+    "optical_center": (500, 500), # px
+    "noise_std": 1.0, # px
+}
 
 # Optical target properties
 SRP_COEFFICIENT = 1.2
@@ -123,8 +133,8 @@ SRP_REFERENCE_AREA = np.pi * 0.03**2 # m^2
 TARGET_MASS = 0.2 # kg
 
 # Case geometry
-N_OBSERVERS = 1
-N_TARGETS = 100
+N_OBSERVERS = 2
+N_TARGETS = 150
 TIME_BETWEEN_TARGETS = 150.111111 # seconds
 TARGET_LAUNCH_ALTITUDE = 5 # m
 TARGET_MAXIMUM_LAUNCH_SPEED = 0.9 # fraction of the escape velocity at the surface
@@ -139,14 +149,13 @@ OBSERVER_FIRST_TRUE_ANOMALY = 111 # degrees
 
 # Simulation settings
 SEED = 42
-GRAVITY_FIELD_SEED = 2003
+GRAVITY_FIELD_SEED = 42
 RNG = np.random.default_rng(SEED)
 SIM_START = DateTime(2026, 4, 14 , 12, 0, 0).to_epoch()
 SIM_MIN_DURATION = 24 * 3600 # seconds (Simulation can continue past if targets stay alive)
 MIN_NUMBER_OF_OBSERVATIONS = 50
 TIME_BETWEEN_OBSERVATIONS = 10.0 # seconds
 TIME_BETWEEN_CARTESIAN_OBSERVATIONS = 10.0 * 60 # seconds
-OPTICAL_NOISE_STD = 0.1 # px
 CARTESIAN_NOISE_STD = 5.0 # m
 MAX_DEGREE = 20
 MAX_ORDER = 20
@@ -176,36 +185,29 @@ ARCS_TO_REMOVE_CORR: list[str] = [
 ARCS_TO_REMOVE_IOD_STAB: list[str] = [
 ]
 ARCS_TO_REMOVE_HIGH_RES: list[str] = [
-    'Arc 6: (Probe-006 -> Observer-1 (Camera))',
-    'Arc 9: (Probe-009 -> Observer-1 (Camera))',
-    'Arc 33: (Probe-033 -> Observer-1 (Camera))',
-    'Arc 36: (Probe-035 -> Observer-1 (Camera))',
-    'Arc 76: (Probe-071 -> Observer-1 (Camera))',
-    'Arc 69: (Probe-066 -> Observer-1 (Camera))',
-    'Arc 101: (Probe-052 -> Observer-1 (Camera))',
-    'Arc 111: (Probe-054 -> Observer-1 (Camera))',
 ]
 # IOD settings
 IOD_INITIAL_GUESS_GRAVITATIONAL_PARAMETER = 3.0 # m^3/s^2
-IOD_INITIAL_GUESS_J2 = 0.0
+IOD_ESTIMATE_SPHERICAL_HARMONICS = True
 IOD_MAX_DEGREE_TO_ESTIMATE = 4
 IOD_MAX_ORDER_TO_ESTIMATE = 4
 IOD_MAXIMUM_GOODING_DURATION = 1e5 # seconds
 IOD_OCCLUSION_PENALTY_WEIGHT = 1e2
 IOD_OBSERVER_STATE_PERTURBATION = [5, 5, 5, 0.01, 0.01, 0.01] # m and m/s
-IOD_RESIDUAL_LIMIT = 1.5
-IOD_PATCHED_SEGMENT_LENGTH = 400.0 # seconds, None refines the two-range Gooding state only
+IOD_RESIDUAL_LIMIT = 3
+IOD_PATCHED_SEGMENT_LENGTH = 500.0 # seconds, None refines the two-range Gooding state only
+IOD_INITIAL_REFINEMENT_WINDOW = 2000
 IOD_PATCHED_SIGMA_DV = 1e-4 # m/s
 
 # Phase - I
 MAX_RESIDUAL_MAGNITUDE = 25.0 # px
-PHASE_I_TRIES = 2
-PHASE_I_MAX_ITERATIONS = 15
+PHASE_I_TRIES = 1
+PHASE_I_MAX_ITERATIONS = 5
 PHASE_I_MAX_FAILS = 3
 PHASE_I_FAIL_ITERATIONS = 4
 
 # Phase - II
-PHASE_II_MAX_ITERATIONS = 15
+PHASE_II_MAX_ITERATIONS = 10
 
 # Phase - III, re-admitting removed arcs from their final range-scan states
 PHASE_III = False
@@ -371,23 +373,28 @@ small_body_settings.shape_settings = environment_setup.shape.spherical(
 
 # %%
 # Environment - observers
-camera_settings = [environment_setup.vehicle_systems.pinhole_camera(
-    camera_name = "Camera",
-    boresight_euler_angles=np.array([
-        np.deg2rad(0), #RA
-        np.deg2rad(0), #DEC
-        np.deg2rad(0), #Twist
-    ]),
-    focal_lengths=FOCAL_LENGTHS,
-    optical_center=OPTICAL_CENTER,
-)]
+camera_per_observer = {
+    observer: PRIMARY_CAMERA if i == 0 else SECONDARY_CAMERA
+    for i, observer in enumerate(observer_list)
+}
 
 observer_initial_states = {}
 for i, observer in enumerate(observer_list):
     body_settings.add_empty_settings(observer)
     observer_settings = body_settings.get(observer)
 
-    observer_settings.camera_settings = camera_settings
+    camera = camera_per_observer[observer]
+    focal_length_px = camera["focal_length"] / camera["pixel_size"]
+    observer_settings.camera_settings = [environment_setup.vehicle_systems.pinhole_camera(
+        camera_name = "Camera",
+        boresight_euler_angles=np.array([
+            np.deg2rad(0), #RA
+            np.deg2rad(0), #DEC
+            np.deg2rad(0), #Twist
+        ]),
+        focal_lengths=(focal_length_px, focal_length_px),
+        optical_center=camera["optical_center"],
+    )]
 
     observer_initial_states[observer] = keplerian_to_cartesian_elementwise(
         semi_major_axis=OBSERVER_SEMI_MAJOR_AXIS, # m
@@ -472,7 +479,7 @@ for target, target_initial_state in zip(target_list, get_rnd_surface_initial_sta
     flight_path_angle_range=(30, 90), # degrees
     seed=SEED+2,
     first_obs_visible=True,
-    sensor_size=SENSOR_SIZE,
+    sensor_size=[camera["sensor_size"] for camera in camera_per_observer.values()],
     list_of_observers=[bodies.get(observer) for observer in observer_list],
     initial_times=list(target_initial_times.values()),
 ))}
@@ -613,9 +620,13 @@ fig.savefig(CASE_STUDY_OUTPUT / "trajectory_3d_no_identification.svg", dpi=300)
 # %%
 # Simulate observations with the camera pixels simulator
 original_simulated_observations = camera_pixels_simulator.simulate_observations(
-    noise_level = OPTICAL_NOISE_STD,
+    noise_level = {
+        observer: camera["noise_std"] for observer, camera in camera_per_observer.items()
+    },
     time_between_observations = TIME_BETWEEN_OBSERVATIONS,
-    camera_sensor_size = SENSOR_SIZE,
+    camera_sensor_size = {
+        observer: camera["sensor_size"] for observer, camera in camera_per_observer.items()
+    },
     noise_level_observer_positions = CARTESIAN_NOISE_STD,
     observation_times_buffer = LIGHT_TIME_BUFFER,
     time_between_position_observations = TIME_BETWEEN_CARTESIAN_OBSERVATIONS
@@ -623,20 +634,16 @@ original_simulated_observations = camera_pixels_simulator.simulate_observations(
 
 # %%
 # Weight the observations in the inversion and wrap them in a manager
-pixels_parser = observations_processing.observation_parser(
-    observable_models_setup.model_settings.pixel_coordinates_type
-)
-cartesian_parser = observations_processing.observation_parser(
-    observable_models_setup.model_settings.position_observable_type
-)
-
-weights_per_observable = {
-    pixels_parser: OPTICAL_NOISE_STD ** -2,
-    cartesian_parser: CARTESIAN_NOISE_STD ** -2
+# The body parser also catches the observer's position observations, so those are re-weighted last
+weights_per_parser = {
+    observations_processing.observation_parser(observer): camera["noise_std"] ** -2
+    for observer, camera in camera_per_observer.items()
 }
-original_simulated_observations.set_constant_weight_per_observation_parser(
-    weights_per_observable
-)
+weights_per_parser[observations_processing.observation_parser(
+    observable_models_setup.model_settings.position_observable_type
+)] = CARTESIAN_NOISE_STD ** -2
+for parser, weight in weights_per_parser.items():
+    original_simulated_observations.set_constant_weight(weight, parser)
 
 optical_observations_manager = OpticalObservationCollectionManager(
     observation_collection=original_simulated_observations,
@@ -741,11 +748,14 @@ if IOD_RUN:
         enable_occlusion_penalty = True,
         occlusion_penalty_weight = IOD_OCCLUSION_PENALTY_WEIGHT,
         maximum_gooding_duration = IOD_MAXIMUM_GOODING_DURATION,
-        estimate_spherical_harmonics = False,
+        estimate_spherical_harmonics = IOD_ESTIMATE_SPHERICAL_HARMONICS,
         maximum_degree_to_estimate = IOD_MAX_DEGREE_TO_ESTIMATE,
         maximum_order_to_estimate = IOD_MAX_ORDER_TO_ESTIMATE,
         initial_guess_J2 = J2_GUESS,
         use_triangulated_endpoints = True,
+        pixel_noise = {
+            observer: camera["noise_std"] for observer, camera in camera_per_observer.items()
+        },
         kaula_K_zonal = KAULA_ZONAL,
         kaula_K_rms = KAULA_RMS,
         kaula_alpha_rms = KAULA_ALPHA_RMS,
@@ -1398,43 +1408,44 @@ if SIMULATE_ESTIMATION:
 # %%
 # Phase II - Fit arc states to the field from phase I
 if SIMULATE_ESTIMATION:
-    estimation_analysis.Estimator(
+    estimator = estimation_analysis.Estimator(
         bodies,
         estimated_parameters=parameters_to_estimate,
         observation_settings=camera_pixels_simulator.observation_settings,
         propagator_settings=estimation_propagator_settings,
     )
-    small_body_gravity_field = bodies.get(SMALL_BODY_NAME).gravity_field_model
-    range_scan = fit_arcs_to_field(
-        bodies,
-        SMALL_BODY_NAME,
-        {SMALL_BODY_NAME: (
-            small_body_gravity_field.cosine_coefficients,
-            small_body_gravity_field.sine_coefficients,
-        )},
-        get_values_per_arc(
-            phase_i_output.final_parameters,
-            estimation_indices.arc_initial_state_indices,
-        ),
-        optical_observations_manager,
-        optical_target_acceleration_settings_est,
-        integrator_settings_multi_arcs,
-        bodies_to_estimate_srp=bodies_to_estimate_SRP or (),
-        srp_coefficient_guess=SRP_COEFFICIENT,
-        light_time_buffer=LIGHT_TIME_BUFFER,
-    )
+    if PHASE_I_TRIES > 0:
+        small_body_gravity_field = bodies.get(SMALL_BODY_NAME).gravity_field_model
+        range_scan = fit_arcs_to_field(
+            bodies,
+            SMALL_BODY_NAME,
+            {SMALL_BODY_NAME: (
+                small_body_gravity_field.cosine_coefficients,
+                small_body_gravity_field.sine_coefficients,
+            )},
+            get_values_per_arc(
+                phase_i_output.final_parameters,
+                estimation_indices.arc_initial_state_indices,
+            ),
+            optical_observations_manager,
+            optical_target_acceleration_settings_est,
+            integrator_settings_multi_arcs,
+            bodies_to_estimate_srp=bodies_to_estimate_SRP or (),
+            srp_coefficient_guess=SRP_COEFFICIENT,
+            light_time_buffer=LIGHT_TIME_BUFFER,
+        )
 
-    post_fit_errors = {
-        arc: range_scan.fitted_states[arc] - true_arc_initial_states[arc]
-        for arc in range_scan.fitted_states
-    }
+        post_fit_errors = {
+            arc: range_scan.fitted_states[arc] - true_arc_initial_states[arc]
+            for arc in range_scan.fitted_states
+        }
 
-    parameters_to_estimate.parameter_vector = phase_i_output.final_parameters
-    set_arc_initial_states_to_IOD_values(
-        parameters_to_estimate,
-        optical_observations_manager,
-        range_scan.fitted_states
-    )
+        parameters_to_estimate.parameter_vector = phase_i_output.final_parameters
+        set_arc_initial_states_to_IOD_values(
+            parameters_to_estimate,
+            optical_observations_manager,
+            range_scan.fitted_states
+        )
 # %%
 # Phase II - a priori covariance, loosened on the states and the gravitational parameter
 if SIMULATE_ESTIMATION:
