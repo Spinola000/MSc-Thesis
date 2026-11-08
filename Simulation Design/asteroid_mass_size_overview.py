@@ -1,5 +1,5 @@
 """Mass against volume-equivalent diameter of small bodies, with the targets of XXI century
-missions and the Scenario B sweep range on top.
+missions on top. The three studied targets (Bennu, Apophis and Ryugu) are highlighted.
 
 Background population: Table 1 of Carry (2012), Density of asteroids, Planetary and Space
 Science 73, converted from the arXiv source (1203.4336) to data/carry_2012_density_table.csv.
@@ -15,9 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA_FILE = ROOT / "data" / "carry_2012_density_table.csv"
 OUTPUT_DIR = ROOT / "output" / "asteroid_mass_size_overview"
 
-# Scenario B sweep range
-SWEEP_DIAMETER_KM = (0.2, 1.0)
-SWEEP_DENSITY_GCC = (1.0, 3.0)
+STUDIED_TARGETS = ["Bennu", "Apophis", "Ryugu"]
 
 DENSITY_LINES_GCC = [0.5, 1.0, 2.0, 4.0, 8.0]
 
@@ -74,22 +72,13 @@ def plot_density_lines(ax, diameter_range_km, labelled=True):
                     va="center", annotation_clip=False)
 
 
-def plot_sweep_region(ax):
-    (d_min, d_max), (rho_min, rho_max) = SWEEP_DIAMETER_KM, SWEEP_DENSITY_GCC
-    diameters = np.logspace(np.log10(d_min), np.log10(d_max), 50)
-    ax.fill_between(diameters,
-                    mass_from_diameter_density_kg(diameters, rho_min * 1e3),
-                    mass_from_diameter_density_kg(diameters, rho_max * 1e3),
-                    color="tab:orange", alpha=0.2, linewidth=0, zorder=0,
-                    label="Scenario B sweep")
-
-
 def plot_targets(ax, label_offsets):
     for name, mission, diameter, mass, measured in MISSION_TARGETS:
         if name not in label_offsets:
             continue
-        ax.plot(diameter, mass, marker="*" if name == "Bennu" else "o",
-                markersize=11 if name == "Bennu" else 7,
+        studied = name in STUDIED_TARGETS
+        ax.plot(diameter, mass, marker="*" if studied else "o",
+                markersize=11 if studied else 7,
                 markerfacecolor="tab:blue" if measured else "white",
                 markeredgecolor="tab:blue", linestyle="none", zorder=3)
         ax.annotate(f"{name}\n({mission})", (diameter, mass), xytext=label_offsets[name],
@@ -106,7 +95,6 @@ def main():
     ax_all.scatter(population["diameter_km"], population["mass_kg"], s=10, color="0.75",
                    zorder=2, label=f"Carry (2012), {len(population)} bodies")
     plot_density_lines(ax_all, (0.1, 3000.0), labelled=False)
-    plot_sweep_region(ax_all)
     plot_targets(ax_all, {
         "Eros": (6, -10), "Lutetia": (6, -10), "67P": (6, -10), "Vesta": (-48, -2),
         "Ceres": (6, -22), "Psyche": (6, -14), "Itokawa": (-20, 10), "Didymos": (6, -10),
@@ -117,14 +105,13 @@ def main():
 
     ax_zoom.scatter(population["diameter_km"], population["mass_kg"], s=10, color="0.75", zorder=2)
     plot_density_lines(ax_zoom, (0.15, 1.5))
-    plot_sweep_region(ax_zoom)
     plot_targets(ax_zoom, {
         "Itokawa": (-62, -22), "Apophis": (8, -6), "Bennu": (8, -10),
         "Didymos": (-40, 10), "Ryugu": (8, -12),
     })
     ax_zoom.set_xlim(0.15, 1.5)
     ax_zoom.set_ylim(1e9, 1e13)
-    ax_zoom.set_title("(b) Scenario B sweep range")
+    ax_zoom.set_title("(b) Sub-kilometre near-Earth asteroids")
 
     for ax in (ax_all, ax_zoom):
         ax.set_xscale("log")
@@ -137,6 +124,7 @@ def main():
     ax_all.plot([], [], "o", color="tab:blue", label="Mission target, measured in situ")
     ax_all.plot([], [], "o", markerfacecolor="white", markeredgecolor="tab:blue",
                 label="Mission target, ground-based estimate")
+    ax_all.plot([], [], "*", color="tab:blue", markersize=11, label="Studied in this thesis")
     ax_all.legend(loc="upper left", fontsize=9)
 
     fig.tight_layout()

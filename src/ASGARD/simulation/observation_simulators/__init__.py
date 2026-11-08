@@ -7,8 +7,8 @@ Currently implemented simulators include:
 observers.
 """
 
-from .simple_camera_pixels_simulator import SimpleCameraPixelsSimulator
+from .simple_camera_pixels_simulator import SingleBodyCameraPixelsSimulator
 
 __all__ = (
-    "SimpleCameraPixelsSimulator",
+    "SingleBodyCameraPixelsSimulator",
 )

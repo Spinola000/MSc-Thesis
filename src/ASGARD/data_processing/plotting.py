@@ -1,9 +1,10 @@
-""" Plotting module for NABOO tool
+""" Plotting module for ASGARD tool
 
 Contains functions for plotting the results of the estimation process.
 """
 
 import numpy as np
+from cycler import cycler
 from matplotlib import pyplot as plt
 from matplotlib.ticker import MaxNLocator
 from tudatpy.astro.element_conversion import (
@@ -19,7 +20,7 @@ from tudatpy.estimation.estimation_analysis import CovarianceAnalysisOutput
 from tudatpy.estimation.observations import ObservationCollection, observations_processing
 from tudatpy.plotting import trajectory_3d as tudat_trajectory_3d  # noqa: F401
 
-from NABOO.data_processing.data_handling import (
+from ASGARD.data_processing.data_handling import (
     CovarianceRecord,
     EstimationRecord,
     HarmonicBlockIndices,
@@ -31,7 +32,7 @@ from NABOO.data_processing.data_handling import (
     get_pixel_residual_components_per_arc,
     get_state_history_per_body,
 )
-from NABOO.estimation.initial_orbit_determination import IOD_Result
+from ASGARD.estimation.initial_orbit_determination import IOD_Result
 
 
 def _plot_bodies_on_3d_ax(
@@ -112,11 +113,14 @@ def trajectory_3d_no_identification(
     _plot_bodies_on_3d_ax(ax, state_history_per_body, identified_bodies, mark_size)
 
     other_bodies_color = "tab:cyan"
+    other_bodies_label = "Probes"
     for body in other_bodies:
         positions = np.array([s[:3] for s in state_history_per_body[body].values()])
         if positions.size > 0:
             ax.plot(positions[:, 0], positions[:, 1], positions[:, 2],
-                    color=other_bodies_color, linestyle="--", linewidth=0.5, alpha=0.5)
+                    color=other_bodies_color, linestyle="--", linewidth=0.5, alpha=0.5,
+                    label=other_bodies_label)
+            other_bodies_label = "_nolegend_"
 
     ax.set_xlabel("x [m]")
     ax.set_ylabel("y [m]")
@@ -765,15 +769,17 @@ def plot_pixel_coordinates_grouped_arcs(
     grouped_arcs: dict[str, tuple[list[OpticalObservationArcInfo], str]],
     sup_title: str = "Pixel tracks in image plane",
 ) -> tuple[plt.Figure, plt.Axes | np.ndarray]:
-    # Phase 1: Organise observations by observer and group.
+    # Phase 1: Organise observations by observer and group, one array per arc so each arc keeps
+    # its own first and last observation.
     # The key includes the group name so the same observed body can appear in multiple
     # groups while still being rendered with the requested legend entry and color.
-    observations_by_observer: dict[str, dict[str, np.ndarray]] = {}
+    observations_by_observer: dict[str, dict[str, list[np.ndarray]]] = {}
     group_colors: dict[str, str] = {}
 
     for group_label, (arcs, color) in grouped_arcs.items():
         group_colors[group_label] = color
         for arc in arcs:
+            arc_observations_per_observer: dict[str, list[np.ndarray]] = {}
             for observation_set in arc.observation_sets:
                 observations = np.array(observation_set.list_of_observations)
                 if observations.size == 0:
@@ -781,16 +787,12 @@ def plot_pixel_coordinates_grouped_arcs(
                 observer = observation_set.link_definition.link_end_id(
                     observable_models_setup.links.LinkEndType.receiver
                 ).body_name
+                arc_observations_per_observer.setdefault(observer, []).append(observations)
 
-                if observer not in observations_by_observer:
-                    observations_by_observer[observer] = {}
-
-                if group_label not in observations_by_observer[observer]:
-                    observations_by_observer[observer][group_label] = observations
-                else:
-                    observations_by_observer[observer][group_label] = np.vstack(
-                        (observations_by_observer[observer][group_label], observations)
-                    )
+            for observer, arc_observations in arc_observations_per_observer.items():
+                observations_by_observer.setdefault(observer, {}).setdefault(
+                    group_label, []
+                ).append(np.vstack(arc_observations))
 
     # Phase 2: Determine grid layout
     unique_observers = sorted(observations_by_observer.keys())
@@ -834,28 +836,30 @@ def plot_pixel_coordinates_grouped_arcs(
         col = plot_idx % ncols
         ax = axs[row, col]
 
-        first_obs_label_added = False
-        last_obs_label_added = False
-
+        all_arc_observations = []
         for group_label in sorted(observations_by_observer[observer].keys()):
-            observations = observations_by_observer[observer][group_label]
-            color = group_colors[group_label]
+            arc_observations = observations_by_observer[observer][group_label]
+            observations = np.vstack(arc_observations)
+            ax.scatter(
+                observations[:, 0],
+                observations[:, 1],
+                s=10,
+                color=group_colors[group_label],
+                label=group_label,
+            )
+            all_arc_observations.extend(arc_observations)
 
-            u = observations[:, 0]
-            v = observations[:, 1]
-
-            ax.scatter(u, v, s=10, color=color, label=group_label)
-
-            first_label = "First obs" if not first_obs_label_added else None
-            last_label = "Last obs" if not last_obs_label_added else None
-
-            ax.scatter(u[0], v[0], color="g", marker="o", s=50, label=first_label, zorder=5)
-            ax.scatter(u[-1], v[-1], color="r", marker="x", s=50, label=last_label, zorder=5)
-
-            if first_label:
-                first_obs_label_added = True
-            if last_label:
-                last_obs_label_added = True
+        # One scatter per marker type, so every arc is marked under a single legend entry
+        first_observations = np.array([observations[0] for observations in all_arc_observations])
+        last_observations = np.array([observations[-1] for observations in all_arc_observations])
+        ax.scatter(
+            first_observations[:, 0], first_observations[:, 1],
+            color="g", marker="o", s=50, label="First obs", zorder=5,
+        )
+        ax.scatter(
+            last_observations[:, 0], last_observations[:, 1],
+            color="r", marker="x", s=50, label="Last obs", zorder=5,
+        )
 
         ax.set_xlabel("u [px]")
         ax.set_ylabel("v [px]")
@@ -1073,6 +1077,69 @@ def plot_pixels_residuals_history_per_arc(
 
     return fig, axs
 
+def plot_pixels_residuals_per_arc(
+    estimation_output: estimation_analysis.EstimationOutput,
+    observation_manager: OpticalObservationCollectionManager,
+    iteration: int,
+    *,
+    show_legend: bool | None = None,
+    maximum_legend_entries: int = 20,
+) -> tuple[plt.Figure, plt.Axes]:
+    """Single-iteration counterpart of `plot_pixels_residuals_history_per_arc`.
+
+    `iteration` is the column of `residual_history`, so `estimation_output.best_iteration` can be
+    passed directly; the title numbers it as the history plot does.
+    """
+    components_per_arc = get_pixel_residual_components_per_arc(
+        estimation_output, observation_manager
+    )
+    if not components_per_arc:
+        raise ValueError("None of the arcs of the given manager have pixel residuals.")
+
+    number_of_iterations = next(iter(components_per_arc.values()))[0].shape[1]
+    if not 0 <= iteration < number_of_iterations:
+        raise ValueError(
+            f"Iteration {iteration} is outside the {number_of_iterations} stored iterations."
+        )
+    first_observation_time = min(times[0] for _, _, times in components_per_arc.values())
+    colors = plt.cm.viridis(np.linspace(0, 1, len(components_per_arc)))
+
+    fig, ax = plt.subplots(figsize=(10, 6), dpi=300, constrained_layout=True)
+    for color, (arc_id, (residuals_u, residuals_v, times)) in zip(
+        colors, components_per_arc.items()
+    ):
+        ax.scatter(
+            times - first_observation_time,
+            np.hypot(residuals_u[:, iteration], residuals_v[:, iteration]),
+            s=10,
+            color=color,
+            label=arc_id,
+        )
+    ax.set_title(f"Residuals at iteration {iteration + 1}")
+    ax.set_xlabel("Time since first observation [s]")
+    ax.set_ylabel("Residual Value")
+    ax.grid(True)
+    ax.set_yscale("log")
+
+    if show_legend is None:
+        show_legend = len(components_per_arc) <= maximum_legend_entries
+
+    if show_legend:
+        ax.legend(
+            loc='upper left',
+            bbox_to_anchor=(1.0, 1),
+            fontsize="medium",
+            title="Arcs"
+        )
+    else:
+        arc_numbering = plt.cm.ScalarMappable(
+            cmap="viridis",
+            norm=plt.Normalize(1, len(components_per_arc)),
+        )
+        fig.colorbar(arc_numbering, ax=ax, label="Arc, in chronological order")
+
+    return fig, ax
+
 def _check_case_vector_length(
     case: str, vector_name: str, vector: np.ndarray, parameter_count: int
 ) -> None:
@@ -1140,7 +1207,15 @@ def plot_spherical_harmonics_SNR(
         raise ValueError(
             "The keys of truth_parameters and estimated_parameters_set_per_case must be the same."
         )
-    fig, ax = plt.subplots(1, 2, figsize=(10, 6), dpi=300, constrained_layout=True)
+    fig, ax = plt.subplots(1, 2, figsize=(13, 6), dpi=300, constrained_layout=True)
+    # 20 distinct colour/marker/line-style combinations, so cases stay apart past tab10's 10
+    style_cycle = (
+        cycler(color=plt.cm.tab20.colors)
+        + cycler(marker=["o", "s", "^", "D", "v"] * 4)
+        + cycler(linestyle=["-", "--", ":", "-."] * 5)
+    )
+    ax[0].set_prop_cycle(style_cycle)
+    ax[1].set_prop_cycle(style_cycle)
     for case, estimated_parameters in estimated_parameters_set_per_case.items():
         parameter_count = estimated_parameters.parameter_set_size
         case_truth = (
@@ -1161,8 +1236,8 @@ def plot_spherical_harmonics_SNR(
         noise_zonal, noise_tess_sect = get_harmonic_magnitudes_per_degree(
             noise_per_case[case], harmonic_block
         )
-        ax[0].plot(degrees, np.abs(signal_zonal / noise_zonal), label=case, marker="o")
-        ax[1].plot(degrees, np.abs(signal_tess_sect / noise_tess_sect), label=case, marker="o")
+        ax[0].plot(degrees, np.abs(signal_zonal / noise_zonal), label=case)
+        ax[1].plot(degrees, np.abs(signal_tess_sect / noise_tess_sect), label=case)
 
     ax[0].set_title("SNR of zonal coefficients")
     ax[0].set_xlabel("Degree")
@@ -1170,7 +1245,6 @@ def plot_spherical_harmonics_SNR(
     ax[0].set_yscale("log")
     ax[0].xaxis.set_major_locator(MaxNLocator(integer=True))
     ax[0].grid(True)
-    ax[0].legend()
 
     ax[1].set_title("SNR of tesseral and sectoral coefficients")
     ax[1].set_xlabel("Degree")
@@ -1178,7 +1252,9 @@ def plot_spherical_harmonics_SNR(
     ax[1].set_yscale("log")
     ax[1].xaxis.set_major_locator(MaxNLocator(integer=True))
     ax[1].grid(True)
-    ax[1].legend()
+
+    # both panels draw the same cases in the same order, so they share colours and one legend
+    fig.legend(*ax[0].get_legend_handles_labels(), loc="outside right center")
 
     return fig, ax
 
@@ -1400,6 +1476,7 @@ def plot_spherical_harmonics_true_to_formal_error_ratio(
         axis.set_xlabel("Degree")
         axis.set_ylabel("True error / formal error")
         axis.set_yscale("log")
+        axis.xaxis.set_major_locator(MaxNLocator(integer=True))
         axis.grid(True)
         axis.legend()
 

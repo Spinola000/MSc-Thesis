@@ -14,9 +14,9 @@ from tudatpy.dynamics import environment_setup, propagation_setup
 from tudatpy.dynamics.environment import SystemOfBodies
 from tudatpy.dynamics.simulator import create_dynamics_simulator
 
-from NABOO import OUTPUT_DIR
-from NABOO.data_processing.data_handling import load_all_spice_kernels, merge_all_arcs_state_history
-from NABOO.simulation.simulation_inputs import (
+from ASGARD import OUTPUT_DIR
+from ASGARD.data_processing.data_handling import load_all_spice_kernels, merge_all_arcs_state_history
+from ASGARD.simulation.simulation_inputs import (
     get_rnd_kaula_coeff_matrices,
     get_rnd_surface_initial_states,
 )

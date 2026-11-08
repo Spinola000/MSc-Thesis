@@ -12,10 +12,10 @@ from tudatpy.dynamics import environment_setup, propagation_setup
 from tudatpy.dynamics.simulator import DynamicsSimulator, create_dynamics_simulator
 from tudatpy.interface import spice
 
-from NABOO import DATA_DIR, OUTPUT_DIR
-from NABOO.data_processing.data_handling import load_all_spice_kernels
-from NABOO.data_processing.plotting import trajectory_3d, trajectory_3d_no_identification
-from NABOO.simulation.simulation_inputs import get_rnd_surface_initial_states
+from ASGARD import DATA_DIR, OUTPUT_DIR
+from ASGARD.data_processing.data_handling import load_all_spice_kernels
+from ASGARD.data_processing.plotting import trajectory_3d, trajectory_3d_no_identification
+from ASGARD.simulation.simulation_inputs import get_rnd_surface_initial_states
 
 arg_parser = argparse.ArgumentParser()
 arg_parser.add_argument("-o", "--output_dir")

@@ -1,6 +1,6 @@
-""" NABOO - Numerical Asteroid Body Optical Observation
+""" ASGARD - ASteroid GrAvity field Recovery from Deployed targets
 
-NABOO is a software package for the simulation and estimation of asteroid properties
+ASGARD is a software package for the simulation and estimation of asteroid properties
 via optical observation data from one or more observer spacecraft.
 
 Author: Diogo Spinola

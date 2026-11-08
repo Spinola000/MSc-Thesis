@@ -1,7 +1,7 @@
 """ Asteroid J2 estimation with multiple probes and camera observations.
 
 Test the estimation pipeline for estimating J2 of an asteroid, while helping the
-development of the NABOO tool.
+development of the ASGARD tool.
 """
 # %% Imports
 from time import time
@@ -19,8 +19,8 @@ from tudatpy.estimation import estimation_analysis, observable_models_setup, obs
 from tudatpy.estimation.observations import observations_processing
 from tudatpy.interface import spice
 
-from NABOO import DATA_DIR
-from NABOO.data_processing.data_handling import (
+from ASGARD import DATA_DIR
+from ASGARD.data_processing.data_handling import (
     OpticalObservationCollectionManager,
     get_arc_short_string,
     get_data_per_harmonic_parameter,
@@ -28,7 +28,7 @@ from NABOO.data_processing.data_handling import (
     get_pixel_residuals_per_probe,
     load_all_spice_kernels,
 )
-from NABOO.data_processing.plotting import (
+from ASGARD.data_processing.plotting import (
     plot_covariance_matrix,
     plot_IOD_errors_per_arc_length,
     plot_kepler_deviation_per_arc,
@@ -42,17 +42,17 @@ from NABOO.data_processing.plotting import (
     trajectory_3d,
     trajectory_3d_no_identification,
 )
-from NABOO.estimation.estimation_input import (
+from ASGARD.estimation.estimation_input import (
     get_inverse_apriori_covariance_matrix,
     get_kaula_rule_coefficients,
     perturb_parameter_set,
 )
-from NABOO.estimation.initial_orbit_determination import (
+from ASGARD.estimation.initial_orbit_determination import (
     IOD_N_Gooding,
     estimate_gravitational_parameter_and_observer_states,
 )
-from NABOO.simulation.observation_simulators import SimpleCameraPixelsSimulator
-from NABOO.simulation.simulation_inputs import (
+from ASGARD.simulation.observation_simulators import SingleBodyCameraPixelsSimulator
+from ASGARD.simulation.simulation_inputs import (
     create_single_acceleration_propagator_settings,
     get_rnd_surface_initial_states,
 )
@@ -276,7 +276,7 @@ integrator_settings_single_arc = propagation_setup.integrator.runge_kutta_fixed_
 
 # %% Create Simple Camera Pixels Simulator.
 # %% Link Ends Definiton:
-camera_pixels_simulator = SimpleCameraPixelsSimulator(
+camera_pixels_simulator = SingleBodyCameraPixelsSimulator(
     bodies=bodies,
     central_body_name=small_body_name,
     global_initial_time=t_init,

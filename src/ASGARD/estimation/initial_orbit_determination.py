@@ -21,8 +21,8 @@ from tudatpy.dynamics.environment import SystemOfBodies
 from tudatpy.estimation import estimation_analysis, observable_models_setup, observations
 from tudatpy.estimation.observations import ObservationCollection, observations_processing
 
-from NABOO.data_processing.data_handling import OpticalObservationCollectionManager
-from NABOO.estimation.estimation_input import (
+from ASGARD.data_processing.data_handling import OpticalObservationCollectionManager
+from ASGARD.estimation.estimation_input import (
     get_inverse_apriori_covariance_matrix,
     get_kaula_rule_coefficients,
 )
@@ -469,6 +469,9 @@ def patched_lambert_initial_state(
     Keplerian Lambert arc between consecutive knots, so the Kepler model only has to hold
     over one segment. The velocity jump at every interior knot enters the fit as a
     residual with 1-sigma `sigma_dv`; without it the segments decouple and the ranges drift.
+    Every knot epoch that several observers share is triangulated, and the fit is redone with
+    the triangulated range as a prior on that knot, weighted against the first fit's
+    normalised pixel RMS, since model error rather than noise sets it.
 
     Args:
         observations: Time-sorted per-observation arrays: `times` (n,), `pixels` (n, 2),
@@ -510,6 +513,30 @@ def patched_lambert_initial_state(
     lower = np.ones(knots.size)
     rho_seed = np.clip(rho_seed, lower + 1e-3, upper - 1e-3)
 
+    prior_knots, prior_ranges, prior_sigmas = [], [], []
+    noise_per_observation = np.broadcast_to(pixel_noise, n_obs)
+    for j, k in enumerate(knots):
+        shared = np.flatnonzero(np.abs(times - times[k]) <= EPOCH_TOLERANCE)
+        if shared.size < 2:
+            continue
+        point, min_eigenvalue = triangulate_lines_of_sight(
+            observations["lines"][shared], observations["positions"][shared]
+        )
+        if point is None or np.linalg.norm(point) <= surface_radius:
+            continue
+        sigma_angular = np.max(noise_per_observation[shared] / np.min(
+            np.diagonal(observations["focal_lengths"][shared], axis1=1, axis2=2), axis=1
+        ))
+        prior_knots.append(j)
+        prior_ranges.append((point - knot_positions[j]) @ knot_lines[j])
+        prior_sigmas.append(triangulation_depth_sigma(
+            point, observations["positions"][shared], sigma_angular, min_eigenvalue
+        ))
+    prior_knots = np.array(prior_knots, dtype=int)
+    prior_ranges = np.array(prior_ranges)
+    prior_sigmas = np.array(prior_sigmas)
+    prior_scale = 0.0  # zero keeps the priors out of the first fit
+
     def lambert_segments(rho):
         endpoints = knot_positions + rho[:, None] * knot_lines
         segments = []
@@ -529,7 +556,7 @@ def patched_lambert_initial_state(
             ))
         return segments
 
-    n_residuals = 2 * n_obs + 3 * (n_segments - 1)
+    n_residuals = 2 * n_obs + 3 * (n_segments - 1) + prior_knots.size
 
     def residuals(rho):
         try:
@@ -562,6 +589,7 @@ def patched_lambert_initial_state(
         stacked = np.concatenate(
             [(pixel_residuals / np.reshape(pixel_noise, (-1, 1))).ravel()]
             + [np.ravel(kinks) / sigma_dv]
+            + [prior_scale * (rho[prior_knots] - prior_ranges) / prior_sigmas]
         )
         return stacked if np.all(np.isfinite(stacked)) else np.full(n_residuals, 1e3)
 
@@ -571,12 +599,22 @@ def patched_lambert_initial_state(
         sparsity[2 * k: 2 * k + 2, segment_of[k]: segment_of[k] + 2] = 1
     for j in range(n_segments - 1):
         sparsity[2 * n_obs + 3 * j: 2 * n_obs + 3 * j + 3, j: j + 3] = 1
+    for i, j in enumerate(prior_knots):
+        sparsity[2 * n_obs + 3 * (n_segments - 1) + i, j] = 1
 
+    fit = partial(
+        least_squares, residuals, bounds=(lower, upper), method="trf", jac_sparsity=sparsity,
+        x_scale=10.0, diff_step=2.5e-5, xtol=1e-10, ftol=1e-10, gtol=1e-10, max_nfev=300,
+    )
     try:
-        solution = least_squares(
-            residuals, rho_seed, bounds=(lower, upper), method="trf", jac_sparsity=sparsity,
-            x_scale=10.0, diff_step=2.5e-5, xtol=1e-10, ftol=1e-10, gtol=1e-10, max_nfev=300,
-        )
+        solution = fit(rho_seed)
+        if prior_knots.size:
+            prior_scale = max(1.0, np.sqrt(np.mean(solution.fun[:2 * n_obs] ** 2)))
+            prior_seed = solution.x.copy()
+            prior_seed[prior_knots] = np.clip(
+                prior_ranges, lower[prior_knots] + 1e-3, upper[prior_knots] - 1e-3
+            )
+            solution = fit(prior_seed)
         position, velocity, _ = lambert_segments(solution.x)[0]
     except (RuntimeError, ValueError):
         return None
@@ -801,8 +839,10 @@ def IOD_N_Gooding(
             observer, it also weights the Gooding residuals relative to the least noisy camera,
             so the Gooding RMS stays in that camera's pixels.
         maximum_depth_sigma: Largest tolerated 1-sigma depth uncertainty [m] of a
-            triangulated endpoint. Beyond this the endpoint is estimated as a range
-            instead. Only used when use_triangulated_endpoints is True.
+            triangulated endpoint. Beyond this the endpoint is estimated as a range, with
+            the triangulation kept as a prior on it: Gooding is refitted with it, weighted
+            against the fit's own pixel RMS, from both its best ranges and the triangulated
+            ones. Only used when use_triangulated_endpoints is True.
         surface_departure_over_triangulation: At a first-detection start seen by several
             observers, prefer the surface-intersection pin over triangulation. Default
             False, i.e. triangulation (a measurement) wins over the surface assumption.
@@ -990,6 +1030,7 @@ def IOD_N_Gooding(
         # least-squares intersection instead of estimating a range.
         fixed_initial_position = None
         fixed_final_position = None
+        range_priors = [None, None]
         if use_triangulated_endpoints:
             def triangulated_endpoint(target_epoch):
                 lines, positions, names = [], [], []
@@ -1015,13 +1056,29 @@ def IOD_N_Gooding(
                 depth_sigma = triangulation_depth_sigma(
                     point, positions, sigma_angular, min_eigenvalue
                 )
-                return point if depth_sigma <= maximum_depth_sigma else None
+                return {"point": point, "depth_sigma": depth_sigma}
 
-            fixed_final_position = triangulated_endpoint(final_time)
-            if not (fix_initial_range and surface_departure_over_triangulation):
-                fixed_initial_position = triangulated_endpoint(initial_time)
-                if fixed_initial_position is not None:
-                    fix_initial_range = False  # triangulation supersedes the surface pin
+            triangulations = [
+                None if fix_initial_range and surface_departure_over_triangulation
+                else triangulated_endpoint(initial_time),
+                triangulated_endpoint(final_time),
+            ]
+            fixed_positions = [None, None]
+            for k, (triangulation, position, line) in enumerate(zip(
+                triangulations, (initial_position, final_position), (initial_line, final_line)
+            )):
+                if triangulation is None:
+                    continue
+                if triangulation["depth_sigma"] <= maximum_depth_sigma:
+                    fixed_positions[k] = triangulation["point"]
+                else:
+                    range_priors[k] = {
+                        "range": (triangulation["point"] - position) @ line,
+                        "sigma": triangulation["depth_sigma"],
+                    }
+            fixed_initial_position, fixed_final_position = fixed_positions
+            if fixed_initial_position is not None:
+                fix_initial_range = False  # triangulation supersedes the surface pin
 
         # A free end estimates a range; a fixed end is a surface pin (on its line of sight,
         # residual structurally zero -> dropped) or a triangulated position (off it, kept).
@@ -1066,11 +1123,12 @@ def IOD_N_Gooding(
             pixel_scale_per_observer=pixel_scale_per_observer,
         )
 
-        def solve_from(initial_rhos):
+        def solve_from(initial_rhos, prior_scale=0.0):
             """Bounded least-squares fit of the free ranges; a fixed end stays put.
 
             Restartable from different range guesses. Returns None if the seed itself puts
-            the probe behind a camera, so the caller can retry from another seed.
+            the probe behind a camera, so the caller can retry from another seed. A non-zero
+            `prior_scale` [px] appends the range priors of the free ends, in units of it.
             """
             free_axes = [a for a, free in enumerate((free_initial, free_final)) if free]
             upper = np.array([np.inf if limit is None else limit for limit in limits_rho])
@@ -1081,7 +1139,12 @@ def IOD_N_Gooding(
                 trial[free_axes] = free_ranges
                 endpoints = endpoints_from_ranges(trial)
                 is_retrograde = np.cross(endpoints[0], endpoints[-1])[2] < 0
-                return lambert_departure_and_residuals(endpoints, is_retrograde)
+                state, pixel_residuals = lambert_departure_and_residuals(endpoints, is_retrograde)
+                prior_residuals = [
+                    prior_scale * (trial[k] - range_priors[k]["range"]) / range_priors[k]["sigma"]
+                    for k in free_axes if prior_scale and range_priors[k] is not None
+                ]
+                return state, np.concatenate([pixel_residuals, prior_residuals])
 
             try:
                 n_residuals = evaluate(ranges[free_axes])[1].size
@@ -1184,6 +1247,30 @@ def IOD_N_Gooding(
             gooding_initial_state, best_residuals_avg, rhos = min(
                 solutions, key=lambda solution: solution[1]
             )
+            free_priors = {
+                k: prior
+                for k, (prior, free) in enumerate(zip(range_priors, (free_initial, free_final)))
+                if prior is not None and free
+            }
+            if free_priors:
+                # Kepler's model error, not the pixel noise, sets the residual scale
+                prior_scale = max(best_residuals_avg, min(pixel_noise_per_observer.values()))
+                prior_seed = rhos.copy()
+                for k, prior in free_priors.items():
+                    prior_seed[k] = prior["range"]
+                prior_solutions = [
+                    solution for solution in (
+                        solve_from(rhos, prior_scale), solve_from(prior_seed, prior_scale)
+                    ) if solution is not None
+                ]
+                if prior_solutions:
+                    gooding_initial_state, best_residuals_avg, rhos = min(
+                        prior_solutions, key=lambda solution: solution[1]
+                    )
+                    print(
+                        f"Gooding refitted with triangulated range priors {free_priors}: "
+                        f"ranges {rhos}"
+                    )
 
         candidate_states = {"Gooding": gooding_initial_state}
         if patched_segment_length is not None:
@@ -1461,6 +1548,10 @@ def IOD_N_Gooding(
         estimation_output = None
         best_rms = np.inf
         for candidate_name, candidate_state in candidate_states.items():
+            # A non-finite state propagates to NaN and tudat segfaults instead of raising
+            if not np.all(np.isfinite(candidate_state)):
+                print(f"Skipping non-finite {candidate_name} state for probe {probe_name}")
+                continue
             window_end = (
                 np.inf if initial_refinement_window is None
                 else i_time + initial_refinement_window
@@ -1514,7 +1605,7 @@ def IOD_N_Gooding(
                     save_state_history_per_iteration=False,
                 )
                 try:
-                    candidate_state = estimation_analysis.Estimator(
+                    window_state = estimation_analysis.Estimator(
                         bodies_estimation,
                         window_parameters,
                         observation_settings,
@@ -1526,6 +1617,13 @@ def IOD_N_Gooding(
                         f"{candidate_name} state failed for probe {probe_name}: {e}"
                     )
                     break
+                if not np.all(np.isfinite(window_state)):
+                    print(
+                        f"Refinement window of {window_end - i_time:.0f} s from the "
+                        f"{candidate_name} state gave a non-finite state for probe {probe_name}"
+                    )
+                    break
+                candidate_state = window_state
                 window_end = i_time + 2 * (window_end - i_time)
             parameters_to_estimate.parameter_vector = np.concatenate(
                 [candidate_state, initial_parameters[6:]]

@@ -1,6 +1,6 @@
-""" Data handling tools for NABOO
+""" Data handling tools for ASGARD
 
-This module contains tools for creation or handling data involved in the NABOO tool.
+This module contains tools for creation or handling data involved in the ASGARD tool.
 """
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -16,7 +16,7 @@ from tudatpy.estimation.observable_models.observables_simulation import Observat
 from tudatpy.estimation.observations import ObservationCollection, observations_processing
 from tudatpy.interface import spice
 
-from NABOO import DATA_DIR
+from ASGARD import DATA_DIR
 
 
 def load_all_spice_kernels() -> None:
@@ -24,7 +24,7 @@ def load_all_spice_kernels() -> None:
     
     This function will load all the standard tudat spice kernels (see
     https://py.api.tudat.space/en/latest/interface/spice.html#tudatpy.interface.spice.load_standard_kernels),
-    plus the spice kernels located in the data folder of the NABOO tool.
+    plus the spice kernels located in the data folder of the ASGARD tool.
     """
     spice.load_standard_kernels()
     for kernel in DATA_DIR.glob("spice_kernels/*"):
@@ -556,9 +556,21 @@ class OpticalObservationArcInfo:
 
 @dataclass(slots=True)
 class OpticalObservationCollectionManager:
-    """Class to manage a collection of optical observation arcs."""
+    """Class to manage a collection of optical observation arcs.
+
+    Pixel observations of an observer seen by another observer are kept apart in
+    `observer_arcs_info`. Observers are single-arc bodies, so these arcs have no arc state of their
+    own and are never split, removed or passed to the IOD. `arcs_info` only holds the optical
+    target arcs. An observed body counts as an observer if it is in `known_observers` or if it
+    receives pixel observations itself. Pass `known_observers` whenever observers observe each
+    other, since an observer whose camera sees nothing would otherwise be taken for a target.
+    """
     observation_collection: ObservationCollection = field(
         init=True,
+        repr=False
+    )
+    known_observers: frozenset[str] = field(
+        default=frozenset(),
         repr=False
     )
     arcs_info: list[OpticalObservationArcInfo] = field(
@@ -570,6 +582,11 @@ class OpticalObservationCollectionManager:
         repr=False
     )
     removed_arcs_info: list[OpticalObservationArcInfo] = field(
+        init=False,
+        default_factory=list,
+        repr=False
+    )
+    observer_arcs_info: list[OpticalObservationArcInfo] = field(
         init=False,
         default_factory=list,
         repr=False
@@ -589,13 +606,22 @@ class OpticalObservationCollectionManager:
     def _initialize_arcs_info(self):
         """Initialize the arcs_info attribute after the object is created."""
         self.arcs_info = []
+        self.observer_arcs_info = []
         pixels_parser = observations_processing.observation_parser(
             observable_models_setup.model_settings.pixel_coordinates_type
         )
-        arcs_per_observed_body = {}
-        for observation_set in self.observation_collection.get_single_observation_sets(
+        pixel_observation_sets = self.observation_collection.get_single_observation_sets(
             pixels_parser
-        ):
+        )
+        observers = set(self.known_observers) | {
+            observation_set.link_definition.link_end_id(
+                observable_models_setup.links.LinkEndType.receiver
+            ).body_name
+            for observation_set in pixel_observation_sets
+            if len(observation_set.computed_observations) != 0
+        }
+        arcs_per_observed_body = {}
+        for observation_set in pixel_observation_sets:
             if len(observation_set.computed_observations) != 0:
                 arc_start_time = observation_set.observation_times[0].to_float()
                 arc_end_time = observation_set.observation_times[-1].to_float()
@@ -635,9 +661,13 @@ class OpticalObservationCollectionManager:
                     new_arcs.append(arcs[i])
             arcs[:] = new_arcs
 
-        for arcs in arcs_per_observed_body.values():
-            self.arcs_info.extend(arcs)
+        for observed_body, arcs in arcs_per_observed_body.items():
+            if observed_body in observers:
+                self.observer_arcs_info.extend(arcs)
+            else:
+                self.arcs_info.extend(arcs)
         self.arcs_info.sort(key=lambda arc: arc.arc_start_time)  # Sort arcs by start time
+        self.observer_arcs_info.sort(key=lambda arc: arc.arc_start_time)
 
     def split_arcs(
             self,
@@ -663,6 +693,23 @@ class OpticalObservationCollectionManager:
         pixels_parser = observations_processing.observation_parser(
             observable_models_setup.model_settings.pixel_coordinates_type
         )
+        if self.observer_arcs_info:
+            # Only target arcs are split: observer arcs have no arc state, and the minimum number
+            # of observations would drop short passes of one observer seen by another.
+            pixels_parser = observations_processing.observation_parser(
+                observation_parsers = [
+                    pixels_parser,
+                    observations_processing.observation_parser(
+                        link_ends_vector = [
+                            link_ends
+                            for arc_info in self.observer_arcs_info
+                            for link_ends in arc_info.link_ends_list
+                        ],
+                        use_opposite_condition = True,
+                    ),
+                ],
+                combine_conditions = True # Use logical AND
+            )
 
         self.observation_collection.split_observation_sets(
             observation_splitter,
@@ -708,7 +755,8 @@ class OpticalObservationCollectionManager:
     def copy(self) -> "OpticalObservationCollectionManager":
         """Create a copy of the OpticalObservationCollectionManager instance."""
         new_manager = OpticalObservationCollectionManager(
-            observation_collection=observations.create_new_observation_collection(self.observation_collection)
+            observation_collection=observations.create_new_observation_collection(self.observation_collection),
+            known_observers=self.known_observers,
         )
         new_manager.original_observation_collection = observations.create_new_observation_collection(
             self.original_observation_collection
@@ -809,7 +857,8 @@ class OpticalObservationCollectionManager:
     def original_manager(self) -> "OpticalObservationCollectionManager":
         """Return a new OpticalObservationCollectionManager instance containing the original observation collection."""
         new_manager = OpticalObservationCollectionManager(
-            observation_collection=observations.create_new_observation_collection(self.original_observation_collection)
+            observation_collection=observations.create_new_observation_collection(self.original_observation_collection),
+            known_observers=self.known_observers,
         )
         return new_manager
     
@@ -858,14 +907,31 @@ class OpticalObservationCollectionManager:
         return probe_arcs
 
     @property
+    def observer_arc_dict(self) -> dict[str, OpticalObservationArcInfo]:
+        """Return a dictionary mapping observer arc identifiers to their arc information."""
+        return {
+            f"Observer arc {i + 1}: ({get_arc_short_string(arc_info)})": arc_info
+            for i, arc_info in enumerate(self.observer_arcs_info)
+        }
+
+    @property
     def all_observers(self) -> set[str]:
-        """Return a set of all unique observers in the collection."""
-        return {observer[0] for arc_info in self.arcs_info for observer in arc_info.observer_list}
+        """Return a set of all unique observers in the collection, including the observers that
+        are only observed by other observers."""
+        return {
+            observer[0]
+            for arc_info in self.arcs_info + self.observer_arcs_info
+            for observer in arc_info.observer_list
+        } | {arc_info.observed_body for arc_info in self.observer_arcs_info}
 
     @property
     def all_observers_with_cameras(self) -> set[tuple[str, str]]:
         """Return a set of all unique observers with their camera names in the collection."""
-        return {observer for arc_info in self.arcs_info for observer in arc_info.observer_list}
+        return {
+            observer
+            for arc_info in self.arcs_info + self.observer_arcs_info
+            for observer in arc_info.observer_list
+        }
 
     @property
     def all_observed_bodies(self) -> set[str]:
@@ -875,7 +941,9 @@ class OpticalObservationCollectionManager:
     @property
     def global_initial_time(self) -> float:
         """Return the earliest start time of any collection observation."""
-        global_initial_time = self.arcs_info[0].arc_start_time
+        global_initial_time = min(
+            arc_info.arc_start_time for arc_info in self.arcs_info[:1] + self.observer_arcs_info
+        )
         non_optical_parser = observations_processing.observation_parser(
             observable_models_setup.model_settings.pixel_coordinates_type,
             use_opposite_condition=True,
@@ -910,7 +978,7 @@ class OpticalObservationCollectionManager:
     ) -> list[observable_models_setup.model_settings.ObservationModelSettings]:
         """Pixel-coordinate observation model settings for every observed body and camera.
 
-        Built as `SimpleCameraPixelsSimulator` builds them (no light-time corrections or biases).
+        Built as `SingleBodyCameraPixelsSimulator` builds them (no light-time corrections or biases).
         """
         link_ends = [
             {
@@ -932,11 +1000,40 @@ class OpticalObservationCollectionManager:
         ]
 
     @property
+    def observer_pixel_observation_settings(
+        self,
+    ) -> list[observable_models_setup.model_settings.ObservationModelSettings]:
+        """Pixel-coordinate observation model settings for the observers seen by other observers.
+
+        Kept out of `pixel_observation_settings`, which only covers the optical targets and is
+        also used to refit single target arcs.
+        """
+        link_ends = sorted({
+            (observer, camera, arc_info.observed_body)
+            for arc_info in self.observer_arcs_info
+            for observer, camera in arc_info.observer_list
+        })
+        return [
+            observable_models_setup.model_settings.pixel_coordinates(
+                link_ends=observable_models_setup.links.LinkDefinition(link_ends={
+                    observable_models_setup.links.LinkEndType.receiver:
+                    observable_models_setup.links.body_reference_point_link_end_id(
+                        observer, camera
+                    ),
+                    observable_models_setup.links.LinkEndType.transmitter:
+                    observable_models_setup.links.body_origin_link_end_id(observed_observer),
+                })
+            )
+            for observer, camera, observed_observer in link_ends
+        ]
+
+    @property
     def observation_settings(
         self,
     ) -> list[observable_models_setup.model_settings.ObservationModelSettings]:
-        """Observation model settings for the whole collection: the pixel coordinates and, when
-        the collection has position observations, the observers' Cartesian positions."""
+        """Observation model settings for the whole collection: the pixel coordinates of the
+        targets and of the observers seen by other observers and, when the collection has
+        position observations, the observers' Cartesian positions."""
         link_ends = []
         if (
             observable_models_setup.model_settings.position_observable_type
@@ -953,7 +1050,7 @@ class OpticalObservationCollectionManager:
             observable_models_setup.links.LinkDefinition(link_ends=link_end)
             for link_end in link_ends
         ]
-        return self.pixel_observation_settings + [
+        return self.pixel_observation_settings + self.observer_pixel_observation_settings + [
             observable_models_setup.model_settings.cartesian_position(link_ends=link_definition)
             for link_definition in link_definitions
         ]

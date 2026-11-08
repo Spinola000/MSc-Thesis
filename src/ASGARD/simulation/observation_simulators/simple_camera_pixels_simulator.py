@@ -11,24 +11,27 @@ import numpy as np
 from tudatpy.dynamics.simulator import create_dynamics_simulator
 from tudatpy.estimation import observable_models_setup, observations_setup
 
-from NABOO.data_processing.data_handling import (
+from ASGARD.data_processing.data_handling import (
     get_initial_final_epochs_per_arc,
     merge_all_arcs_state_history,
 )
-from NABOO.simulation.simulation_inputs import create_single_acceleration_propagator_settings
+from ASGARD.simulation.simulation_inputs import create_single_acceleration_propagator_settings
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from tudatpy.dynamics.environment import SystemOfBodies
     from tudatpy.dynamics.propagation_setup.acceleration import AccelerationSettings
     from tudatpy.dynamics.propagation_setup.integrator import IntegratorSettings
     from tudatpy.dynamics.simulator import DynamicsSimulator
     from tudatpy.estimation.observations import ObservationCollection
 
-class SimpleCameraPixelsSimulator:
+class SingleBodyCameraPixelsSimulator:
     """Simple Camera Pixels Simulator
 
     This class implements a simple camera pixels observation simulator, which can compute
-    pixel coordinates of targets as observed by one or more observers.
+    pixel coordinates of targets as observed by one or more observers. Optionally, observers can
+    also observe other observers, and their own positions can be observed directly.
     """
     __slots__ = (
         "_propagation_was_run",
@@ -36,17 +39,21 @@ class SimpleCameraPixelsSimulator:
         "bodies",
         "dynamics_simulator",
         "initial_states",
-        "link_defenitions",
         "observation_settings",
+        "observer_link_definitions",
         "observer_positions_available",
         "observers",
         "optical_targets",
+        "position_link_definitions",
         "propagator_settings",
+        "target_link_definitions",
     )
     bodies: SystemOfBodies
     dynamics_simulator: DynamicsSimulator
     initial_states: np.ndarray
-    link_defenitions: list[observable_models_setup.links.LinkDefinition]
+    target_link_definitions: list[observable_models_setup.links.LinkDefinition]
+    observer_link_definitions: list[observable_models_setup.links.LinkDefinition]
+    position_link_definitions: list[observable_models_setup.links.LinkDefinition]
     observation_settings: list
     observer_positions_available: bool
     observers: list[str]
@@ -70,7 +77,14 @@ class SimpleCameraPixelsSimulator:
         observer_positions_available: bool = False,
         optical_target_acceleration_settings: dict[str, list[AccelerationSettings]]|None = None,
         observer_acceleration_settings: dict[str, list[AccelerationSettings]]|None = None,
+        observer_observations: Sequence[tuple[str, Sequence[str]]] = (),
     ) -> None:
+        """
+        Args:
+            observer_observations: Observers that also observe other observers, as
+                `(observing observer, [observed observers])` tuples. These pixel observations are
+                simulated over the whole observer propagation, not only during the target arcs.
+        """
         if set(optical_targets_initial_times.keys()) != set(optical_targets_initial_states.keys()):
             raise ValueError(
                 "Optical targets initial times and states dictionaries must have the same keys."
@@ -109,43 +123,56 @@ class SimpleCameraPixelsSimulator:
         self._state_history_per_body = None
         self.propagator_settings = propagator_settings
 
-        link_ends = []
-        for target in self.optical_targets:
-            for observer in self.observers:
-                link_ends += [{
-                    observable_models_setup.links.LinkEndType.receiver:
-                    observable_models_setup.links.body_reference_point_link_end_id(
-                        observer, "Camera"
-                    ),
-                    observable_models_setup.links.LinkEndType.transmitter:
-                    observable_models_setup.links.body_origin_link_end_id(target),
-                }]
-        
-        if observer_positions_available:
-           link_ends += [
-                {
-                    observable_models_setup.links.LinkEndType.observed_body:
-                    observable_models_setup.links.body_origin_link_end_id(observer),
-                } for observer in self.observers
-            ]
-        self.link_defenitions = [
-            observable_models_setup.links.LinkDefinition(link_ends=link_end)
-            for link_end in link_ends
+        for observer, observed_observers in observer_observations:
+            for observed_observer in observed_observers:
+                if observer not in self.observers or observed_observer not in self.observers:
+                    raise ValueError(
+                        f"Observer observation {observer} -> {observed_observer} uses a body "
+                        "that is not an observer."
+                    )
+                if observed_observer == observer:
+                    raise ValueError(f"{observer} cannot observe itself.")
+
+        # Target-major order: the pixel links of target i are [i*n_observers, (i+1)*n_observers)
+        self.target_link_definitions = [
+            observable_models_setup.links.LinkDefinition(link_ends={
+                observable_models_setup.links.LinkEndType.receiver:
+                observable_models_setup.links.body_reference_point_link_end_id(
+                    observer, "Camera"
+                ),
+                observable_models_setup.links.LinkEndType.transmitter:
+                observable_models_setup.links.body_origin_link_end_id(target),
+            })
+            for target in self.optical_targets
+            for observer in self.observers
         ]
+        self.observer_link_definitions = [
+            observable_models_setup.links.LinkDefinition(link_ends={
+                observable_models_setup.links.LinkEndType.receiver:
+                observable_models_setup.links.body_reference_point_link_end_id(
+                    observer, "Camera"
+                ),
+                observable_models_setup.links.LinkEndType.transmitter:
+                observable_models_setup.links.body_origin_link_end_id(observed_observer),
+            })
+            for observer, observed_observers in observer_observations
+            for observed_observer in observed_observers
+        ]
+        self.position_link_definitions = [
+            observable_models_setup.links.LinkDefinition(link_ends={
+                observable_models_setup.links.LinkEndType.observed_body:
+                observable_models_setup.links.body_origin_link_end_id(observer),
+            })
+            for observer in self.observers
+        ] if observer_positions_available else []
 
         self.observation_settings = [
-            observable_models_setup.model_settings.pixel_coordinates(
-                link_ends=link_defenition,
-            ) for link_defenition in self.link_defenitions[
-                :len(self.optical_targets)*len(self.observers)
-            ]
-        ] + ([
-            observable_models_setup.model_settings.cartesian_position(
-                link_ends=link_defenition,
-            ) for link_defenition in self.link_defenitions[
-                len(self.optical_targets)*len(self.observers):
-            ]
-        ] if observer_positions_available else [])
+            observable_models_setup.model_settings.pixel_coordinates(link_ends=link_definition)
+            for link_definition in self.target_link_definitions + self.observer_link_definitions
+        ] + [
+            observable_models_setup.model_settings.cartesian_position(link_ends=link_definition)
+            for link_definition in self.position_link_definitions
+        ]
 
         self.observer_positions_available = observer_positions_available
 
@@ -183,43 +210,54 @@ class SimpleCameraPixelsSimulator:
             # skip single arc, which contains only observers.
         ]
 
-        observations_simulation_settings = [
+        pixel_link_definitions = self.target_link_definitions + self.observer_link_definitions
+        observer_observation_times = np.arange(
+            observers_initial_epoch + buffer, observers_final_epoch, time_between_observations
+        )
+        pixel_simulation_settings = [
             observations_setup.observations_simulation_settings.tabulated_simulation_settings(
                 observable_models_setup.model_settings.pixel_coordinates_type,
-                self.link_defenitions[i],
-                observation_times[i//len(self.observers)],
+                link_definition,
+                observation_times[i//len(self.observers)]
+                if i < len(self.target_link_definitions) else observer_observation_times,
                 reference_link_end_type=observable_models_setup.links.LinkEndType.receiver,
-            ) for i in range(len(self.optical_targets)*len(self.observers))
+            ) for i, link_definition in enumerate(pixel_link_definitions)
+        ]
+        position_simulation_settings = [
+            observations_setup.observations_simulation_settings.tabulated_simulation_settings(
+                observable_models_setup.model_settings.position_observable_type,
+                link_definition,
+                np.arange(observers_initial_epoch, observers_final_epoch,
+                    time_between_position_observations or time_between_observations),
+                observable_models_setup.links.LinkEndType.observed_body
+            )
+            for link_definition in self.position_link_definitions
         ]
 
-        if self.observer_positions_available:
-            observations_simulation_settings += [
-                observations_setup.observations_simulation_settings.tabulated_simulation_settings(
-                    observable_models_setup.model_settings.position_observable_type,
-                    self.link_defenitions[len(self.optical_targets)*len(self.observers) + i],
-                    np.arange(observers_initial_epoch, observers_final_epoch,
-                        time_between_position_observations or time_between_observations),
-                    observable_models_setup.links.LinkEndType.observed_body
-                )
-                for i in range(len(self.observers))
-            ]
-        
+        # The pixel noise is set by the camera of the receiving observer
         if not isinstance(noise_level, dict):
             noise_level = dict.fromkeys(self.observers, noise_level)
-        number_of_pixel_settings = len(self.optical_targets)*len(self.observers)
-        for i, observer in enumerate(self.observers):
+        for observer in self.observers:
             observations_setup.random_noise.add_gaussian_noise_to_observable(
-                observations_simulation_settings[i:number_of_pixel_settings:len(self.observers)],
+                [
+                    simulation_settings
+                    for simulation_settings, link_definition
+                    in zip(pixel_simulation_settings, pixel_link_definitions)
+                    if link_definition.link_end_id(
+                        observable_models_setup.links.LinkEndType.receiver
+                    ).body_name == observer
+                ],
                 noise_level[observer],
                 observable_models_setup.model_settings.pixel_coordinates_type,
             )
 
-        if self.observer_positions_available and noise_level_observer_positions > 0.0:
+        if position_simulation_settings and noise_level_observer_positions > 0.0:
             observations_setup.random_noise.add_gaussian_noise_to_observable(
-                observations_simulation_settings[len(self.optical_targets)*len(self.observers):],
+                position_simulation_settings,
                 noise_level_observer_positions,
                 observable_models_setup.model_settings.position_observable_type,
             )
+        observations_simulation_settings = pixel_simulation_settings + position_simulation_settings
 
         if not isinstance(camera_sensor_size, dict):
             camera_sensor_size = dict.fromkeys(self.observers, camera_sensor_size)

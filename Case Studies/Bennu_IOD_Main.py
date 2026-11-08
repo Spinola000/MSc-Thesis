@@ -27,13 +27,13 @@ from tudatpy.dynamics import (
 from tudatpy.estimation import observable_models_setup
 from tudatpy.estimation.observations import observations_processing
 
-from NABOO import DATA_DIR, OUTPUT_DIR
-from NABOO.data_processing.data_handling import (
+from ASGARD import DATA_DIR, OUTPUT_DIR
+from ASGARD.data_processing.data_handling import (
     OpticalObservationCollectionManager,
     load_all_spice_kernels,
     write_error_statistics_latex_table,
 )
-from NABOO.data_processing.plotting import (
+from ASGARD.data_processing.plotting import (
     plot_arc_orbit_data_historiogram,
     plot_arc_pixel_coordinates_with_gradient,
     plot_IOD_errors_per_arc_length,
@@ -43,13 +43,13 @@ from NABOO.data_processing.plotting import (
     trajectory_3d,
     trajectory_3d_no_identification,
 )
-from NABOO.estimation.initial_orbit_determination import (
+from ASGARD.estimation.initial_orbit_determination import (
     IOD_N_Gooding,
     estimate_gravitational_parameter_and_observer_states,
     pixels_to_inertial_lines_of_sight,
 )
-from NABOO.simulation.observation_simulators import SimpleCameraPixelsSimulator
-from NABOO.simulation.simulation_inputs import (
+from ASGARD.simulation.observation_simulators import SingleBodyCameraPixelsSimulator
+from ASGARD.simulation.simulation_inputs import (
     get_maximum_reachable_radius,
     get_rnd_kaula_coeff_matrices,
     get_rnd_surface_initial_states,
@@ -90,10 +90,10 @@ PRIMARY_CAMERA = {
     "noise_std": 0.1, # px
 }
 SECONDARY_CAMERA = {
-    "sensor_size": (2000, 2000), # px
+    "sensor_size": (1000, 1000), # px
     "pixel_size": 3.5e-3, # mm
     "focal_length": 5.76, # mm
-    "optical_center": (1000, 1000), # px
+    "optical_center": (500, 500), # px
     "noise_std": 1.0, # px
 }
 
@@ -404,7 +404,7 @@ integrator_settings_single_arc = propagation_setup.integrator.runge_kutta_fixed_
 
 # %%
 # Propagate the dynamics through the camera pixels simulator
-camera_pixels_simulator = SimpleCameraPixelsSimulator(
+camera_pixels_simulator = SingleBodyCameraPixelsSimulator(
     bodies=bodies,
     central_body_name=SMALL_BODY_NAME,
     global_initial_time=SIM_START,
@@ -579,7 +579,7 @@ IOD_results = IOD_N_Gooding(
     enable_occlusion_penalty = True,
     occlusion_penalty_weight = IOD_OCCLUSION_PENALTY_WEIGHT,
     maximum_gooding_duration = IOD_MAXIMUM_GOODING_DURATION,
-    estimate_spherical_harmonics = False,
+    estimate_spherical_harmonics = True,
     maximum_degree_to_estimate = IOD_MAX_DEGREE_TO_ESTIMATE,
     maximum_order_to_estimate = IOD_MAX_ORDER_TO_ESTIMATE,
     initial_guess_J2 = J2_GUESS,
