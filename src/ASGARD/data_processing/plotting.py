@@ -113,11 +113,14 @@ def trajectory_3d_no_identification(
     _plot_bodies_on_3d_ax(ax, state_history_per_body, identified_bodies, mark_size)
 
     other_bodies_color = "tab:cyan"
+    other_bodies_label = "Probes"
     for body in other_bodies:
         positions = np.array([s[:3] for s in state_history_per_body[body].values()])
         if positions.size > 0:
             ax.plot(positions[:, 0], positions[:, 1], positions[:, 2],
-                    color=other_bodies_color, linestyle="--", linewidth=0.5, alpha=0.5)
+                    color=other_bodies_color, linestyle="--", linewidth=0.5, alpha=0.5,
+                    label=other_bodies_label)
+            other_bodies_label = "_nolegend_"
 
     ax.set_xlabel("x [m]")
     ax.set_ylabel("y [m]")

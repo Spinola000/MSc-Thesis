@@ -1,11 +1,13 @@
 """ Case study Bennu 02"""
 import argparse
 import ctypes
+import gc
 import sys
 from builtins import ValueError
 from pathlib import Path
 from time import time
 
+import matplotlib.pyplot as plt
 import numpy as np
 import yaml  # type: ignore[import-untyped]
 from pydantic import BaseModel, ConfigDict, Field
@@ -30,14 +32,11 @@ from ASGARD.data_processing.data_handling import (
     HarmonicBlockIndices,
     OpticalObservationCollectionManager,
     ParameterIndices,
-    get_conditioning_per_arc,
-    get_information_gain_ratio_per_degree_per_arc,
     load_all_spice_kernels,
 )
 from ASGARD.data_processing.plotting import (
     plot_coefficient_SNR_per_number_of_observers,
     plot_covariance_matrix,
-    plot_information_gain_per_degree,
     plot_kepler_deviation_per_arc,
     plot_pixel_coordinates,
     plot_spherical_harmonics_SNR,
@@ -101,11 +100,11 @@ PRIMARY_CAMERA = {
     "noise_std": 0.1, # px
 }
 SECONDARY_CAMERA = {
-    "sensor_size": (2592, 2192), # px
-    "pixel_size": 6.5e-3, # mm
-    "focal_length": 85, # mm
-    "optical_center": (1296.0, 1096.0), # px
-    "noise_std": 0.1, # px
+    "sensor_size": (1000, 1000), # px
+    "pixel_size": 3.5e-3, # mm
+    "focal_length": 5.76, # mm
+    "optical_center": (500, 500), # px
+    "noise_std": 1.0, # px
 }
 
 # Optical target properties
@@ -141,9 +140,6 @@ ESTIMATE_SRP = True
 MAX_DEGREE_TO_ESTIMATE = 20
 MAX_ORDER_TO_ESTIMATE = 20
 LIGHT_TIME_BUFFER = 1e-4 # seconds
-
-# Arc removal - automatic, on the conditioning of the full covariance
-CONDITIONING_THRESHOLD = 5e4
 
 
 # Plotting
@@ -597,6 +593,7 @@ def run_case(case: CaseDefinition):
     ax.plot_wireframe(x, y, z, color="gray", alpha=0.3, linewidth=0.5)
 
     fig.show()
+    fig.savefig(CASE_OUTPUT / "3d_trajectory.svg", dpi=300)
 
     fig, ax = trajectory_3d_no_identification(
         state_history_per_body,
@@ -604,6 +601,7 @@ def run_case(case: CaseDefinition):
         central_body_name=SMALL_BODY_NAME,
         mark_size=25
     )
+    ax.plot_wireframe(x, y, z, color="gray", alpha=0.3, linewidth=0.5)
     fig.show()
     fig.savefig(CASE_OUTPUT / "3d_trajectory_no_identification.svg", dpi=300)
 
@@ -660,9 +658,9 @@ def run_case(case: CaseDefinition):
         optical_observations_manager.observation_collection, color_skip=n_observers
     )
     fig.show()
-    fig.savefig(CASE_OUTPUT / "pixel_coordinates.svg", dpi=300)
+    fig.savefig(CASE_OUTPUT / "pixel_coordinates.svg", dpi=300, bbox_inches="tight")
 
-    ## Get true arc initial states (including removed arcs)
+    ## Get true arc initial states
     true_arc_initial_states = {}
     for arc_id, arc in optical_observations_manager.full_arc_dict.items():
         true_arc_initial_states[arc_id] = bodies.get(arc.observed_body).ephemeris.cartesian_state(
@@ -694,8 +692,8 @@ def run_case(case: CaseDefinition):
             )
         ]))
 
-    ## Full covariance analysis phase
-    full_covariance_propagator_settings = create_optical_arcs_propagator(
+    ## Covariance analysis phase
+    covariance_propagator_settings = create_optical_arcs_propagator(
         optical_observations_manager=optical_observations_manager,
         bodies=bodies,
         central_body=SMALL_BODY_NAME,
@@ -708,22 +706,21 @@ def run_case(case: CaseDefinition):
         light_time_buffer=LIGHT_TIME_BUFFER
     )
 
-    # Parameter set creation´
-    parameters_to_estimate_full_covariance = parameter_set_creator(
-        full_covariance_propagator_settings,
+    parameters_to_estimate = parameter_set_creator(
+        covariance_propagator_settings,
         bodies,
         optical_observations_manager,
         eclipse_fraction_per_arc,
     )
-    # taken before the arc removal below, which reshuffles the arc indices
-    full_covariance_indices = ParameterIndices.from_parameter_set(
-        parameters_to_estimate_full_covariance,
+    covariance_indices = ParameterIndices.from_parameter_set(
+        parameters_to_estimate,
         optical_observations_manager,
         harmonic_limits={SMALL_BODY_NAME: (MAX_DEGREE_TO_ESTIMATE, MAX_ORDER_TO_ESTIMATE)},
         reference_radii={SMALL_BODY_NAME: small_body_radius},
     )
+    truth_parameters = parameters_to_estimate.parameter_vector
 
-    cov_inverse_apriori_covariance_per_type = {
+    inverse_apriori_covariance_per_type = {
         parameters_setup.EstimatableParameterTypes.radiation_pressure_coefficient_type:
             lambda: [0.2**-2],
         parameters_setup.EstimatableParameterTypes.spherical_harmonics_cosine_coefficient_block_type:
@@ -749,151 +746,41 @@ def run_case(case: CaseDefinition):
                 minimum_order=1,
             ))**-2,
     }
-        
-    full_cov_inverse_apriori_covariance = get_inverse_apriori_covariance_matrix(
-        parameters_to_estimate_full_covariance,
-        cov_inverse_apriori_covariance_per_type,
+    inverse_apriori_covariance = get_inverse_apriori_covariance_matrix(
+        parameters_to_estimate,
+        inverse_apriori_covariance_per_type,
     )
 
     covariance_estimator = estimation_analysis.Estimator(
         bodies,
-        estimated_parameters=parameters_to_estimate_full_covariance,
-        observation_settings=camera_pixels_simulator.observation_settings,
-        propagator_settings=full_covariance_propagator_settings,
-    )
-
-    ## Now run the covariance analysis
-    covariance_input = estimation_analysis.CovarianceAnalysisInput(
-        optical_observations_manager.observation_collection,
-        inverse_apriori_covariance=full_cov_inverse_apriori_covariance
-    )
-    covariance_input.define_covariance_settings(
-        reintegrate_variational_equations=False,
-        save_design_matrix=True,
-    )
-
-    print(f"Running full covariance analysis for case {case}")
-    full_covariance_output = covariance_estimator.compute_covariance(covariance_input)
-
-    conditioning_per_arc = get_conditioning_per_arc(
-        covariance_output = full_covariance_output,
-        parameters_to_estimate = parameters_to_estimate_full_covariance,
-        observation_manager = optical_observations_manager,
-        arc_initial_states = true_arc_initial_states
-    )
-
-    information_gain_per_arc = get_information_gain_ratio_per_degree_per_arc(
-        covariance_output = full_covariance_output,
-        parameters_to_estimate = parameters_to_estimate_full_covariance,
-        observation_manager = optical_observations_manager,
-        body_name = SMALL_BODY_NAME,
-        maximum_degree = MAX_DEGREE_TO_ESTIMATE,
-        maximum_order = MAX_ORDER_TO_ESTIMATE,
-    )
-
-    for arc_id, conditioning_data in conditioning_per_arc.items():
-        if (
-            conditioning_data.position_condition_number > CONDITIONING_THRESHOLD or
-            conditioning_data.velocity_condition_number > CONDITIONING_THRESHOLD
-        ):
-            print(f"{arc_id} has a high condition number. Marking for removal.")
-            optical_observations_manager.arc_dict[arc_id].to_remove = True
-    optical_observations_manager.remove_tagged_arcs()
-
-    fig, ax = plot_information_gain_per_degree(
-        optical_observations_manager,
-        information_gain_per_arc,
-        log_scale=True
-    )
-    fig.show()
-    fig.savefig(CASE_OUTPUT / "information_gain_per_degree.svg", dpi=300)
-
-    if VERBOSE_PLOTTING:
-        fig, ax = plot_covariance_matrix(full_covariance_output)
-        fig.show()
-        fig.savefig(CASE_OUTPUT / "full_covariance_matrix.svg", dpi=300)
-
-    ## Covariance - after arc removal
-    covariance_propagator_settings = create_optical_arcs_propagator(
-        optical_observations_manager=optical_observations_manager,
-        bodies=bodies,
-        central_body=SMALL_BODY_NAME,
-        acceleration_settings=observer_acceleration_settings_est,
-        acceleration_settings_targets=optical_target_acceleration_settings_est,
-        integrator_settings_multi_arcs=integrator_settings_multi_arcs,
-        integrator_settings_single_arc=integrator_settings_single_arc,
-        targets_initial_states=true_arc_initial_states,
-        observers_initial_states=observer_initial_states,
-        light_time_buffer=LIGHT_TIME_BUFFER
-    )
-
-    parameters_to_estimate_covariance = parameter_set_creator(
-        covariance_propagator_settings,
-        bodies,
-        optical_observations_manager,
-        eclipse_fraction_per_arc,
-    )
-    covariance_indices = ParameterIndices.from_parameter_set(
-        parameters_to_estimate_covariance,
-        optical_observations_manager,
-        harmonic_limits={SMALL_BODY_NAME: (MAX_DEGREE_TO_ESTIMATE, MAX_ORDER_TO_ESTIMATE)},
-        reference_radii={SMALL_BODY_NAME: small_body_radius},
-    )
-    truth_parameters = parameters_to_estimate_covariance.parameter_vector
-
-    covariance_estimator = estimation_analysis.Estimator(
-        bodies,
-        estimated_parameters=parameters_to_estimate_covariance,
+        estimated_parameters=parameters_to_estimate,
         observation_settings=camera_pixels_simulator.observation_settings,
         propagator_settings=covariance_propagator_settings,
     )
 
-    # Eclipse percentage is not precise enough
-    cov_inverse_apriori_covariance = get_inverse_apriori_covariance_matrix(
-        parameters_to_estimate_covariance,
-        cov_inverse_apriori_covariance_per_type,
-    )
-
     covariance_input = estimation_analysis.CovarianceAnalysisInput(
         optical_observations_manager.observation_collection,
-        inverse_apriori_covariance=cov_inverse_apriori_covariance
+        inverse_apriori_covariance=inverse_apriori_covariance
     )
     covariance_input.define_covariance_settings(
         reintegrate_variational_equations=False,
         save_design_matrix=False,
     )
 
-    print(f"Running covariance analysis after arc removal for case {case}")
+    print(f"Running covariance analysis for case {case}")
     covariance_output = covariance_estimator.compute_covariance(covariance_input)
 
     if VERBOSE_PLOTTING:
         fig, ax = plot_covariance_matrix(covariance_output)
         fig.show()
-        fig.savefig(CASE_OUTPUT / "covariance_matrix_after_arc_removal.svg", dpi=300)
-
-    covariance_formal_errors_dict = {
-        "Before arc removal": full_covariance_output.formal_errors,
-        "After arc removal": covariance_output.formal_errors
-    }
-    covariance_parameter_sets = {
-        "Before arc removal": parameters_to_estimate_full_covariance,
-        "After arc removal": parameters_to_estimate_covariance
-    }
-    covariance_ground_truths = {
-        "Before arc removal": get_snr_signal_values(
-            full_covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
-            parameters_to_estimate_full_covariance.parameter_vector,
-        ),
-        "After arc removal": get_snr_signal_values(
-            covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
-            parameters_to_estimate_covariance.parameter_vector,
-        ),
-    }
+        fig.savefig(CASE_OUTPUT / "covariance_matrix.svg", dpi=300)
 
     fig, _ = plot_spherical_harmonics_SNR(
-        covariance_parameter_sets,
-        covariance_formal_errors_dict,
-        covariance_ground_truths,
+        {case.name: covariance_indices},
+        {case.name: covariance_output.formal_errors},
+        get_snr_signal_values(
+            covariance_indices.harmonic_blocks[SMALL_BODY_NAME], truth_parameters
+        ),
         central_body_name=SMALL_BODY_NAME,
         maximum_degree=MAX_DEGREE_TO_ESTIMATE,
         maximum_order=MAX_ORDER_TO_ESTIMATE
@@ -902,33 +789,26 @@ def run_case(case: CaseDefinition):
     fig.show()
     fig.savefig(CASE_OUTPUT / "formal_SNR_spherical_harmonics.svg", dpi=300)
 
-
     case.results = CaseResults(
         n_observers=n_observers,
         n_targets=n_targets,
         n_arcs=optical_observations_manager.number_of_arcs,
-        conditioning_per_arc=conditioning_per_arc,
         percentage_of_arc_observed=percentage_of_arc_observed,
         true_arc_initial_states=true_arc_initial_states,
-        full_covariance=CovarianceRecord.from_covariance_output(
-            full_covariance_output, keep_correlations = False
-        ),
-        full_covariance_indices=full_covariance_indices,
-        full_covariance_parameters=parameters_to_estimate_full_covariance.parameter_vector,
         covariance=CovarianceRecord.from_covariance_output(
             covariance_output, keep_correlations = False
         ),
         covariance_indices=covariance_indices,
         truth_parameters=truth_parameters
     )
+    plt.close("all")
 
 # %%
 # ## Run the cases
 for case in cases:
     run_case(case)
-
-run_time = time() - start_time
-print(f"Total run time: {run_time/60:.2f} minutes")
+    gc.collect()
+    libc.malloc_trim(0)
 
 # %%
 # Multi-case analysis
@@ -963,6 +843,7 @@ fig, ax = plot_spherical_harmonics_SNR(
     maximum_degree=MAX_DEGREE_TO_ESTIMATE,
     maximum_order=MAX_ORDER_TO_ESTIMATE,
 )
+fig.savefig(CASE_STUDY_OUTPUT / "formal_SNR_spherical_harmonics_all_cases.svg", dpi=300)
 
 ## J2 SNR against the number of observers, one line per number of observed bodies
 cov_indices_per_observer_count = {}
@@ -1004,6 +885,7 @@ fig, ax = plot_coefficient_SNR_per_number_of_observers(
     maximum_degree=MAX_DEGREE_TO_ESTIMATE,
     maximum_order=MAX_ORDER_TO_ESTIMATE,
 )
+fig.savefig(CASE_STUDY_OUTPUT / "formal_SNR_C2_0_per_number_of_observers.svg", dpi=300)
 
 fig, ax = plot_coefficient_SNR_per_number_of_observers(
     cov_indices_per_observer_count,
@@ -1014,6 +896,7 @@ fig, ax = plot_coefficient_SNR_per_number_of_observers(
     maximum_degree=MAX_DEGREE_TO_ESTIMATE,
     maximum_order=MAX_ORDER_TO_ESTIMATE,
 )
+fig.savefig(CASE_STUDY_OUTPUT / "formal_SNR_C10_0_per_number_of_observers.svg", dpi=300)
 
 fig, ax = plot_coefficient_SNR_per_number_of_observers(
     cov_indices_per_observer_count,
@@ -1024,5 +907,10 @@ fig, ax = plot_coefficient_SNR_per_number_of_observers(
     maximum_degree=MAX_DEGREE_TO_ESTIMATE,
     maximum_order=MAX_ORDER_TO_ESTIMATE,
 )
+fig.savefig(CASE_STUDY_OUTPUT / "formal_SNR_C20_0_per_number_of_observers.svg", dpi=300)
+
+# %%
+run_time = time() - start_time
+print(f"Total run time: {run_time/60:.2f} minutes")
 
 # %%
