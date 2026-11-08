@@ -1259,29 +1259,31 @@ def plot_spherical_harmonics_SNR(
     return fig, ax
 
 
-def plot_coefficient_SNR_per_number_of_observers(
+def plot_coefficient_SNR_per_case_parameter(
     estimated_parameters_set_per_case: dict[
-        tuple[int, str], EstimatableParameterSet | ParameterIndices
+        tuple[float, str], EstimatableParameterSet | ParameterIndices
     ],
-    noise_per_case: dict[tuple[int, str], np.ndarray],
-    truth_parameters: np.ndarray | dict[tuple[int, str], np.ndarray],
+    noise_per_case: dict[tuple[float, str], np.ndarray],
+    truth_parameters: np.ndarray | dict[tuple[float, str], np.ndarray],
     central_body_name: str,
+    parameter_label: str,
     coefficient: tuple[str, int, int] = ("cosine", 2, 0),
     maximum_degree: int | None = None,
     maximum_order: int | None = None,
 ) -> tuple[plt.Figure, plt.Axes]:
-    """Plot the SNR of a single harmonic coefficient against the number of observers.
+    """Plot the SNR of a single harmonic coefficient against a parameter varied between cases.
 
-    Cases are keyed by `(number of observers, series)`, one line being drawn per series. The
-    number of observed bodies moves the SNR on its own, so it belongs in the series rather than
-    on a single line, where it would be confounded with the effect of adding observers; anything
-    else varying between cases belongs there too.
+    Cases are keyed by `(parameter value, series)`, one line being drawn per series. Anything
+    else varying between cases, such as the number of observed bodies, moves the SNR on its own,
+    so it belongs in the series rather than on a single line, where it would be confounded with
+    the effect of the parameter.
 
     Args:
         estimated_parameters_set_per_case: Parameter set, or stored indices, per case key.
         noise_per_case: Error vector (formal errors or true errors) per case key.
         truth_parameters: Truth vector, either shared by all cases or given per case.
         central_body_name: Body whose harmonic block is read.
+        parameter_label: Axis label of the parameter, e.g. "Number of observers".
         coefficient: The ("cosine"/"sine", degree, order) coefficient to follow, C(2,0) by default.
         maximum_degree: Maximum degree of the harmonic block, required for a live parameter set.
         maximum_order: Maximum order of the harmonic block, required for a live parameter set.
@@ -1300,13 +1302,13 @@ def plot_coefficient_SNR_per_number_of_observers(
             "The keys of truth_parameters and estimated_parameters_set_per_case must be the same."
         )
 
-    snr_per_series: dict[str, dict[int, float]] = {}
+    snr_per_series: dict[str, dict[float, float]] = {}
     for (
-        number_of_observers,
+        parameter_value,
         series,
     ), estimated_parameters in estimated_parameters_set_per_case.items():
-        case = f"{number_of_observers} observers - {series}"
-        case_key = (number_of_observers, series)
+        case = f"{parameter_label} {parameter_value} - {series}"
+        case_key = (parameter_value, series)
         case_truth = (
             truth_parameters[case_key]
             if isinstance(truth_parameters, dict)
@@ -1325,7 +1327,7 @@ def plot_coefficient_SNR_per_number_of_observers(
                 f"Case '{case}': the harmonic block of {central_body_name} holds no "
                 f"{coefficient} coefficient."
             )
-        snr_per_series.setdefault(series, {})[number_of_observers] = (
+        snr_per_series.setdefault(series, {})[parameter_value] = (
             np.abs(case_truth[index]) / np.abs(noise_per_case[case_key][index])
         )
 
@@ -1334,20 +1336,20 @@ def plot_coefficient_SNR_per_number_of_observers(
 
     fig, ax = plt.subplots(figsize=(8, 6), dpi=300, constrained_layout=True)
     for series in sorted(snr_per_series):
-        snr_per_observer_count = snr_per_series[series]
-        observer_counts = sorted(snr_per_observer_count)
+        snr_per_parameter_value = snr_per_series[series]
+        parameter_values = sorted(snr_per_parameter_value)
         ax.plot(
-            observer_counts,
-            [snr_per_observer_count[count] for count in observer_counts],
+            parameter_values,
+            [snr_per_parameter_value[value] for value in parameter_values],
             marker="o",
             label=series,
         )
 
-    ax.set_title(f"SNR of {coefficient_label} against the number of observers")
-    ax.set_xlabel("Number of observers")
+    ax.set_title(f"SNR of {coefficient_label} against the {parameter_label.lower()}")
+    ax.set_xlabel(parameter_label)
     ax.set_ylabel("SNR")
     ax.set_yscale("log")
-    ax.set_xticks(sorted({observers for observers, _ in estimated_parameters_set_per_case}))
+    ax.set_xticks(sorted({value for value, _ in estimated_parameters_set_per_case}))
     ax.grid(True)
     ax.legend()
 
