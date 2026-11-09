@@ -36,7 +36,8 @@ def get_rnd_surface_initial_states(
     first_obs_visible: bool = False,
     sensor_size: tuple[float, float]|list[tuple[float, float]]|None = None,
     list_of_observers: list[Body] = [],
-    initial_times: list[float]|None = None
+    initial_times: list[float]|None = None,
+    visible_to_first_observer_only: bool = False,
 ) -> list[np.ndarray]:
     if first_obs_visible and not list_of_observers:
         raise ValueError("List of observers must be provided if first_obs_visible is True")
@@ -47,6 +48,10 @@ def get_rnd_surface_initial_states(
     # One sensor size for all observers, or one per observer in list_of_observers order
     if first_obs_visible and np.ndim(sensor_size) == 1:
         sensor_size = [sensor_size] * len(list_of_observers)
+    # Keeps the accepted population independent of the other observers
+    if first_obs_visible and visible_to_first_observer_only:
+        list_of_observers = list_of_observers[:1]
+        sensor_size = sensor_size[:1]
     rand_gen = rnd.default_rng(seed)
     initial_states = []
     for i in range(number_of_initial_states):

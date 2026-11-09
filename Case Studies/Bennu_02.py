@@ -473,6 +473,7 @@ def run_case(case: CaseDefinition):
         flight_path_angle_range=(30, 90), # degrees
         seed=SEED+2,
         first_obs_visible=True,
+        visible_to_first_observer_only=True,
         sensor_size=[camera["sensor_size"] for camera in camera_per_observer.values()],
         list_of_observers=[bodies.get(observer) for observer in observer_list],
         initial_times=list(target_initial_times.values()),
