@@ -400,7 +400,9 @@ def run_case(case: CaseDefinition):
             argument_of_periapsis=np.deg2rad(OBSERVER_ARGUMENT_OF_PERIAPSIS), # rad
             longitude_of_ascending_node=np.deg2rad(OBSERVER_LONGITUDE_OF_ASCENDING_NODE), # rad
             true_anomaly=np.deg2rad(
-                OBSERVER_FIRST_TRUE_ANOMALY + obs_angular_separation*i
+                OBSERVER_FIRST_TRUE_ANOMALY + obs_angular_separation*(
+                    (1 - (2*i + 1) * np.cos(np.pi * i))/4
+                )
             ), # rad
             gravitational_parameter=gravitational_parameter
         )
