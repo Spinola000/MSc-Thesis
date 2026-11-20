@@ -1195,8 +1195,20 @@ def plot_spherical_harmonics_SNR(
     central_body_name: str,
     maximum_degree: int | None = None,
     maximum_order: int | None = None,
+    style_per_case: dict[str, dict] | None = None,
 ) -> tuple[plt.Figure, np.ndarray]:
-    """`truth_parameters` is either shared by all cases or given per case."""
+    """`truth_parameters` is either shared by all cases or given per case.
+
+    `style_per_case` optionally gives the matplotlib line properties (e.g. color, marker,
+    linestyle) of each case, so a property can encode a case parameter. Cases without an entry,
+    or all cases when it is None, follow the default colour/marker/line-style cycle.
+    """
+    if style_per_case is not None and not set(style_per_case) <= set(
+        estimated_parameters_set_per_case
+    ):
+        raise ValueError(
+            "The keys of style_per_case must be keys of estimated_parameters_set_per_case."
+        )
     if set(estimated_parameters_set_per_case.keys()) != set(noise_per_case.keys()):
         raise ValueError(
             "The keys of estimated_parameters_set_per_case and noise_per_case must be the same."
@@ -1236,8 +1248,11 @@ def plot_spherical_harmonics_SNR(
         noise_zonal, noise_tess_sect = get_harmonic_magnitudes_per_degree(
             noise_per_case[case], harmonic_block
         )
-        ax[0].plot(degrees, np.abs(signal_zonal / noise_zonal), label=case)
-        ax[1].plot(degrees, np.abs(signal_tess_sect / noise_tess_sect), label=case)
+        case_style = style_per_case.get(case, {}) if style_per_case is not None else {}
+        ax[0].plot(degrees, np.abs(signal_zonal / noise_zonal), label=case, **case_style)
+        ax[1].plot(
+            degrees, np.abs(signal_tess_sect / noise_tess_sect), label=case, **case_style
+        )
 
     ax[0].set_title("SNR of zonal coefficients")
     ax[0].set_xlabel("Degree")

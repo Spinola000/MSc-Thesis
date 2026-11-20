@@ -17,6 +17,9 @@ from ASGARD.data_processing.data_handling import (
 )
 from ASGARD.simulation.simulation_inputs import create_single_acceleration_propagator_settings
 
+# Targets further than this from the camera boresight are not simulated (outside any field of view)
+MAXIMUM_ANGLE_FROM_BORESIGHT_DEG = 80.0
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -210,18 +213,71 @@ class SingleBodyCameraPixelsSimulator:
             # skip single arc, which contains only observers.
         ]
 
-        pixel_link_definitions = self.target_link_definitions + self.observer_link_definitions
         observer_observation_times = np.arange(
             observers_initial_epoch + buffer, observers_final_epoch, time_between_observations
         )
+        # The cameras point at the central body, at the origin of the propagation. Epochs at which a
+        # target is far from the boresight, e.g. above an observer in a low orbit, are dropped here:
+        # they are outside any field of view, but the pixel projection fails for points behind the
+        # camera before the sensor viability check can reject them. (Claude, 2026-11-15)
+        cos_maximum_angle = np.cos(np.radians(MAXIMUM_ANGLE_FROM_BORESIGHT_DEG))
+        histories = {}  # body -> (epochs, positions), sorted once
+        for body in self.optical_targets + self.observers:
+            history = self.state_history_per_body[body]
+            epochs = sorted(history)
+            try:
+                histories[body] = (
+                    np.asarray([float(epoch) for epoch in epochs], dtype=float),
+                    np.asarray(
+                        [np.asarray(history[epoch], dtype=float)[:3] for epoch in epochs],
+                        dtype=float,
+                    ).reshape(-1, 3),
+                )
+            except (TypeError, ValueError) as error:
+                raise RuntimeError(
+                    f"State history of {body} cannot be read as floats: {len(epochs)} epochs, "
+                    f"epoch type {type(epochs[0]) if epochs else None}, state type "
+                    f"{type(history[epochs[0]]) if epochs else None}"
+                ) from error
+        times_per_link = []
+        for i in range(len(self.target_link_definitions)):
+            target = self.optical_targets[i // len(self.observers)]
+            observer = self.observers[i % len(self.observers)]
+            times = np.asarray(observation_times[i // len(self.observers)], dtype=float)
+            if len(times) == 0:
+                times_per_link.append(times)
+                continue
+            positions = {
+                body: np.column_stack([
+                    np.interp(times, histories[body][0], histories[body][1][:, k]) for k in range(3)
+                ])
+                for body in (target, observer)
+            }
+            line_of_sight = positions[target] - positions[observer]
+            boresight = -positions[observer]
+            cos_angle = np.einsum("ij,ij->i", line_of_sight, boresight) / (
+                np.linalg.norm(line_of_sight, axis=1) * np.linalg.norm(boresight, axis=1)
+            )
+            times_per_link.append(times[cos_angle > cos_maximum_angle])
+        times_per_link += [observer_observation_times] * len(self.observer_link_definitions)
+        pixel_link_definitions = [
+            link_definition
+            for link_definition, times in zip(
+                self.target_link_definitions + self.observer_link_definitions, times_per_link
+            )
+            if len(times) > 0
+        ]
         pixel_simulation_settings = [
             observations_setup.observations_simulation_settings.tabulated_simulation_settings(
                 observable_models_setup.model_settings.pixel_coordinates_type,
                 link_definition,
-                observation_times[i//len(self.observers)]
-                if i < len(self.target_link_definitions) else observer_observation_times,
+                times,
                 reference_link_end_type=observable_models_setup.links.LinkEndType.receiver,
-            ) for i, link_definition in enumerate(pixel_link_definitions)
+            )
+            for link_definition, times in zip(
+                self.target_link_definitions + self.observer_link_definitions, times_per_link
+            )
+            if len(times) > 0
         ]
         position_simulation_settings = [
             observations_setup.observations_simulation_settings.tabulated_simulation_settings(

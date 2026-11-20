@@ -1,0 +1,79 @@
+# Cases for Case Studies/Bennu_03.py.
+# Set `enabled: false` to keep a case defined but out of the run.
+# Ordered and numbered by observer_semi_major_axis (m), then n_observers.
+# Fine sweep around the distance where Bennu and the hops just fit in the field of view
+# (~2.9 km for the disc, ~3.7 km with ~60 m hops); 4 km repeats the coarse sweep as an anchor.
+
+cases:
+  - name: case_01
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 3000.0
+  - name: case_02
+    enabled: false
+    n_observers: 2
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 3000.0
+  - name: case_03
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 3250.0
+  - name: case_04
+    enabled: false
+    n_observers: 2
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 3250.0
+  - name: case_05
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 3500.0
+  - name: case_06
+    enabled: false
+    n_observers: 2
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 3500.0
+  - name: case_07
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 3750.0
+  - name: case_08
+    enabled: false
+    n_observers: 2
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 3750.0
+  - name: case_09
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 4000.0
+  - name: case_10
+    enabled: false
+    n_observers: 2
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 4000.0
+  - name: case_11
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 5000.0
+  - name: case_12
+    enabled: false
+    n_observers: 2
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 5000.0

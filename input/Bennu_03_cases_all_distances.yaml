@@ -1,0 +1,284 @@
+# Bennu-03 (2026-11-15): single observer, 300 targets, all distances of the report in one run
+# (coarse Bennu_03_global_coverage_2 + fine Bennu_03_fine_coverage_2), for the main launch seed 44
+# (= SEED + 2) and the launch seeds 45-47.
+cases:
+  - name: case_01
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 1500.0
+    launch_seed: 44
+  - name: case_02
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 2500.0
+    launch_seed: 44
+  - name: case_03
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 3000.0
+    launch_seed: 44
+  - name: case_04
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 3250.0
+    launch_seed: 44
+  - name: case_05
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 3500.0
+    launch_seed: 44
+  - name: case_06
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 3750.0
+    launch_seed: 44
+  - name: case_07
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 4000.0
+    launch_seed: 44
+  - name: case_08
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 5000.0
+    launch_seed: 44
+  - name: case_09
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 6000.0
+    launch_seed: 44
+  - name: case_10
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 8000.0
+    launch_seed: 44
+  - name: case_11
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 1500.0
+    launch_seed: 45
+  - name: case_12
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 2500.0
+    launch_seed: 45
+  - name: case_13
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 3000.0
+    launch_seed: 45
+  - name: case_14
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 3250.0
+    launch_seed: 45
+  - name: case_15
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 3500.0
+    launch_seed: 45
+  - name: case_16
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 3750.0
+    launch_seed: 45
+  - name: case_17
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 4000.0
+    launch_seed: 45
+  - name: case_18
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 5000.0
+    launch_seed: 45
+  - name: case_19
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 6000.0
+    launch_seed: 45
+  - name: case_20
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 8000.0
+    launch_seed: 45
+  - name: case_21
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 1500.0
+    launch_seed: 46
+  - name: case_22
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 2500.0
+    launch_seed: 46
+  - name: case_23
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 3000.0
+    launch_seed: 46
+  - name: case_24
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 3250.0
+    launch_seed: 46
+  - name: case_25
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 3500.0
+    launch_seed: 46
+  - name: case_26
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 3750.0
+    launch_seed: 46
+  - name: case_27
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 4000.0
+    launch_seed: 46
+  - name: case_28
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 5000.0
+    launch_seed: 46
+  - name: case_29
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 6000.0
+    launch_seed: 46
+  - name: case_30
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 8000.0
+    launch_seed: 46
+  - name: case_31
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 1500.0
+    launch_seed: 47
+  - name: case_32
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 2500.0
+    launch_seed: 47
+  - name: case_33
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 3000.0
+    launch_seed: 47
+  - name: case_34
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 3250.0
+    launch_seed: 47
+  - name: case_35
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 3500.0
+    launch_seed: 47
+  - name: case_36
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 3750.0
+    launch_seed: 47
+  - name: case_37
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 4000.0
+    launch_seed: 47
+  - name: case_38
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 5000.0
+    launch_seed: 47
+  - name: case_39
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 6000.0
+    launch_seed: 47
+  - name: case_40
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 8000.0
+    launch_seed: 47
