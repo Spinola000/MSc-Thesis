@@ -1,0 +1,69 @@
+# Cases for Case Studies/Bennu_04.py.
+# Set `enabled: false` to keep a case defined but out of the run.
+# The main observer (ASTERIA, a = 4 km) is the same in every case. secondary_semi_major_axis
+# omitted = secondaries share the main orbit, offset in true anomaly (as in Bennu-02);
+# otherwise they fly a circular orbit in the same plane, offset in argument of latitude.
+# Offsets are the starting angles from the main observer, one per secondary (deg).
+
+cases:
+  - name: case_01
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+  # Reference: secondaries on the main orbit at +-30 deg (Bennu-02 geometry)
+  - name: case_02
+    enabled: true
+    n_observers: 2
+    n_targets: 300
+    secondary_camera: ASTERIA
+    secondary_initial_offsets: [30.0]
+  - name: case_03
+    enabled: true
+    n_observers: 3
+    n_targets: 300
+    secondary_camera: ASTERIA
+    secondary_initial_offsets: [30.0, -30.0]
+  - name: case_04
+    enabled: true
+    n_observers: 2
+    n_targets: 300
+    secondary_camera: DCAM3
+    secondary_initial_offsets: [30.0]
+  - name: case_05
+    enabled: true
+    n_observers: 3
+    n_targets: 300
+    secondary_camera: DCAM3
+    secondary_initial_offsets: [30.0, -30.0]
+  # ASTERIA secondaries at 3.25 km (best distance for the high degrees in Bennu-03). They drift
+  # ~16 deg ahead of the main observer in 24 h, so they start 8 deg early for a mean of +-30 deg.
+  - name: case_06
+    enabled: true
+    n_observers: 2
+    n_targets: 300
+    secondary_camera: ASTERIA
+    secondary_semi_major_axis: 3250.0
+    secondary_initial_offsets: [22.0]
+  - name: case_07
+    enabled: true
+    n_observers: 3
+    n_targets: 300
+    secondary_camera: ASTERIA
+    secondary_semi_major_axis: 3250.0
+    secondary_initial_offsets: [22.0, -38.0]
+  # DCAM3 secondaries at 1.5 km (OSIRIS-REx Orbit-A). They drift ~145 deg in 24 h: the first
+  # sweeps -42 -> ~+103 deg, the second -102 -> ~+43 deg, i.e. +-30 deg around mid-simulation.
+  - name: case_08
+    enabled: true
+    n_observers: 2
+    n_targets: 300
+    secondary_camera: DCAM3
+    secondary_semi_major_axis: 1500.0
+    secondary_initial_offsets: [-72.0]
+  - name: case_09
+    enabled: true
+    n_observers: 3
+    n_targets: 300
+    secondary_camera: DCAM3
+    secondary_semi_major_axis: 1500.0
+    secondary_initial_offsets: [-42.0, -102.0]
