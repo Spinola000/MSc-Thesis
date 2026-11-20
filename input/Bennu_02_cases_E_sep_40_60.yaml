@@ -1,0 +1,37 @@
+# Bennu-02 separation check beyond 30 deg (2026-11-15): 100 targets, 1-4 observers, 40 and 60 deg.
+cases:
+- name: c_1_100_40
+  enabled: true
+  n_observers: 1
+  n_targets: 100
+  observer_angular_separation: 40.0
+- name: c_2_100_40
+  enabled: true
+  n_observers: 2
+  n_targets: 100
+  observer_angular_separation: 40.0
+- name: c_3_100_40
+  enabled: true
+  n_observers: 3
+  n_targets: 100
+  observer_angular_separation: 40.0
+- name: c_4_100_40
+  enabled: true
+  n_observers: 4
+  n_targets: 100
+  observer_angular_separation: 40.0
+- name: c_2_100_60
+  enabled: true
+  n_observers: 2
+  n_targets: 100
+  observer_angular_separation: 60.0
+- name: c_3_100_60
+  enabled: true
+  n_observers: 3
+  n_targets: 100
+  observer_angular_separation: 60.0
+- name: c_4_100_60
+  enabled: true
+  n_observers: 4
+  n_targets: 100
+  observer_angular_separation: 60.0

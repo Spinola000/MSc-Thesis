@@ -36,7 +36,9 @@ def get_rnd_surface_initial_states(
     first_obs_visible: bool = False,
     sensor_size: tuple[float, float]|list[tuple[float, float]]|None = None,
     list_of_observers: list[Body] = [],
-    initial_times: list[float]|None = None
+    initial_times: list[float]|None = None,
+    visible_to_first_observer_only: bool = False,
+    minimum_visible_duration: float = 0.0,
 ) -> list[np.ndarray]:
     if first_obs_visible and not list_of_observers:
         raise ValueError("List of observers must be provided if first_obs_visible is True")
@@ -47,6 +49,10 @@ def get_rnd_surface_initial_states(
     # One sensor size for all observers, or one per observer in list_of_observers order
     if first_obs_visible and np.ndim(sensor_size) == 1:
         sensor_size = [sensor_size] * len(list_of_observers)
+    # Keeps the accepted population independent of the other observers
+    if first_obs_visible and visible_to_first_observer_only:
+        list_of_observers = list_of_observers[:1]
+        sensor_size = sensor_size[:1]
     rand_gen = rnd.default_rng(seed)
     initial_states = []
     for i in range(number_of_initial_states):
@@ -72,19 +78,23 @@ def get_rnd_surface_initial_states(
             else:
                 for observer, observer_sensor_size in zip(list_of_observers, sensor_size):
                     camera = list(observer.system_models.camera_dict.values())[0]
-                    observer_pos = observer.ephemeris.cartesian_position(initial_times[i])
-                    pos = initial_state[:3]
-                    rel_pos = pos - observer_pos
-                    rotation_matrix = observer.rotation_model.inertial_to_body_fixed_rotation(initial_times[i])
-                    rel_pos_body_fixed = rotation_matrix @ rel_pos
-                    camera_observation = camera.calculateObservableBodyFixedPosition(rel_pos_body_fixed)
-                    if (
-                            camera_observation[0] > 0 and
-                            camera_observation[0] < observer_sensor_size[0] and
-                            camera_observation[1] > 0 and
-                            camera_observation[1] < observer_sensor_size[1] and
-                            np.dot(pos[:3], observer_pos) > 0 # Target on observer side of asteroid
-                        ):
+                    # Straight line, observer held fixed: the projected path is a segment and the
+                    # side-of-asteroid dot product is linear, so both ends visible means all of it.
+                    visible_at_check_times = []
+                    for time_after_launch in (0.0, minimum_visible_duration):
+                        time = initial_times[i] + time_after_launch
+                        pos = initial_state[:3] + time_after_launch * initial_state[3:]
+                        observer_pos = observer.ephemeris.cartesian_position(time)
+                        camera_observation = camera.calculateObservableBodyFixedPosition(
+                            observer.rotation_model.inertial_to_body_fixed_rotation(time)
+                            @ (pos - observer_pos)
+                        )
+                        visible_at_check_times.append(
+                            0 < camera_observation[0] < observer_sensor_size[0]
+                            and 0 < camera_observation[1] < observer_sensor_size[1]
+                            and np.dot(pos, observer_pos) > 0 # Target on observer side
+                        )
+                    if all(visible_at_check_times):
                         initial_state_accepted = True
                         break # Observed by at least one observer.
 

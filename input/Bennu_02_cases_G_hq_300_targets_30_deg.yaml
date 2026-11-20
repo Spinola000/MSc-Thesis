@@ -1,0 +1,17 @@
+# Bennu-02 300 targets at 30 deg (2026-11-15), replaces the 10 deg set C.
+cases:
+- name: c_1_300_30
+  enabled: true
+  n_observers: 1
+  n_targets: 300
+  observer_angular_separation: 30.0
+- name: c_2_300_30
+  enabled: true
+  n_observers: 2
+  n_targets: 300
+  observer_angular_separation: 30.0
+- name: c_3_300_30
+  enabled: true
+  n_observers: 3
+  n_targets: 300
+  observer_angular_separation: 30.0

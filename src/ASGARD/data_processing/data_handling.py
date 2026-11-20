@@ -1223,7 +1223,10 @@ def get_information_gain_ratio_per_degree_per_arc(
     body_name: str,
     maximum_degree: int,
     maximum_order: int,
-) -> dict[str, dict[int, float]]:
+    *,
+    coefficients: tuple[tuple[str, int, int], ...] = (),
+    per_observed_body: bool = False,
+) -> dict[str, dict[int | tuple[str, int, int], float]]:
     """Leave-one-out information gain of each arc about each harmonic degree.
 
     Expressed as the ratio of covariance determinants of Crassidis and Junkins Eq. 2.219, taken
@@ -1231,6 +1234,11 @@ def get_information_gain_ratio_per_degree_per_arc(
     factor by the Nth root. The value is how much a typical coefficient of that degree would have
     its variance inflated without the arc: 1 means the arc adds nothing, and it never drops below 1
     (Fisher's inequality). Halve its base-2 logarithm for the equivalent in bits per coefficient.
+
+    Each of the single `coefficients`, given as (cosine/sine, degree, order), is added under its own
+    key with the inflation of its variance alone. With `per_observed_body`, all arcs of an observed
+    body are left out together and the results are keyed by body name, which keeps them comparable
+    between cases whose arcs are split differently.
     """
     harmonic_indices = get_data_per_harmonic_parameter(
         parameters_to_estimate,
@@ -1251,8 +1259,16 @@ def get_information_gain_ratio_per_degree_per_arc(
     weighted_design = covariance_output.weighted_normalized_design_matrix
     covariance = covariance_output.normalized_covariance
 
+    rows_per_key = get_observation_indices_per_arc(observation_manager)
+    if per_observed_body:
+        rows_per_body: dict[str, list[np.ndarray]] = {}
+        for arc_id, rows in rows_per_key.items():
+            body = observation_manager.arc_dict[arc_id].observed_body
+            rows_per_body.setdefault(body, []).append(rows)
+        rows_per_key = {body: np.concatenate(rows) for body, rows in rows_per_body.items()}
+
     gain_per_arc = {}
-    for arc_id, rows in get_observation_indices_per_arc(observation_manager).items():
+    for arc_id, rows in rows_per_key.items():
         arc_design = weighted_design[rows]
         information_without_arc = information_total - arc_design.T @ arc_design
         # drop parameters left without information (the arc's own initial state)
@@ -1275,6 +1291,11 @@ def get_information_gain_ratio_per_degree_per_arc(
             )
             gain_per_degree[degree] = float(
                 np.exp((logdet_without - logdet_with) / len(indices))
+            )
+        for coefficient in coefficients:
+            index = int(harmonic_indices[coefficient])
+            gain_per_degree[coefficient] = float(
+                covariance_without_arc[position[index], position[index]] / covariance[index, index]
             )
         gain_per_arc[arc_id] = gain_per_degree
     return gain_per_arc
