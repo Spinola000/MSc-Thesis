@@ -7,7 +7,7 @@ cases:
     enabled: True
     n_observers: 1
     n_targets: 100
-    observer_angular_separation: 10.0
+    observer_angular_separation: 30.0
   - name: case_02
     enabled: True
     n_observers: 2
@@ -57,7 +57,7 @@ cases:
     enabled: True
     n_observers: 1
     n_targets: 200
-    observer_angular_separation: 10.0
+    observer_angular_separation: 30.0
   - name: case_12
     enabled: True
     n_observers: 2
@@ -107,17 +107,17 @@ cases:
     enabled: True
     n_observers: 1
     n_targets: 300
-    observer_angular_separation: 10.0
+    observer_angular_separation: 30.0
   - name: case_22
     enabled: True
     n_observers: 2
     n_targets: 300
-    observer_angular_separation: 10.0
+    observer_angular_separation: 30.0
   - name: case_23
     enabled: True
     n_observers: 3
     n_targets: 300
-    observer_angular_separation: 10.0
+    observer_angular_separation: 30.0
   - name: case_24
     enabled: False
     n_observers: 1

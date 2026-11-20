@@ -1,0 +1,130 @@
+# Cases for Case Studies/Bennu_02.py.
+# Set `enabled: false` to keep a case defined but out of the run.
+# Ordered and numbered by n_targets, then n_observers, then observer_angular_separation.
+
+cases:
+  - name: case_01
+    enabled: True
+    n_observers: 1
+    n_targets: 100
+    observer_angular_separation: 30.0
+  - name: case_02
+    enabled: True
+    n_observers: 2
+    n_targets: 100
+    observer_angular_separation: 10.0
+  - name: case_03
+    enabled: True
+    n_observers: 2
+    n_targets: 100
+    observer_angular_separation: 20.0
+  - name: case_04
+    enabled: True
+    n_observers: 2
+    n_targets: 100
+    observer_angular_separation: 30.0
+  - name: case_05
+    enabled: True
+    n_observers: 3
+    n_targets: 100
+    observer_angular_separation: 10.0
+  - name: case_06
+    enabled: True
+    n_observers: 3
+    n_targets: 100
+    observer_angular_separation: 20.0
+  - name: case_07
+    enabled: True
+    n_observers: 3
+    n_targets: 100
+    observer_angular_separation: 30.0
+  - name: case_08
+    enabled: True
+    n_observers: 4
+    n_targets: 100
+    observer_angular_separation: 10.0
+  - name: case_09
+    enabled: True
+    n_observers: 4
+    n_targets: 100
+    observer_angular_separation: 20.0
+  - name: case_10
+    enabled: True
+    n_observers: 4
+    n_targets: 100
+    observer_angular_separation: 30.0
+  - name: case_11
+    enabled: True
+    n_observers: 1
+    n_targets: 200
+    observer_angular_separation: 30.0
+  - name: case_12
+    enabled: True
+    n_observers: 2
+    n_targets: 200
+    observer_angular_separation: 10.0
+  - name: case_13
+    enabled: True
+    n_observers: 2
+    n_targets: 200
+    observer_angular_separation: 20.0
+  - name: case_14
+    enabled: True
+    n_observers: 2
+    n_targets: 200
+    observer_angular_separation: 30.0
+  - name: case_15
+    enabled: True
+    n_observers: 3
+    n_targets: 200
+    observer_angular_separation: 10.0
+  - name: case_16
+    enabled: True
+    n_observers: 3
+    n_targets: 200
+    observer_angular_separation: 20.0
+  - name: case_17
+    enabled: True
+    n_observers: 3
+    n_targets: 200
+    observer_angular_separation: 30.0
+  - name: case_18
+    enabled: True
+    n_observers: 4
+    n_targets: 200
+    observer_angular_separation: 10.0
+  - name: case_19
+    enabled: True
+    n_observers: 4
+    n_targets: 200
+    observer_angular_separation: 20.0
+  - name: case_20
+    enabled: True
+    n_observers: 4
+    n_targets: 200
+    observer_angular_separation: 30.0
+  - name: case_21
+    enabled: True
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 30.0
+  - name: case_22
+    enabled: True
+    n_observers: 2
+    n_targets: 300
+    observer_angular_separation: 30.0
+  - name: case_23
+    enabled: True
+    n_observers: 3
+    n_targets: 300
+    observer_angular_separation: 30.0
+  - name: case_24
+    enabled: False
+    n_observers: 1
+    n_targets: 400
+    observer_angular_separation: 10.0
+  - name: case_25
+    enabled: False
+    n_observers: 2
+    n_targets: 400
+    observer_angular_separation: 10.0

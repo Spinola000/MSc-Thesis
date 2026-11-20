@@ -128,6 +128,9 @@ TIME_BETWEEN_TARGETS = 150.111111 # seconds
 TARGET_LAUNCH_ALTITUDE = 5 # m
 TARGET_MAXIMUM_LAUNCH_SPEED = 0.9 # fraction of the escape velocity at the surface
 TIME_UNTIL_FIRST_TARGET_LAUNCH = 10.0 # seconds, due to interpolation errors
+# Launch acceptance: True keeps a launch only if the main observer sees it, which fixes the
+# target population across cases. False accepts launches seen by any observer.
+VISIBLE_TO_MAIN_OBSERVER_ONLY = True
 MIN_NUMBER_OF_OBSERVATIONS = 50
 TIME_BETWEEN_OBSERVATIONS = 10.0 # seconds
 TIME_BETWEEN_CARTESIAN_OBSERVATIONS = 10.0 * 60 # seconds
@@ -475,7 +478,7 @@ def run_case(case: CaseDefinition):
         flight_path_angle_range=(30, 90), # degrees
         seed=SEED+2,
         first_obs_visible=True,
-        visible_to_first_observer_only=True,
+        visible_to_first_observer_only=VISIBLE_TO_MAIN_OBSERVER_ONLY,
         sensor_size=[camera["sensor_size"] for camera in camera_per_observer.values()],
         list_of_observers=[bodies.get(observer) for observer in observer_list],
         initial_times=list(target_initial_times.values()),
@@ -902,6 +905,18 @@ fig, ax = plot_coefficient_SNR_per_case_parameter(
     maximum_order=MAX_ORDER_TO_ESTIMATE,
 )
 fig.savefig(CASE_STUDY_OUTPUT / "formal_SNR_C10_0_per_number_of_observers.svg", dpi=300)
+
+fig, ax = plot_coefficient_SNR_per_case_parameter(
+    cov_indices_per_observer_count,
+    cov_formal_errors_per_observer_count,
+    truth_parameters = truth_parameters_per_observer_count,
+    central_body_name=SMALL_BODY_NAME,
+    parameter_label="Number of observers",
+    coefficient=("cosine", 15, 0),
+    maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+    maximum_order=MAX_ORDER_TO_ESTIMATE,
+)
+fig.savefig(CASE_STUDY_OUTPUT / "formal_SNR_C15_0_per_number_of_observers.svg", dpi=300)
 
 fig, ax = plot_coefficient_SNR_per_case_parameter(
     cov_indices_per_observer_count,
