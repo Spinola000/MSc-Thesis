@@ -1,0 +1,19 @@
+# Smoke test (Claude, 2026-11-20) of main_observes_secondaries: one DCAM3 1.5 km secondary at 0 deg
+# from the main observer at the observation median, with and without the main -> secondary links.
+cases:
+  - name: case_01
+    n_observers: 1
+    n_targets: 20
+  - name: case_08
+    n_observers: 2
+    n_targets: 20
+    secondary_camera: DCAM3
+    secondary_semi_major_axis: 1500.0
+    secondary_separations_at_observation_median: [0.0]
+  - name: case_08_main_observes
+    n_observers: 2
+    n_targets: 20
+    secondary_camera: DCAM3
+    secondary_semi_major_axis: 1500.0
+    secondary_separations_at_observation_median: [0.0]
+    main_observes_secondaries: true

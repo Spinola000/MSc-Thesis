@@ -1,0 +1,33 @@
+cases:
+  - name: case_01
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+  - name: case_10
+    enabled: true
+    n_observers: 2
+    n_targets: 300
+    secondary_camera: DCAM3_0.5px
+    secondary_semi_major_axis: 1500.0
+    secondary_initial_offsets: [-72.0]
+  - name: case_11
+    enabled: true
+    n_observers: 3
+    n_targets: 300
+    secondary_camera: DCAM3_0.5px
+    secondary_semi_major_axis: 1500.0
+    secondary_initial_offsets: [-42.0, -102.0]
+  - name: case_12
+    enabled: true
+    n_observers: 2
+    n_targets: 300
+    secondary_camera: DCAM3_0.1px
+    secondary_semi_major_axis: 1500.0
+    secondary_initial_offsets: [-72.0]
+  - name: case_13
+    enabled: true
+    n_observers: 3
+    n_targets: 300
+    secondary_camera: DCAM3_0.1px
+    secondary_semi_major_axis: 1500.0
+    secondary_initial_offsets: [-42.0, -102.0]

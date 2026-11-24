@@ -1,0 +1,115 @@
+# Cases for Case Studies/Bennu_04.py.
+# Set `enabled: false` to keep a case defined but out of the run.
+# The main observer (ASTERIA, a = 4 km) is the same in every case. secondary_semi_major_axis
+# omitted = secondaries share the main orbit, offset in true anomaly (as in Bennu-02);
+# otherwise they fly a circular orbit in the same plane, offset in argument of latitude.
+# Offsets are the starting angles from the main observer, one per secondary (deg).
+
+cases:
+  - name: case_01
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+  # Reference: secondaries on the main orbit at +-30 deg (Bennu-02 geometry)
+  - name: case_02
+    enabled: true
+    n_observers: 2
+    n_targets: 300
+    secondary_camera: ASTERIA
+    secondary_initial_offsets: [30.0]
+  - name: case_03
+    enabled: true
+    n_observers: 3
+    n_targets: 300
+    secondary_camera: ASTERIA
+    secondary_initial_offsets: [30.0, -30.0]
+  - name: case_04
+    enabled: true
+    n_observers: 2
+    n_targets: 300
+    secondary_camera: DCAM3
+    secondary_initial_offsets: [30.0]
+  - name: case_05
+    enabled: true
+    n_observers: 3
+    n_targets: 300
+    secondary_camera: DCAM3
+    secondary_initial_offsets: [30.0, -30.0]
+  # Secondaries on their own circular orbit (2026-11-15): given by their separation from the main
+  # observer at the middle of the launch window (+30 deg, and -30 deg for the second), from which the
+  # script computes the initial offsets with the drift rate, so that the drift is centred on the
+  # time when the optical targets are flying.
+  - name: case_06
+    enabled: true
+    n_observers: 2
+    n_targets: 300
+    secondary_camera: ASTERIA
+    secondary_semi_major_axis: 3250.0
+    secondary_separations_at_launch_center: [30.0]
+  - name: case_07
+    enabled: true
+    n_observers: 3
+    n_targets: 300
+    secondary_camera: ASTERIA
+    secondary_semi_major_axis: 3250.0
+    secondary_separations_at_launch_center: [30.0, -30.0]
+  # DCAM3 at 1.5 km (OSIRIS-REx Orbit-A)
+  - name: case_08
+    enabled: true
+    n_observers: 2
+    n_targets: 300
+    secondary_camera: DCAM3
+    secondary_semi_major_axis: 1500.0
+    secondary_separations_at_launch_center: [30.0]
+  - name: case_09
+    enabled: true
+    n_observers: 3
+    n_targets: 300
+    secondary_camera: DCAM3
+    secondary_semi_major_axis: 1500.0
+    secondary_separations_at_launch_center: [30.0, -30.0]
+  # DCAM3 with a lower noise at 1.5 km
+  - name: case_10
+    enabled: true
+    n_observers: 2
+    n_targets: 300
+    secondary_camera: DCAM3_0.5px
+    secondary_semi_major_axis: 1500.0
+    secondary_separations_at_launch_center: [30.0]
+  - name: case_11
+    enabled: true
+    n_observers: 3
+    n_targets: 300
+    secondary_camera: DCAM3_0.5px
+    secondary_semi_major_axis: 1500.0
+    secondary_separations_at_launch_center: [30.0, -30.0]
+  - name: case_12
+    enabled: true
+    n_observers: 2
+    n_targets: 300
+    secondary_camera: DCAM3_0.1px
+    secondary_semi_major_axis: 1500.0
+    secondary_separations_at_launch_center: [30.0]
+  - name: case_13
+    enabled: true
+    n_observers: 3
+    n_targets: 300
+    secondary_camera: DCAM3_0.1px
+    secondary_semi_major_axis: 1500.0
+    secondary_separations_at_launch_center: [30.0, -30.0]
+  # DCAM3 distance sweep with two secondaries: 1 km (closest; 0.58 km, where the disc covers 80 % of
+  # the DCAM3 field of view, drifts too fast) and 2.5 km (between 1.5 km and the 4 km main orbit)
+  - name: case_14
+    enabled: true
+    n_observers: 3
+    n_targets: 300
+    secondary_camera: DCAM3
+    secondary_semi_major_axis: 1000.0
+    secondary_separations_at_launch_center: [30.0, -30.0]
+  - name: case_15
+    enabled: true
+    n_observers: 3
+    n_targets: 300
+    secondary_camera: DCAM3
+    secondary_semi_major_axis: 2500.0
+    secondary_separations_at_launch_center: [30.0, -30.0]
