@@ -285,6 +285,7 @@ class CaseDefinition(BaseModel):
     # observer's observations are the same in every case, so the median comes from the main-only case
     # with the same number of targets, which therefore runs first.
     secondary_separations_at_observation_median: list[float] | None = Field(default=None, frozen=True)
+    main_observes_secondaries: bool = Field(default=False, frozen=True)
     enabled: bool = Field(default=True, frozen=True)
 
     results: CaseResults = Field(default=None, repr=False)
@@ -294,6 +295,8 @@ class CaseDefinition(BaseModel):
     separation_history: dict = Field(default=None, repr=False) # secondary -> (times, deg)
     # s since the simulation start, unique epochs at which the main observer observes any target
     main_observation_epochs: np.ndarray = Field(default=None, repr=False)
+    # s since the simulation start, epochs at which the main observer observes each secondary
+    main_to_secondary_epochs: dict = Field(default=None, repr=False) # secondary -> np.ndarray
 
     def model_post_init(self, __context) -> None:
         given = [
@@ -739,7 +742,11 @@ def run_case(case: CaseDefinition):
         integrator_settings_multi_arcs=integrator_settings_multi_arcs,
         integrator_settings_single_arc=integrator_settings_single_arc,
         observer_positions_available=True,
-        optical_target_acceleration_settings=optical_target_acceleration_settings
+        optical_target_acceleration_settings=optical_target_acceleration_settings,
+        observer_observations=(
+            [(observer_list[0], observer_list[1:])]
+            if case.main_observes_secondaries and n_observers > 1 else ()
+        ),
     )
 
     state_history_per_body = camera_pixels_simulator.state_history_per_body
@@ -801,8 +808,10 @@ def run_case(case: CaseDefinition):
     )
 
     # Define weighting of the observations in the inversion. The body parser also catches the
-    # observer's position observations, so those are re-weighted last.
-    for observer, camera in camera_per_observer.items():
+    # observer's position observations, so those are re-weighted last. It also matches the observed
+    # end of the main -> secondary links, so the main observer comes last: those links then get the
+    # weight of the main observer's camera, which took them.
+    for observer, camera in reversed(camera_per_observer.items()):
         original_simulated_observations.set_constant_weight(
             camera["noise_std"] ** -2,
             observations_processing.observation_parser(observer),
@@ -817,7 +826,21 @@ def run_case(case: CaseDefinition):
     # Create an observations manager object to handle the simulated observations
     optical_observations_manager = OpticalObservationCollectionManager(
         observation_collection=original_simulated_observations,
+        known_observers=frozenset(observer_list),
     )
+    case.main_to_secondary_epochs = {observer: [] for observer in observer_list[1:]}
+    for arc in optical_observations_manager.observer_arcs_info:
+        for observation_set in arc.observation_sets:
+            case.main_to_secondary_epochs[arc.observed_body].extend(
+                float(epoch) - float(SIM_START) for epoch in observation_set.observation_times
+            )
+    case.main_to_secondary_epochs = {
+        observer: np.array(sorted(set(epochs)))
+        for observer, epochs in case.main_to_secondary_epochs.items()
+    }
+    print("Main observer observes the secondaries at: " + ", ".join(
+        f"{observer} {len(epochs)} epochs" for observer, epochs in case.main_to_secondary_epochs.items()
+    ))
 
     optical_observations_manager.split_arcs(
         time_threshold=TIME_BETWEEN_OBSERVATIONS * 5,
@@ -1328,6 +1351,10 @@ for case in sorted(cases, key=sort_key):
         ),
         "launch_angle_p95_deg": np.percentile(case.launch_angles, 95),
         "observation_altitude_median_m": np.median(case.observation_altitudes),
+        "main_observes_secondaries": case.main_observes_secondaries,
+        "n_main_to_secondary_epochs": sum(
+            len(epochs) for epochs in case.main_to_secondary_epochs.values()
+        ),
     })
 write_csv(CASE_STUDY_OUTPUT / "formal_SNR_per_degree_per_case.csv", snr_rows)
 write_csv(CASE_STUDY_OUTPUT / "case_summary.csv", summary_rows)
@@ -1400,6 +1427,24 @@ for row in summary_rows:
         + "/".join(f"{values[d][ZONAL]:.4g}" for d in (2, 10, 15, 20))
         + f", tess/sect deg 20 {values[20][TESSERAL_SECTORAL]:.2f}"
     )
+summary.add("=== Main observer observing the secondaries (h since the simulation start)")
+for case in sorted(cases, key=sort_key):
+    if case.n_observers == 1:
+        continue
+    summary.add(f"{case.name}: main observes secondaries {case.main_observes_secondaries}")
+    for observer, epochs in case.main_to_secondary_epochs.items():
+        if len(epochs) == 0:
+            summary.add(f"  {observer}: no epochs")
+            continue
+        # Passes: runs of epochs without a gap longer than the arc-splitting threshold
+        n_passes = 1 + int(np.sum(np.diff(epochs) > 5 * TIME_BETWEEN_OBSERVATIONS))
+        elapsed, separation = case.separation_history[observer]
+        separation_at_epochs = np.interp(epochs, elapsed, separation)
+        summary.add(
+            f"  {observer}: {len(epochs)} epochs in {n_passes} passes, first {epochs[0] / 3600:.2f}, "
+            f"last {epochs[-1] / 3600:.2f}; separation at these epochs "
+            f"{separation_at_epochs.min():.1f}-{separation_at_epochs.max():.1f} deg"
+        )
 summary.add("=== Comparisons")
 COMPARISONS = {  # label: (case, reference)
     "ASTERIA 3.25 km vs 4 km, 1 secondary": ("case_06", "case_02"),
