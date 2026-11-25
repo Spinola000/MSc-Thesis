@@ -144,3 +144,88 @@ def describe_camera(name: str, camera: dict, ranges_m=(1250, 1500, 3250, 4000, 8
         + "/".join(f"{r / 1000:g}" for r in ranges_m) + " km: "
         + " ".join(f"{sigma * r:.3g}" for r in ranges_m) + " m"
     )
+
+
+GRAVITATIONAL_CONSTANT = 6.67430e-11 # m^3/(kg s^2), CODATA 2018
+SOLAR_LUMINOSITY = 3.828e26 # W, IAU 2015 nominal value
+SPEED_OF_LIGHT = 299792458.0 # m/s
+ASTRONOMICAL_UNIT = 1.495978707e11 # m
+
+
+def get_body_scaling(
+    gravitational_parameter: float,
+    reference_radius: float,
+    rotation_period: float,
+    pole_right_ascension: float,
+    pole_declination: float,
+    observer_semi_major_axis: float,
+    observer_inclination: float,
+    observer_longitude_of_ascending_node: float,
+    heliocentric_distance: float,
+    srp_coefficient: float,
+    srp_reference_area: float,
+    target_mass: float,
+    observer_position_noise: float,
+) -> dict[str, float]:
+    """Quantities that set how a case on one small body compares with the same case on another.
+
+    With lengths in units of the reference radius R and times in units of T = sqrt(R^3/mu), the
+    normalised field, the launch states (as fractions of v_esc), the observer orbit (scaled with R)
+    and the camera angles are the same on every body, so only these quantities can differ. Angles
+    in degrees, the rotation period in seconds and distances in metres. The SRP acceleration is the
+    one of a cannonball optical target at the given heliocentric distance.
+    """
+    time_scale = math.sqrt(reference_radius**3 / gravitational_parameter)
+    pole = np.array([
+        math.cos(math.radians(pole_declination)) * math.cos(math.radians(pole_right_ascension)),
+        math.cos(math.radians(pole_declination)) * math.sin(math.radians(pole_right_ascension)),
+        math.sin(math.radians(pole_declination)),
+    ])
+    inclination = math.radians(observer_inclination)
+    node = math.radians(observer_longitude_of_ascending_node)
+    orbit_normal = np.array([
+        math.sin(node) * math.sin(inclination),
+        -math.cos(node) * math.sin(inclination),
+        math.cos(inclination),
+    ])
+    srp_acceleration = (
+        SOLAR_LUMINOSITY / (4 * math.pi * heliocentric_distance**2 * SPEED_OF_LIGHT)
+        * srp_coefficient * srp_reference_area / target_mass
+    )
+    observer_period = 2 * math.pi * math.sqrt(observer_semi_major_axis**3 / gravitational_parameter)
+    return {
+        "gravitational_parameter": gravitational_parameter,
+        "reference_radius": reference_radius,
+        "bulk_density": 3 * gravitational_parameter / (
+            4 * math.pi * GRAVITATIONAL_CONSTANT * reference_radius**3
+        ),
+        "escape_velocity": math.sqrt(2 * gravitational_parameter / reference_radius),
+        "time_scale": time_scale,
+        "rotation_period_over_time_scale": rotation_period / time_scale,
+        "observer_semi_major_axis": observer_semi_major_axis,
+        "observer_semi_major_axis_over_radius": observer_semi_major_axis / reference_radius,
+        "observer_period_days": observer_period / 86400,
+        "observer_period_over_time_scale": observer_period / time_scale,
+        "observer_orbit_inclination_to_equator": math.degrees(
+            math.acos(float(np.clip(orbit_normal @ pole, -1.0, 1.0)))
+        ),
+        "heliocentric_distance_au": heliocentric_distance / ASTRONOMICAL_UNIT,
+        "srp_over_surface_gravity": srp_acceleration / (gravitational_parameter / reference_radius**2),
+        "observer_position_noise_over_radius": observer_position_noise / reference_radius,
+    }
+
+
+def describe_body_scaling(name: str, scaling: dict[str, float], reference_name: str,
+                          reference: dict[str, float]) -> list[str]:
+    """Summary lines with the scaling quantities of a body and their ratio to a reference body."""
+    units = {
+        "gravitational_parameter": "m^3/s^2", "reference_radius": "m", "bulk_density": "kg/m^3",
+        "escape_velocity": "m/s", "time_scale": "s", "observer_semi_major_axis": "m",
+        "observer_period_days": "days", "observer_orbit_inclination_to_equator": "deg",
+        "heliocentric_distance_au": "AU",
+    }
+    return [
+        f"{key}: {name} {value:.4g}, {reference_name} {reference[key]:.4g}"
+        f"{' ' + units[key] if key in units else ''} (ratio {value / reference[key]:.3f})"
+        for key, value in scaling.items()
+    ]
