@@ -25,9 +25,15 @@ def load_all_spice_kernels() -> None:
     This function will load all the standard tudat spice kernels (see
     https://py.api.tudat.space/en/latest/interface/spice.html#tudatpy.interface.spice.load_standard_kernels),
     plus the spice kernels located in the data folder of the ASGARD tool.
+
+    Body name mappings (`*_names.tf`) are loaded last: the last assignment of a name wins, and
+    other kernels (e.g. orx_v15.tf) map APOPHIS to the old small-body ID, not to the one of the
+    Horizons SPK in the data folder.
     """
     spice.load_standard_kernels()
-    for kernel in DATA_DIR.glob("spice_kernels/*"):
+    for kernel in sorted(
+        DATA_DIR.glob("spice_kernels/*"), key=lambda kernel: kernel.name.endswith("_names.tf")
+    ):
         spice.load_kernel(str(kernel))
 
 def merge_all_arcs_state_history(
