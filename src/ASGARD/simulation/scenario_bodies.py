@@ -33,15 +33,15 @@ class ScenarioBody:
     @property
     def length_scale(self) -> float:
         """Reference radius relative to Bennu's, to scale Bennu lengths to this body."""
-        return self.reference_radius / ScenarioBodies.BENNU.value.reference_radius
+        return self.reference_radius / DefaultScenarioBodies.BENNU.value.reference_radius
 
     @property
     def speed_scale(self) -> float:
         """Escape velocity relative to Bennu's, to scale Bennu speeds to this body."""
-        return self.escape_velocity / ScenarioBodies.BENNU.value.escape_velocity
+        return self.escape_velocity / DefaultScenarioBodies.BENNU.value.escape_velocity
 
 
-class ScenarioBodies(Enum):
+class DefaultScenarioBodies(Enum):
     BENNU = ScenarioBody(name="Bennu", gravitational_parameter=4.8904496746, reference_radius=246)
     APOPHIS = ScenarioBody(
         name="Apophis",
