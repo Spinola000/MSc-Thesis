@@ -40,6 +40,7 @@ class SingleBodyCameraPixelsSimulator:
         "_propagation_was_run",
         "_state_history_per_body",
         "bodies",
+        "central_body_name",
         "dynamics_simulator",
         "initial_states",
         "observation_settings",
@@ -98,6 +99,7 @@ class SingleBodyCameraPixelsSimulator:
             )
 
         self.bodies = bodies
+        self.central_body_name = central_body_name
         self.optical_targets = list(optical_targets_initial_times.keys())
         self.observers = list(observers_initial_states.keys())
 
@@ -326,7 +328,7 @@ class SingleBodyCameraPixelsSimulator:
         body_occultation_viability_settings = [
             observations_setup.viability.body_occultation_viability(
             [observer, "Camera"],
-            occulting_body = "Bennu",
+            occulting_body = self.central_body_name,
             )
         for observer in self.observers]
         observations_setup.viability.add_viability_check_to_all(
