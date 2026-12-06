@@ -195,22 +195,51 @@ def create_single_acceleration_propagator_settings(
         integrator_settings_single_arc: IntegratorSettings,
         *,
         multi_arc_terminate_on_collision: bool = True,
+        multi_arc_termination_depth: float = 0.1,
         single_arc_acceleration_settings: dict[str, list[AccelerationSettings]]|None = None,
         multi_arc_acceleration_settings: dict[str, list[AccelerationSettings]]|None = None
         ) -> PropagatorSettings:
-    """Creates a hybrid or multi-arc propagator settings with the same accelerations applied
-    to all bodies.
+    """Creates hybrid or multi-arc propagator settings with the same accelerations on all bodies.
+
+    Also supports different acceleration settings for single-arc and multi-arc bodies.
+
+    With `multi_arc_terminate_on_collision`, the multi-arc bodies are propagated until they are
+    `multi_arc_termination_depth` times the central body radius below its surface. Tudat
+    interpolates the propagated states with a 6-point Lagrange interpolator that switches to a
+    natural cubic spline over the last two integration steps of an arc, which gives centimetre
+    errors just before impact. Ending the arcs below the surface moves those steps to where no
+    observation is taken.
+     
+    ## Attention!
+    The observations themselves should stop at the surface crossing
+    (SingleBodyCameraPixelsSimulator).
 
     Args:
-        bodies: _description_
-        central_body: _description_
-        multi_arc_bodies_initial_states: _description_
-        single_arc_bodies_initial_states: _description_
-        body_acceleration_settings: _description_
-        initial_states_per_body: _description_
+        bodies: System of bodies holding the propagated bodies and the central body.
+        central_body: Body the states are relative to, whose surface the multi-arc bodies hit.
+        multi_arc_bodies_initial_states: Cartesian initial states of each multi-arc body, one
+            6-element state per arc, concatenated.
+        single_arc_bodies_initial_states: Cartesian initial state of each single-arc body at
+            `global_initial_time`.
+        body_acceleration_settings: Accelerations on every propagated body, keyed by the body
+            exerting them.
+        global_initial_time: Start of the single-arc propagation.
+        global_final_time: End of the single-arc propagation, and of the multi-arc bodies given
+            only a start time.
+        initial_final_times_per_body_multi_arc: Per multi-arc body, either the start time of its
+            only arc or a (start, end) time pair per arc.
+        integrator_settings_multi_arcs: Integrator settings of every multi-arc arc.
+        integrator_settings_single_arc: Integrator settings of the single arc.
+        multi_arc_terminate_on_collision: End the multi-arc arcs below the central body surface.
+        multi_arc_termination_depth: Depth below the surface at which a multi-arc arc ends, as a
+            fraction of the central body average radius.
+        single_arc_acceleration_settings: Replaces `body_acceleration_settings` for the
+            single-arc bodies.
+        multi_arc_acceleration_settings: Replaces `body_acceleration_settings` for the
+            multi-arc bodies.
 
     Returns:
-        _description_
+        Hybrid-arc propagator settings, or multi-arc settings if there are no single-arc bodies.
     """
     assert not set(multi_arc_bodies_initial_states) & set(single_arc_bodies_initial_states),(
         "Bodies cannot be in both multi-arc and single-arc lists"
@@ -256,7 +285,8 @@ def create_single_acceleration_propagator_settings(
                         central_body,
                         multi_arc_bodies[i],
                     ),
-                    limit_value = bodies.get(central_body).shape_model.average_radius,
+                    limit_value = bodies.get(central_body).shape_model.average_radius
+                    * (1.0 - multi_arc_termination_depth),
                     use_as_lower_limit = True,
                 )],
                 fulfill_single_condition=True
