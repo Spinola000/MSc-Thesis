@@ -370,15 +370,47 @@ def create_optical_arcs_propagator(
     acceleration_settings_targets: dict[str, list[AccelerationSettings]]|None = None,
     acceleration_settings_observers: dict[str, list[AccelerationSettings]]|None = None,
     light_time_buffer: float = 1e-4,
+    arc_end_margin: float = 400.0,
+    arc_end_termination_depth: float = 0.1,
 ) -> PropagatorSettings:
-    """Creates a hybrid arc propagator for optical arcs.
+    """Creates hybrid-arc propagator settings for the non-removed arcs of an optical manager.
 
-    Only considers non-removed arcs from the optical observations manager.
-    Observer are all set into a single arc, while targets are set into multi-arcs.
+    The observers share one single arc over the manager's global time span; every target arc is
+    its own arc in the multi-arc part.
+
+    Each target arc is propagated past its last observation, until `arc_end_margin` seconds after
+    it or, if earlier, until the target is `arc_end_termination_depth` times the central body radius
+    below the surface. Tudat interpolates the propagated states with a natural cubic spline over the
+    last two integration steps of an arc, which gives larger errors there, so those steps must
+    not hold observations.
+
+    Args:
+        optical_observations_manager: Manager whose arcs and observers are propagated.
+        bodies: System of bodies holding the targets, observers and central body.
+        central_body: Body the states are relative to, whose surface ends the target arcs.
+        acceleration_settings: Accelerations on every propagated body, keyed by the body
+            exerting them.
+        targets_initial_states: Cartesian initial state of each arc, keyed by arc identifier.
+        observers_initial_states: Cartesian initial state of each observer at the manager's
+            global initial time.
+        integrator_settings_multi_arcs: Integrator settings of every target arc.
+        integrator_settings_single_arc: Integrator settings of the observer arc.
+        acceleration_settings_targets: Replaces `acceleration_settings` for the targets.
+        acceleration_settings_observers: Replaces `acceleration_settings` for the observers.
+        light_time_buffer: Time each target arc starts before its first observation [s], so the
+            light-time solution stays inside the propagated interval.
+        arc_end_margin: Time a target arc runs past its last observation at most [s].
+        arc_end_termination_depth: Depth below the surface, after the last observation, at which a
+            target arc ends, as a fraction of the central body average radius.
 
     Returns:
-        HybridArcPropagator: The hybrid arc propagator for optical arcs.
+        Hybrid-arc propagator settings, with the integrated result set.
     """
+    if arc_end_margin < 0.0:
+        raise ValueError("arc_end_margin must be non-negative")
+    if arc_end_termination_depth < 0.0:
+        raise ValueError("arc_end_termination_depth must be non-negative")
+
     if acceleration_settings_targets is None:
         acceleration_settings_targets = acceleration_settings
     if acceleration_settings_observers is None:
@@ -393,7 +425,28 @@ def create_optical_arcs_propagator(
             bodies_to_propagate=[body],
             central_bodies=[central_body]
         )
-        termination_settings = propagation_setup.propagator.time_termination(
+        termination_settings = propagation_setup.propagator.hybrid_termination(
+            [
+                propagation_setup.propagator.time_termination(arc.arc_end_time + arc_end_margin),
+                propagation_setup.propagator.hybrid_termination(
+                    [
+                        propagation_setup.propagator.time_termination(arc.arc_end_time),
+                        propagation_setup.propagator.dependent_variable_termination(
+                            dependent_variable_settings=(
+                                propagation_setup.dependent_variable.relative_distance(
+                                    central_body, body
+                                )
+                            ),
+                            limit_value=bodies.get(central_body).shape_model.average_radius
+                            * (1.0 - arc_end_termination_depth),
+                            use_as_lower_limit=True,
+                        ),
+                    ],
+                    fulfill_single_condition=False,
+                ),
+            ],
+            fulfill_single_condition=True,
+        ) if arc_end_margin > 0.0 else propagation_setup.propagator.time_termination(
             arc.arc_end_time
         )
         multi_arc_propagator_settings_list.append(
