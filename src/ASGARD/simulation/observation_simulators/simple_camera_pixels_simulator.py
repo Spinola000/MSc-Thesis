@@ -5,6 +5,7 @@ pixel coordinates of targets as observed by one or more observers.
 """
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -16,9 +17,6 @@ from ASGARD.data_processing.data_handling import (
     merge_all_arcs_state_history,
 )
 from ASGARD.simulation.simulation_inputs import create_single_acceleration_propagator_settings
-
-# Targets further than this from the camera boresight are not simulated (outside any field of view)
-MAXIMUM_ANGLE_FROM_BORESIGHT_DEG = 80.0
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -82,12 +80,50 @@ class SingleBodyCameraPixelsSimulator:
         optical_target_acceleration_settings: dict[str, list[AccelerationSettings]]|None = None,
         observer_acceleration_settings: dict[str, list[AccelerationSettings]]|None = None,
         observer_observations: Sequence[tuple[str, Sequence[str]]] = (),
+        target_termination_depth: float = 0.1,
     ) -> None:
-        """
+        """Initializes the simple camera pixels simulator.
+
+        Creates the simulation propagator, and all the settings necessary to simulate the
+        observations.
+
+        Targets are multi-arc and observers single-arc, as in
+        `create_single_acceleration_propagator_settings`. The dynamics are only propagated on
+        first use.
+
         Args:
+            bodies: System of bodies holding the targets, the observers, each with a "Camera"
+                reference point, and the central body.
+            central_body_name: Body the states are relative to, whose surface ends the target arcs.
+            global_initial_time: Start of the observer propagation.
+            global_final_time: End of the observer propagation, and of the target arcs given only a
+                start time.
+            optical_targets_initial_times: Per target, either the start time of its only arc or a
+                (start, end) time pair per arc.
+            optical_targets_initial_states: Cartesian initial states of each target, one 6-element
+                state per arc, concatenated.
+            observers_initial_states: Cartesian initial state of each observer at
+                `global_initial_time`.
+            general_acceleration_settings: Accelerations on every propagated body, keyed by the
+                body exerting them.
+            integrator_settings_multi_arcs: Integrator settings of every target arc.
+            integrator_settings_single_arc: Integrator settings of the observers arc.
+            observer_positions_available: Also simulate Cartesian position observations of every
+                observer.
+            optical_target_acceleration_settings: Replaces `general_acceleration_settings` for the
+                targets.
+            observer_acceleration_settings: Replaces `general_acceleration_settings` for the
+                observers.
             observer_observations: Observers that also observe other observers, as
                 `(observing observer, [observed observers])` tuples. These pixel observations are
                 simulated over the whole observer propagation, not only during the target arcs.
+            target_termination_depth: Depth below the surface at which the target arcs end, as a
+                fraction of the central body average radius; 0 ends them at the surface.
+
+        Raises:
+            ValueError: If the target initial times and states have different keys, a target and
+                an observer share a name, or `observer_observations` names a body that is not an
+                observer or an observer observing itself.
         """
         if set(optical_targets_initial_times.keys()) != set(optical_targets_initial_states.keys()):
             raise ValueError(
@@ -116,6 +152,7 @@ class SingleBodyCameraPixelsSimulator:
             integrator_settings_single_arc=integrator_settings_single_arc,
             multi_arc_acceleration_settings=optical_target_acceleration_settings,
             single_arc_acceleration_settings=observer_acceleration_settings,
+            multi_arc_termination_depth=target_termination_depth,
         )
         
         self.initial_states = propagator_settings.initial_states
@@ -190,11 +227,36 @@ class SingleBodyCameraPixelsSimulator:
             noise_level_observer_positions: float = 0.0,
             time_between_position_observations: float | None = None,
             observation_times_buffer: float = 20.0,
+            stop_at_surface_crossing: bool = True,
         ) -> ObservationCollection:
-        """Simulate observations by integrating the equations of motion.
+        """Simulates the noisy pixel and observer-position observations of the scenario.
 
-        `noise_level` and `camera_sensor_size` apply to every observer, or are given per observer
-        as dictionaries keyed by observer name.
+        The dynamics are propagated first if they have not been yet. Target pixel observations run
+        from `observation_times_buffer` after each arc start to its end, the end of the observer
+        propagation, or the surface crossing, whichever comes first.
+         
+        Epochs more than `MAXIMUM_ANGLE_FROM_BORESIGHT_DEG` from the camera boresight are dropped
+        before simulation, since the pixel projection fails behind the camera; the rest must pass
+        the sensor-size and central body occultation checks.
+
+        Args:
+            noise_level: Pixel noise standard deviation [px], for every observer or per observer
+                name; it is set by the receiving observer's camera.
+            time_between_observations: Time between pixel observations [s].
+            camera_sensor_size: Sensor width and height [px], for every observer or per observer
+                name; unbounded by default.
+            noise_level_observer_positions: Standard deviation of the noise on the observer
+                position observations [m]; 0 leaves them noiseless.
+            time_between_position_observations: Time between observer position observations [s];
+                `time_between_observations` if None.
+            observation_times_buffer: Delay of the first pixel observation after the start of
+                each arc and of the observer propagation [s].
+            stop_at_surface_crossing: End the target observations where the target goes below the
+                central body surface; otherwise they run until the end of the target arcs. The
+                occultation check does not reject a target inside the body on the camera's side.
+
+        Returns:
+            The simulated observations, with empty observation sets removed.
         """
         if not self._propagation_was_run:
             self._run_propagation()
@@ -205,23 +267,30 @@ class SingleBodyCameraPixelsSimulator:
         )
 
         observers_initial_epoch, observers_final_epoch = arc_initial_final_epochs[0]
+
+        central_body_radius = self.bodies.get(self.central_body_name).shape_model.average_radius
+        surface_crossing_epochs = [
+            get_surface_crossing_epoch(self.state_history_per_body[target], central_body_radius)
+            if stop_at_surface_crossing else np.inf
+            for target in self.optical_targets
+        ]
         observation_times = [
             np.arange(
                 max(if_times[0], observers_initial_epoch)+buffer,
-                min(if_times[1], observers_final_epoch),
+                min(if_times[1], observers_final_epoch, surface_crossing_epoch),
                 time_between_observations
             )
-            for if_times in arc_initial_final_epochs[1:]
+            for if_times, surface_crossing_epoch in zip(
+                arc_initial_final_epochs[1:], surface_crossing_epochs
+            )
             # skip single arc, which contains only observers.
         ]
 
         observer_observation_times = np.arange(
             observers_initial_epoch + buffer, observers_final_epoch, time_between_observations
         )
-        # The cameras point at the central body, at the origin of the propagation. Epochs at which a
-        # target is far from the boresight, e.g. above an observer in a low orbit, are dropped here:
-        # they are outside any field of view, but the pixel projection fails for points behind the
-        # camera before the sensor viability check can reject them. (Claude, 2026-11-15)
+
+        MAXIMUM_ANGLE_FROM_BORESIGHT_DEG = 80.0
         cos_maximum_angle = np.cos(np.radians(MAXIMUM_ANGLE_FROM_BORESIGHT_DEG))
         histories = {}  # body -> (epochs, positions), sorted once
         for body in self.optical_targets + self.observers:
@@ -371,6 +440,56 @@ class SingleBodyCameraPixelsSimulator:
 
         return self._state_history_per_body
     
+def get_surface_crossing_epoch(
+        state_history: dict[float, np.ndarray], radius: float, *, iterations: int = 20
+) -> float:
+    """First epoch at which a propagated body goes below `radius` from the central body.
 
+    The position between the two integration epochs around the crossing is a cubic Hermite
+    polynomial of the propagated positions and velocities, and the crossing is found by bisection.
+    The result is moved 1 ms earlier, so that no epoch before it is below the surface.
 
-    
+    Args:
+        state_history: Cartesian states of the body relative to the central body, keyed by epoch.
+        radius: Distance from the central body centre that counts as the surface [m].
+        iterations: Bisection iterations on the interval between the two bracketing epochs.
+
+    Returns:
+        The crossing epoch, the first epoch if the body starts below `radius`, or np.inf if it
+        never goes below.
+    """
+    epochs = list(state_history)
+    states = np.array(list(state_history.values()))
+
+    below = np.flatnonzero(np.linalg.norm(states[:, :3], axis=1) < radius)
+    if below.size == 0:
+        warnings.warn(
+            "The body never goes below the surface, so the arc is not terminated by it. "
+            "This may be a poor estimate of the initial state or a too small termination depth."
+        )
+        return np.inf
+    i = int(below[0])
+    if i == 0:
+        warnings.warn(
+            "The body starts below the surface, so the arc is not terminated by it. "
+            "This may be a poor estimate of the initial state or a too small termination depth."
+        )
+        return float(epochs[0])
+
+    t0, t1 = float(epochs[i - 1]), float(epochs[i])
+    h = t1 - t0
+    p0, v0, p1, v1 = states[i - 1, :3], states[i - 1, 3:], states[i, :3], states[i, 3:]
+
+    lower, upper = 0.0, 1.0
+    for _ in range(iterations):
+        middle = 0.5 * (lower + upper)
+        m2, m3 = middle**2, middle**3
+        position = (
+            (2 * m3 - 3 * m2 + 1) * p0 + (m3 - 2 * m2 + middle) * h * v0
+            + (-2 * m3 + 3 * m2) * p1 + (m3 - m2) * h * v1
+        )
+        if np.linalg.norm(position) < radius:
+            upper = middle
+        else:
+            lower = middle
+    return t0 + lower * h - 1e-3
