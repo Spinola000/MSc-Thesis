@@ -65,7 +65,7 @@ time_steps_to_test = [5, 10, 20, 30, 50, 100]
 if "output_dir" in argument_ditc:
     CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
 else:
-    CASE_STUDY_OUTPUT = OUTPUT_DIR / "n_random_probes_interpolator_test"
+    CASE_STUDY_OUTPUT = OUTPUT_DIR / "Numerical_Analysis" / "n_random_probes_interpolator_test"
 CASE_STUDY_OUTPUT.mkdir(parents=True, exist_ok=True)
 
 # ============================================================================

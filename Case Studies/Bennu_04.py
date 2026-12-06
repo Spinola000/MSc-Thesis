@@ -172,7 +172,7 @@ USE_KAULA_PRIORI_FOR_SNR = False
 if "output_dir" in argument_ditc:
     CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
 else:
-    CASE_STUDY_OUTPUT = OUTPUT_DIR / "Bennu_04"
+    CASE_STUDY_OUTPUT = OUTPUT_DIR / "Bennu_04" / "Bennu_04"
 
 if "cases_file" in argument_ditc:
     CASES_FILE = Path(argument_ditc["cases_file"])

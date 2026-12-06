@@ -223,7 +223,7 @@ if "output_dir" in argument_ditc:
     CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
 else:
     CASE_STUDY_OUTPUT = (
-        OUTPUT_DIR / ("Bennu_01_single_case_" + str(SEED) + "_" + str(GRAVITY_FIELD_SEED))
+        OUTPUT_DIR / "Bennu_01" / ("Bennu_01_single_case_" + str(SEED) + "_" + str(GRAVITY_FIELD_SEED))
     )
 CASE_STUDY_OUTPUT.mkdir(parents=True, exist_ok=True)
 

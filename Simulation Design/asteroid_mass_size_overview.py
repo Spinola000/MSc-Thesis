@@ -13,7 +13,7 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_FILE = ROOT / "data" / "carry_2012_density_table.csv"
-OUTPUT_DIR = ROOT / "output" / "asteroid_mass_size_overview"
+OUTPUT_DIR = ROOT / "output" / "Numerical_Analysis" / "asteroid_mass_size_overview"
 
 STUDIED_TARGETS = ["Bennu", "Apophis", "Ryugu"]
 

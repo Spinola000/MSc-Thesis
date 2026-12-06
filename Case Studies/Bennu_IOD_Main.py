@@ -149,7 +149,7 @@ PLOT_BOTH_LAMBERT_SOLUTIONS = True # False: only the Lambert solution the refine
 if "output_dir" in argument_ditc:
     CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
 else:
-    CASE_STUDY_OUTPUT = OUTPUT_DIR / ("Bennu_IOD_" + str(SEED) + "_" + str(GRAVITY_FIELD_SEED))
+    CASE_STUDY_OUTPUT = OUTPUT_DIR / "Bennu_IOD" / ("Bennu_IOD_" + str(SEED) + "_" + str(GRAVITY_FIELD_SEED))
 CASE_STUDY_OUTPUT.mkdir(parents=True, exist_ok=True)
 
 # %%

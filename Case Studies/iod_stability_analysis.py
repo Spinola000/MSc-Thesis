@@ -152,7 +152,7 @@ N_WORKERS = 4 # arcs mapped in parallel, by forked processes; 1 maps them serial
 if "output_dir" in argument_ditc:
     CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
 else:
-    CASE_STUDY_OUTPUT = OUTPUT_DIR / ("IOD_stability_" + str(SEED) + "_" + str(GRAVITY_FIELD_SEED))
+    CASE_STUDY_OUTPUT = OUTPUT_DIR / "Bennu_IOD" / ("IOD_stability_" + str(SEED) + "_" + str(GRAVITY_FIELD_SEED))
 GRID_OUTPUT = CASE_STUDY_OUTPUT / "range_grid"
 GRID_OUTPUT.mkdir(parents=True, exist_ok=True)
 
