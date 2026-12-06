@@ -3,6 +3,7 @@ ASGARD.egg-info
 Thesis-Windows
 output
 CLAUDE.md
+.claude
 __pycache__
 .ipynb_checkpoints
 *.pyc
