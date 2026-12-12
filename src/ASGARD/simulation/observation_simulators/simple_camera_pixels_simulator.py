@@ -227,7 +227,6 @@ class SingleBodyCameraPixelsSimulator:
             noise_level_observer_positions: float = 0.0,
             time_between_position_observations: float | None = None,
             observation_times_buffer: float = 20.0,
-            stop_at_surface_crossing: bool = True,
         ) -> ObservationCollection:
         """Simulates the noisy pixel and observer-position observations of the scenario.
 
@@ -251,9 +250,6 @@ class SingleBodyCameraPixelsSimulator:
                 `time_between_observations` if None.
             observation_times_buffer: Delay of the first pixel observation after the start of
                 each arc and of the observer propagation [s].
-            stop_at_surface_crossing: End the target observations where the target goes below the
-                central body surface; otherwise they run until the end of the target arcs. The
-                occultation check does not reject a target inside the body on the camera's side.
 
         Returns:
             The simulated observations, with empty observation sets removed.
@@ -271,7 +267,6 @@ class SingleBodyCameraPixelsSimulator:
         central_body_radius = self.bodies.get(self.central_body_name).shape_model.average_radius
         surface_crossing_epochs = [
             get_surface_crossing_epoch(self.state_history_per_body[target], central_body_radius)
-            if stop_at_surface_crossing else np.inf
             for target in self.optical_targets
         ]
         observation_times = [
