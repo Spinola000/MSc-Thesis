@@ -16,23 +16,30 @@ from tudatpy.dynamics.simulator import create_dynamics_simulator
 
 from ASGARD import OUTPUT_DIR
 from ASGARD.data_processing.data_handling import load_all_spice_kernels
-from ASGARD.simulation.simulation_inputs import get_rnd_kaula_coeff_matrices
+from ASGARD.simulation.scenario_bodies import DefaultScenarioBodies, add_scenario_body_settings
 
 arg_parser = argparse.ArgumentParser()
 arg_parser.add_argument("-o", "--output_dir")
+arg_parser.add_argument(
+    "-b", "--body", choices=[body.value.name for body in DefaultScenarioBodies], default="Bennu"
+)
+# Observer semi-major axis for Bennu, scaled with the reference radius for the other bodies
+arg_parser.add_argument("-a", "--bennu_semi_major_axis", type=float, default=1500.0)
 parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
 argument_ditc = {key: value for key, value in vars(parsed_args).items() if value is not None}
 
 load_all_spice_kernels()
 
+scenario_body = DefaultScenarioBodies[argument_ditc["body"].upper()].value
 observer = "Observer"
-small_body_name = "Bennu"
+small_body_name = scenario_body.name
 base_frame_origin = small_body_name
 base_frame_orientation = "J2000"
 propagation_time = 3600*24 # secondss
 t_init = DateTime(2026, 4, 14, 12, 0, 0).to_epoch()
-gravitational_parameter = 4.8904496746 # m^3/s^2
-reference_radius = 246 # m
+gravitational_parameter = scenario_body.gravitational_parameter # m^3/s^2
+reference_radius = scenario_body.reference_radius # m
+observer_semi_major_axis = argument_ditc["bennu_semi_major_axis"] * scenario_body.length_scale # m
 gravity_field_degree = 20
 gravity_field_order = 20
 gravity_field_seed = 2003
@@ -60,11 +67,11 @@ time_steps_to_test = [1, 5, 10, 20, 50, 100, 200, 300]
 if "output_dir" in argument_ditc:
     CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
 else:
-    CASE_STUDY_OUTPUT = OUTPUT_DIR / "observer_integrator_test"
+    CASE_STUDY_OUTPUT = OUTPUT_DIR / "Numerical_Analysis" / "observer_integrator_test"
 CASE_STUDY_OUTPUT.mkdir(parents=True, exist_ok=True)
 
 observer_initial_state = keplerian_to_cartesian_elementwise(
-    semi_major_axis=1500.0, # m
+    semi_major_axis=observer_semi_major_axis, # m
     eccentricity=0.1,
     inclination=np.deg2rad(62.0),
     argument_of_periapsis=np.deg2rad(97.15),
@@ -83,48 +90,18 @@ bodies_settings = environment_setup.get_default_body_settings(
 
 bodies_settings.add_empty_settings(observer)
 
-# %% Add Bennu - This responsability of setting up the small body can be transfered to some
-#  other module.
-bodies_settings.add_empty_settings(small_body_name)
-bennu_settings = bodies_settings.get(small_body_name) 
-
-# Bennu Ephemeris
-bennu_settings.ephemeris_settings = environment_setup.ephemeris.direct_spice(
-    frame_orientation="J2000"
-    )
-
-# Bennu Rotation model - Simple rotation model
-bennu_settings.rotation_model_settings = environment_setup.rotation_model.simple_from_spice(
-    "J2000",
-    small_body_name,
-    "IAU_Bennu",
-    t_init
+# %% Small body: ephemeris, rotation and Kaula gravity field (Kaula draw as in Bennu_01)
+add_scenario_body_settings(
+    bodies_settings,
+    scenario_body,
+    t_init,
+    gravity_field_degree,
+    gravity_field_order,
+    gravity_field_seed,
+    global_frame_orientation=base_frame_orientation,
 )
 
-# Bennu Gravity field, Kaula draw as in Bennu_01
-normalized_cosine_coefficients, normalized_sine_coefficients = get_rnd_kaula_coeff_matrices(
-    max_degree=gravity_field_degree,
-    max_order=gravity_field_order,
-    K_zonal=0.084,
-    std_K_zonal=0.021,
-    K_rms=0.026,
-    std_K_rms=0.005,
-    alpha_rms=2.01,
-    std_alpha_rms=0.12,
-    alpha_zonal=2.08,
-    std_alpha_zonal=0.13,
-    min_degree=2,
-    seed=gravity_field_seed,
-)
-bennu_settings.gravity_field_settings = environment_setup.gravity_field.spherical_harmonic(
-    gravitational_parameter=gravitational_parameter,
-    reference_radius=reference_radius,
-    normalized_cosine_coefficients=normalized_cosine_coefficients,
-    normalized_sine_coefficients=normalized_sine_coefficients,
-    associated_reference_frame=small_body_name,
-)
-
-bodies = environment_setup.create_system_of_bodies(bodies_settings)
+bodies =environment_setup.create_system_of_bodies(bodies_settings)
 acceleration_settings = {
     small_body_name: [
         propagation_setup.acceleration.spherical_harmonic_gravity(
@@ -218,6 +195,22 @@ for integrator_name, results in propagation_results.items():
         velocity_errors_array = np.array(list(velocity_errors.values()))
         max_position_error_per_integrator[integrator_name] += [np.max(position_errors_array)]
         max_velocity_error_per_integrator[integrator_name] += [np.max(velocity_errors_array)]
+
+summary_lines = [
+    f"{small_body_name}: observer semi-major axis {observer_semi_major_axis:.1f} m "
+    f"({observer_semi_major_axis / reference_radius:.2f} R), {propagation_time / 3600:.0f} h, "
+    f"benchmark {benchmark_settings[0]} at {benchmark_settings[1]} s",
+    "integrator | time step s | max position error m | max velocity error m/s | function evaluations",
+]
+for integrator_name in propagation_results:
+    for i, time_step in enumerate(time_steps_to_test):
+        summary_lines.append(
+            f"{integrator_name} | {time_step} | {max_position_error_per_integrator[integrator_name][i]:.3e} | "
+            f"{max_velocity_error_per_integrator[integrator_name][i]:.3e} | "
+            f"{propagation_results[integrator_name][i].total_number_of_function_evaluations}"
+        )
+(CASE_STUDY_OUTPUT / "summary.txt").write_text("\n".join(summary_lines) + "\n")
+print("\n".join(summary_lines))
 
 # %% Plot error as a function of number of function evaluations for each integrator
 fig, axs = plt.subplots(1, 2, figsize=(14, 6))

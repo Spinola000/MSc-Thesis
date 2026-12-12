@@ -17,13 +17,15 @@ from tudatpy.math import interpolators
 
 from ASGARD import OUTPUT_DIR
 from ASGARD.data_processing.data_handling import load_all_spice_kernels
-from ASGARD.simulation.simulation_inputs import (
-    get_rnd_kaula_coeff_matrices,
-    get_rnd_surface_initial_states,
-)
+from ASGARD.simulation.scenario_bodies import DefaultScenarioBodies, add_scenario_body_settings
+from ASGARD.simulation.simulation_inputs import get_rnd_surface_initial_states
 
 arg_parser = argparse.ArgumentParser()
 arg_parser.add_argument("-o", "--output_dir")
+arg_parser.add_argument(
+    "-b", "--body", choices=[body.value.name for body in DefaultScenarioBodies], default="Bennu"
+)
+arg_parser.add_argument("-n", "--number_of_probes", type=int, default=400)
 parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
 argument_ditc = {key: value for key, value in vars(parsed_args).items() if value is not None}
 
@@ -34,21 +36,22 @@ load_all_spice_kernels()
 # ============================================================================
 
 # Simulation parameters, as in Bennu_01
-small_body_name = "Bennu"
+scenario_body = DefaultScenarioBodies[argument_ditc["body"].upper()].value
+small_body_name = scenario_body.name
 base_frame_origin = small_body_name
 base_frame_orientation = "J2000"
 t_init = DateTime(2026, 4, 14, 12, 0, 0).to_epoch()
 simulation_min_duration = 24 * 3600  # seconds
 
 # Small body parameters, as in Bennu_01
-gravitational_parameter = 4.8904496746  # m^3/s^2
-reference_radius = 246  # m
+gravitational_parameter = scenario_body.gravitational_parameter  # m^3/s^2
+reference_radius = scenario_body.reference_radius  # m
 gravity_field_degree = 20
 gravity_field_order = 20
 gravity_field_seed = 2003
 
 # Probe parameters, as in Bennu_01
-number_of_probes = 400
+number_of_probes = argument_ditc["number_of_probes"]
 time_separation_between_probes = 150.111111  # seconds
 time_until_first_launch = 10.0  # seconds
 probe_mass = 0.2  # kg
@@ -80,7 +83,7 @@ highlighted_integrator = {"name": "RKF7(8)", "relative_tolerance": 1e-10}
 if "output_dir" in argument_ditc:
     CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
 else:
-    CASE_STUDY_OUTPUT = OUTPUT_DIR / "n_random_probes_variable_step_integrator_test"
+    CASE_STUDY_OUTPUT = OUTPUT_DIR / "Numerical_Analysis" / "n_random_probes_variable_step_integrator_test"
 CASE_STUDY_OUTPUT.mkdir(parents=True, exist_ok=True)
 
 # ============================================================================
@@ -105,9 +108,9 @@ probe_initial_states = {
             surface_radius=reference_radius + 5,
             latitude_range=(-90, 90),
             longitude_range=(-180, 180),
-            speed_mean=0.1,
-            speed_std=0.03,
-            speed_min=0.02,
+            speed_mean=0.1 * scenario_body.speed_scale,
+            speed_std=0.03 * scenario_body.speed_scale,
+            speed_min=0.02 * scenario_body.speed_scale,
             speed_max=0.9 * escape_velocity,
             flight_path_angle_range=(30, 90),
             seed=probe_launch_seed,
@@ -152,42 +155,16 @@ bodies_settings = environment_setup.get_default_body_settings(
     base_frame_orientation,
 )
 
-bodies_settings.add_empty_settings(small_body_name)
-bennu_settings = bodies_settings.get(small_body_name)
-
-bennu_settings.ephemeris_settings = environment_setup.ephemeris.direct_spice(
-    frame_orientation="J2000"
+# Small body: ephemeris, rotation and Kaula gravity field (Kaula draw as in Bennu_01)
+add_scenario_body_settings(
+    bodies_settings,
+    scenario_body,
+    t_init,
+    gravity_field_degree,
+    gravity_field_order,
+    gravity_field_seed,
+    global_frame_orientation=base_frame_orientation,
 )
-
-bennu_settings.rotation_model_settings = environment_setup.rotation_model.simple_from_spice(
-    "J2000",
-    small_body_name,
-    "IAU_Bennu",
-    t_init
-)
-
-normalized_cosine_coefficients, normalized_sine_coefficients = get_rnd_kaula_coeff_matrices(
-    max_degree=gravity_field_degree,
-    max_order=gravity_field_order,
-    K_zonal=0.084,
-    std_K_zonal=0.021,
-    K_rms=0.026,
-    std_K_rms=0.005,
-    alpha_rms=2.01,
-    std_alpha_rms=0.12,
-    alpha_zonal=2.08,
-    std_alpha_zonal=0.13,
-    min_degree=2,
-    seed=gravity_field_seed,
-)
-bennu_settings.gravity_field_settings = environment_setup.gravity_field.spherical_harmonic(
-    gravitational_parameter=gravitational_parameter,
-    reference_radius=reference_radius,
-    normalized_cosine_coefficients=normalized_cosine_coefficients,
-    normalized_sine_coefficients=normalized_sine_coefficients,
-    associated_reference_frame=small_body_name,
-)
-bennu_settings.shape_settings = environment_setup.shape.spherical(reference_radius)
 
 for probe in probes:
     bodies_settings.add_empty_settings(probe)
@@ -294,15 +271,15 @@ for integrator_name, coefficient_set in integrators_to_test.items():
             coefficient_set=coefficient_set,
             step_size_control_settings=(
                 propagation_setup.integrator.step_size_control_elementwise_scalar_tolerance(
-                    1e-10,
-                    1e-10,
+                    relative_tolerance,
+                    relative_tolerance,
                 )
             ),
             step_size_validation_settings=propagation_setup.integrator.step_size_validation(
                 minimum_step=minimum_time_step,
                 maximum_step=maximum_time_step,
                 minimum_step_size_handling=(
-                    propagation_setup.integrator.set_to_minimum_step_silently,
+                    propagation_setup.integrator.set_to_minimum_step_silently
                 ),
             ),
         )
@@ -364,6 +341,23 @@ benchmark_function_evaluations = sum(
     result.total_number_of_function_evaluations
     for result in benchmark_results.single_arc_results
 )
+
+summary_lines = [
+    f"{small_body_name}: {number_of_probes} probes, launch speed {0.1 * scenario_body.speed_scale:.4f} +- "
+    f"{0.03 * scenario_body.speed_scale:.4f} m/s (v_esc {scenario_body.escape_velocity:.4f} m/s), "
+    f"benchmark rkf56 higher at {benchmark_time_step} s ({benchmark_function_evaluations} function evaluations)",
+    "integrator | relative and absolute tolerance | max position error m | max velocity error m/s | function evaluations",
+]
+for integrator_name in integrators_to_test:
+    for i, relative_tolerance in enumerate(relative_tolerances_to_test):
+        summary_lines.append(
+            f"{integrator_name} | {relative_tolerance:.0e} | "
+            f"{max_position_error_per_integrator[integrator_name][i]:.3e} | "
+            f"{max_velocity_error_per_integrator[integrator_name][i]:.3e} | "
+            f"{function_evaluations_per_integrator[integrator_name][i]}"
+        )
+(CASE_STUDY_OUTPUT / "summary.txt").write_text("\n".join(summary_lines) + "\n")
+print("\n".join(summary_lines))
 
 # %% ============================================================================
 # PLOTTING

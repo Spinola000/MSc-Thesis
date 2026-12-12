@@ -17,13 +17,22 @@ from tudatpy.dynamics.simulator import create_dynamics_simulator
 
 from ASGARD import OUTPUT_DIR
 from ASGARD.data_processing.data_handling import load_all_spice_kernels, merge_all_arcs_state_history
-from ASGARD.simulation.simulation_inputs import (
-    get_rnd_kaula_coeff_matrices,
-    get_rnd_surface_initial_states,
-)
+from ASGARD.simulation.scenario_bodies import DefaultScenarioBodies, add_scenario_body_settings
+from ASGARD.simulation.simulation_inputs import get_rnd_surface_initial_states
 
 arg_parser = argparse.ArgumentParser()
 arg_parser.add_argument("-o", "--output_dir")
+arg_parser.add_argument(
+    "-b", "--body", choices=[body.value.name for body in DefaultScenarioBodies], default="Bennu"
+)
+arg_parser.add_argument("-n", "--number_of_probes", type=int, default=400)
+# Integration steps at the end of each arc left out of the statistics and plots (0 keeps all)
+arg_parser.add_argument("-e", "--arc_end_points_ignored", type=int, default=0)
+# Depth below the surface at which the arcs end, as a fraction of the reference radius. The ephemeris
+# interpolator uses a natural cubic spline over the last two integration steps, so propagating past
+# the surface moves those steps below it, where no observation is taken. Errors are only evaluated
+# above the surface. (Claude, 2026-12-05)
+arg_parser.add_argument("-d", "--termination_depth", type=float, default=0.1)
 parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
 argument_ditc = {key: value for key, value in vars(parsed_args).items() if value is not None}
 
@@ -35,21 +44,22 @@ load_all_spice_kernels()
 # ============================================================================
 
 # Simulation parameters, as in Bennu_01
-small_body_name = "Bennu"
+scenario_body = DefaultScenarioBodies[argument_ditc["body"].upper()].value
+small_body_name = scenario_body.name
 base_frame_origin = small_body_name
 base_frame_orientation = "J2000"
 t_init = DateTime(2026, 4, 14, 12, 0, 0).to_epoch()
 simulation_min_duration = 24 * 3600  # seconds
 
 # Small body parameters, as in Bennu_01
-gravitational_parameter = 4.8904496746  # m^3/s^2
-reference_radius = 246  # m
+gravitational_parameter = scenario_body.gravitational_parameter  # m^3/s^2
+reference_radius = scenario_body.reference_radius  # m
 gravity_field_degree = 20
 gravity_field_order = 20
 gravity_field_seed = 2003
 
 # Probe parameters, as in Bennu_01
-number_of_probes = 400
+number_of_probes = argument_ditc["number_of_probes"]
 time_separation_between_probes = 150.111111  # seconds
 time_until_first_launch = 10.0  # seconds
 probe_mass = 0.2  # kg
@@ -73,12 +83,13 @@ maximum_time_step_to_inspect = 200
 
 # Integration steps at the end of each arc left out of the plot, where the ephemeris interpolator
 # degrades at the arc boundary
-arc_end_points_ignored_in_plot = 6
+arc_end_points_ignored_in_plot = argument_ditc["arc_end_points_ignored"]
+termination_depth = argument_ditc["termination_depth"] * reference_radius  # m
 
 if "output_dir" in argument_ditc:
     CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
 else:
-    CASE_STUDY_OUTPUT = OUTPUT_DIR / "n_random_probes_variable_step_interpolator_test"
+    CASE_STUDY_OUTPUT = OUTPUT_DIR / "Numerical_Analysis" / "n_random_probes_variable_step_interpolator_test"
 CASE_STUDY_OUTPUT.mkdir(parents=True, exist_ok=True)
 
 # %%
@@ -104,9 +115,9 @@ probe_initial_states = {
             surface_radius=reference_radius + 5,
             latitude_range=(-90, 90),
             longitude_range=(-180, 180),
-            speed_mean=0.1,
-            speed_std=0.03,
-            speed_min=0.02,
+            speed_mean=0.1 * scenario_body.speed_scale,
+            speed_std=0.03 * scenario_body.speed_scale,
+            speed_min=0.02 * scenario_body.speed_scale,
             speed_max=0.9 * escape_velocity,
             flight_path_angle_range=(30, 90),
             seed=probe_launch_seed,
@@ -135,7 +146,7 @@ termination_settings = {probe: propagation_setup.propagator.hybrid_termination([
     propagation_setup.propagator.time_termination(t_final),
     propagation_setup.propagator.dependent_variable_termination(
             propagation_setup.dependent_variable.relative_distance(probe, small_body_name),
-            reference_radius,
+            reference_radius - termination_depth,
             use_as_lower_limit=True,
     )
 ],
@@ -152,42 +163,16 @@ bodies_settings = environment_setup.get_default_body_settings(
     base_frame_orientation,
 )
 
-bodies_settings.add_empty_settings(small_body_name)
-bennu_settings = bodies_settings.get(small_body_name)
-
-bennu_settings.ephemeris_settings = environment_setup.ephemeris.direct_spice(
-    frame_orientation="J2000"
+# Small body: ephemeris, rotation and Kaula gravity field (Kaula draw as in Bennu_01)
+add_scenario_body_settings(
+    bodies_settings,
+    scenario_body,
+    t_init,
+    gravity_field_degree,
+    gravity_field_order,
+    gravity_field_seed,
+    global_frame_orientation=base_frame_orientation,
 )
-
-bennu_settings.rotation_model_settings = environment_setup.rotation_model.simple_from_spice(
-    "J2000",
-    small_body_name,
-    "IAU_Bennu",
-    t_init
-)
-
-normalized_cosine_coefficients, normalized_sine_coefficients = get_rnd_kaula_coeff_matrices(
-    max_degree=gravity_field_degree,
-    max_order=gravity_field_order,
-    K_zonal=0.084,
-    std_K_zonal=0.021,
-    K_rms=0.026,
-    std_K_rms=0.005,
-    alpha_rms=2.01,
-    std_alpha_rms=0.12,
-    alpha_zonal=2.08,
-    std_alpha_zonal=0.13,
-    min_degree=2,
-    seed=gravity_field_seed,
-)
-bennu_settings.gravity_field_settings = environment_setup.gravity_field.spherical_harmonic(
-    gravitational_parameter=gravitational_parameter,
-    reference_radius=reference_radius,
-    normalized_cosine_coefficients=normalized_cosine_coefficients,
-    normalized_sine_coefficients=normalized_sine_coefficients,
-    associated_reference_frame=small_body_name,
-)
-bennu_settings.shape_settings = environment_setup.shape.spherical(reference_radius)
 
 for probe in probes:
     bodies_settings.add_empty_settings(probe)
@@ -257,6 +242,8 @@ benchmark_state_history_per_body = merge_all_arcs_state_history(
 system_of_bodies_per_maximum_time_step: dict[float, SystemOfBodies] = {}
 position_interpolation_errors_per_method: dict[float, dict[str, np.ndarray]] = {}
 plotted_errors_count_per_method: dict[float, dict[str, int]] = {}
+arc_epochs_per_method: dict[float, dict[str, np.ndarray]] = {}
+benchmark_times_per_method: dict[float, dict[str, np.ndarray]] = {}
 
 for maximum_time_step in maximum_time_steps_to_test:
     print(f"  Maximum time step: {maximum_time_step} s")
@@ -313,6 +300,8 @@ for maximum_time_step in maximum_time_steps_to_test:
     # Compute interpolation errors
     position_interpolation_errors_per_method[maximum_time_step] = {}
     plotted_errors_count_per_method[maximum_time_step] = {}
+    arc_epochs_per_method[maximum_time_step] = {}
+    benchmark_times_per_method[maximum_time_step] = {}
 
     for i, probe in enumerate(probes):
         arc_epochs = list(
@@ -324,6 +313,8 @@ for maximum_time_step in maximum_time_steps_to_test:
             list(benchmark_state_history_per_body[probe].keys())
         )
         benchmark_times = benchmark_times[benchmark_times <= arc_epochs[-1]]
+        arc_epochs_per_method[maximum_time_step][probe] = np.array(arc_epochs)
+        benchmark_times_per_method[maximum_time_step][probe] = benchmark_times
         plotted_errors_count_per_method[maximum_time_step][probe] = np.count_nonzero(
             benchmark_times
             <= arc_epochs[max(len(arc_epochs) - arc_end_points_ignored_in_plot - 1, 0)]
@@ -355,10 +346,19 @@ fig, ax = plt.subplots(1, 1, figsize=(10, 6))
 for maximum_time_step in maximum_time_steps_to_test:
     errors_matrix = np.full((len(probes), longest_arc_length), np.nan)
     for i, probe in enumerate(probes):
-        probe_errors = position_interpolation_errors_per_method[maximum_time_step][probe][
-            :plotted_errors_count_per_method[maximum_time_step][probe]
-        ]
-        errors_matrix[i, :probe_errors.size] = probe_errors
+        plotted_count = plotted_errors_count_per_method[maximum_time_step][probe]
+        probe_errors = position_interpolation_errors_per_method[maximum_time_step][probe][:plotted_count]
+        # Only where the probe is above the surface, where it can be observed, and only for arcs that
+        # end below the surface: an arc stopped by the end of the simulation ends in the air, with the
+        # interpolator's boundary spline above the surface. In the case studies every arc ends below
+        # the surface. (Claude, 2026-12-05)
+        if arc_epochs_per_method[maximum_time_step][probe][-1] >= t_final - 1.0:
+            continue
+        above_surface = np.array([
+            np.linalg.norm(benchmark_state_history_per_body[probe][epoch][:3]) >= reference_radius
+            for epoch in benchmark_times_per_method[maximum_time_step][probe][:plotted_count]
+        ], dtype=bool)
+        errors_matrix[i, :probe_errors.size] = np.where(above_surface, probe_errors, np.nan)
 
     # Zero error (at launch) has no place on a log axis.
     errors_matrix[errors_matrix == 0.0] = np.nan
@@ -390,6 +390,111 @@ fig.tight_layout()
 fig.show()
 fig.savefig(CASE_STUDY_OUTPUT / "interpolation_error_spread.svg", dpi=300)
 fig.savefig(CASE_STUDY_OUTPUT / "interpolation_error_spread.png", dpi=500)
+
+summary_lines = [
+    f"{small_body_name}: {number_of_probes} probes, launch speed {0.1 * scenario_body.speed_scale:.4f} +- "
+    f"{0.03 * scenario_body.speed_scale:.4f} m/s (v_esc {scenario_body.escape_velocity:.4f} m/s), "
+    f"rkdp87 at {relative_tolerance:.0e}, benchmark rkf56 higher at {benchmark_time_step} s, "
+    f"last {arc_end_points_ignored_in_plot} steps of each arc left out, "
+    f"arcs end {termination_depth:.2f} m below the surface, errors only where the probe is above the surface",
+    "maximum time step s | max position error m | p99 m | median m",
+]
+for maximum_time_step, errors_matrix in errors_matrix_per_method.items():
+    errors = errors_matrix[~np.isnan(errors_matrix)]
+    summary_lines.append(
+        f"{maximum_time_step} | {errors.max():.3e} | {np.percentile(errors, 99):.3e} | "
+        f"{np.median(errors):.3e}"
+    )
+# Error at the end of the arcs, when the last k integration steps are left out. The steps before
+# impact are not short: the probes fall nearly radially, so the last steps take one to a few minutes
+summary_lines += [
+    f"End of the arcs, maximum time step {maximum_time_step_to_inspect} s: max error over all probes "
+    "when the last k integration steps are left out, and the time they cover before impact",
+    "k | max position error m | p99 m | median duration of the last k steps s | max duration s",
+]
+for k in (0, 1, 2, 3, 4, 6, 10):
+    errors_kept = []
+    durations = []
+    for probe in probes:
+        arc_epochs = arc_epochs_per_method[maximum_time_step_to_inspect][probe]
+        times = benchmark_times_per_method[maximum_time_step_to_inspect][probe]
+        errors = position_interpolation_errors_per_method[maximum_time_step_to_inspect][probe]
+        cutoff = arc_epochs[max(len(arc_epochs) - k - 1, 0)]
+        errors_kept.append(errors[times <= cutoff])
+        durations.append(arc_epochs[-1] - cutoff)
+    errors_kept = np.concatenate(errors_kept)
+    summary_lines.append(
+        f"{k} | {errors_kept.max():.3e} | {np.percentile(errors_kept, 99):.3e} | "
+        f"{np.median(durations):.1f} | {np.max(durations):.1f}"
+    )
+# Error distribution inside the last k integration steps, sampled every benchmark_time_step, as a
+# stand-in for the observations taken there (Claude, 2026-12-05)
+summary_lines += [
+    f"Inside the last k integration steps, maximum time step {maximum_time_step_to_inspect} s: "
+    f"errors sampled every {benchmark_time_step} s over all probes",
+    "k | samples | median m | p90 m | p99 m | max m | share > 1 cm | share > 3 cm | share > 10 cm",
+]
+for k in (1, 2, 6):
+    errors_inside = []
+    for probe in probes:
+        arc_epochs = arc_epochs_per_method[maximum_time_step_to_inspect][probe]
+        times = benchmark_times_per_method[maximum_time_step_to_inspect][probe]
+        errors = position_interpolation_errors_per_method[maximum_time_step_to_inspect][probe]
+        errors_inside.append(errors[times > arc_epochs[max(len(arc_epochs) - k - 1, 0)]])
+    errors_inside = np.concatenate(errors_inside)
+    summary_lines.append(
+        f"{k} | {errors_inside.size} | {np.median(errors_inside):.3e} | "
+        f"{np.percentile(errors_inside, 90):.3e} | {np.percentile(errors_inside, 99):.3e} | "
+        f"{errors_inside.max():.3e} | {np.mean(errors_inside > 0.01):.3f} | "
+        f"{np.mean(errors_inside > 0.03):.3f} | {np.mean(errors_inside > 0.1):.3f}"
+    )
+# Errors only where the probe is above the surface, where it can be observed, and the depth the
+# probes fall in their last two integration steps (Claude, 2026-12-05)
+summary_lines += [
+    f"Above the surface only, maximum time step {maximum_time_step_to_inspect} s: errors sampled every "
+    f"{benchmark_time_step} s over all probes",
+    "samples | median m | p99 m | max m | share > 1 cm | share > 3 cm | max in the last 2 steps above the surface m",
+]
+errors_above, errors_above_last_two = [], []
+drop_in_last_two_steps = []
+arcs_ending_at_final_time = 0
+for probe in probes:
+    arc_epochs = arc_epochs_per_method[maximum_time_step_to_inspect][probe]
+    if arc_epochs[-1] >= t_final - 1.0:
+        arcs_ending_at_final_time += 1
+        continue
+    times = benchmark_times_per_method[maximum_time_step_to_inspect][probe]
+    errors = position_interpolation_errors_per_method[maximum_time_step_to_inspect][probe]
+    above = np.array([
+        np.linalg.norm(benchmark_state_history_per_body[probe][epoch][:3]) >= reference_radius
+        for epoch in times
+    ])
+    errors_above.append(errors[above])
+    errors_above_last_two.append(errors[above & (times > arc_epochs[max(len(arc_epochs) - 3, 0)])])
+    benchmark_epochs = np.array(sorted(benchmark_state_history_per_body[probe]))
+    radii = np.array([np.linalg.norm(benchmark_state_history_per_body[probe][epoch][:3]) for epoch in benchmark_epochs])
+    start_of_last_two = arc_epochs[max(len(arc_epochs) - 3, 0)]
+    drop_in_last_two_steps.append(
+        np.interp(start_of_last_two, benchmark_epochs, radii) - np.interp(arc_epochs[-1], benchmark_epochs, radii)
+    )
+errors_above = np.concatenate(errors_above)
+errors_above_last_two = np.concatenate(errors_above_last_two)
+summary_lines.append(
+    f"{errors_above.size} | {np.median(errors_above):.3e} | {np.percentile(errors_above, 99):.3e} | "
+    f"{errors_above.max():.3e} | {np.mean(errors_above > 0.01):.4f} | {np.mean(errors_above > 0.03):.4f} | "
+    f"{errors_above_last_two.max() if errors_above_last_two.size else 0.0:.3e} "
+    f"({errors_above_last_two.size} samples)"
+)
+summary_lines.append(
+    f"Arcs that end at the end of the simulation, above the surface, left out of this table and of the "
+    f"plots: {arcs_ending_at_final_time} of {len(probes)}"
+)
+summary_lines.append(
+    f"Radial distance fallen in the last 2 integration steps: median {np.median(drop_in_last_two_steps):.1f} m, "
+    f"p99 {np.percentile(drop_in_last_two_steps, 99):.1f} m, max {np.max(drop_in_last_two_steps):.1f} m"
+)
+(CASE_STUDY_OUTPUT / "summary.txt").write_text("\n".join(summary_lines) + "\n")
+print("\n".join(summary_lines))
 
 # %%
 errors_matrix = errors_matrix_per_method[maximum_time_step_to_inspect]
