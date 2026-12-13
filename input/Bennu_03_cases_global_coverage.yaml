@@ -1,0 +1,33 @@
+# Cases for Case Studies/Bennu_03.py: the global coverage sweep of output/Bennu_03/Bennu_03_global_coverage_2
+# (1 ASTERIA observer, 300 targets). Written for the re-run after the arc-end fix (Claude, 2026-12-11).
+cases:
+  - name: case_01
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 1500.0
+  - name: case_02
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 2500.0
+  - name: case_03
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 4000.0
+  - name: case_04
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 6000.0
+  - name: case_05
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+    observer_angular_separation: 10.0
+    observer_semi_major_axis: 8000.0
