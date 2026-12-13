@@ -1,0 +1,56 @@
+# Ryugu-02 covariance analysis (scenario C), all observers with the ASTERIA camera (SECONDARY=hq).
+# 100 targets, launch seed 44, 1 observer and 2/3 observers at 30/40/60 deg. Mirrors the 100-target
+# hq cases at these separations in output/Bennu_02/Bennu_02_rerun_hq_H_10_to_60_deg (Bennu-02, same seed).
+# 300 targets, launch seed 44, 1/2/3 observers at 30 deg: mirrors output/Bennu_02/Bennu_02_rerun_hq_G_300_targets_30_deg.
+# The seed sweep (44-47) of the earlier version was dropped (2026-11-28 plan).
+cases:
+- name: c_1_100_30
+  n_observers: 1
+  n_targets: 100
+  observer_angular_separation: 30.0
+  launch_seed: 44
+- name: c_2_100_30
+  n_observers: 2
+  n_targets: 100
+  observer_angular_separation: 30.0
+  launch_seed: 44
+- name: c_2_100_40
+  n_observers: 2
+  n_targets: 100
+  observer_angular_separation: 40.0
+  launch_seed: 44
+- name: c_2_100_60
+  n_observers: 2
+  n_targets: 100
+  observer_angular_separation: 60.0
+  launch_seed: 44
+- name: c_3_100_30
+  n_observers: 3
+  n_targets: 100
+  observer_angular_separation: 30.0
+  launch_seed: 44
+- name: c_3_100_40
+  n_observers: 3
+  n_targets: 100
+  observer_angular_separation: 40.0
+  launch_seed: 44
+- name: c_3_100_60
+  n_observers: 3
+  n_targets: 100
+  observer_angular_separation: 60.0
+  launch_seed: 44
+- name: c_1_300_30
+  n_observers: 1
+  n_targets: 300
+  observer_angular_separation: 30.0
+  launch_seed: 44
+- name: c_2_300_30
+  n_observers: 2
+  n_targets: 300
+  observer_angular_separation: 30.0
+  launch_seed: 44
+- name: c_3_300_30
+  n_observers: 3
+  n_targets: 300
+  observer_angular_separation: 30.0
+  launch_seed: 44
