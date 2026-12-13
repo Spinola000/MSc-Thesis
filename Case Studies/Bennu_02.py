@@ -32,11 +32,11 @@ Commands for the report figures and numbers (run from the repository root):
 """
 import argparse
 import csv
-import os
-import json
-import math
 import ctypes
 import gc
+import json
+import math
+import os
 import sys
 from builtins import ValueError
 from pathlib import Path
@@ -61,16 +61,6 @@ from tudatpy.estimation import estimation_analysis, observable_models_setup
 from tudatpy.estimation.observations import observations_processing
 
 from ASGARD import DATA_DIR, INPUT_DIR, OUTPUT_DIR
-from ASGARD.data_processing.data_handling import (
-    CaseResults,
-    CovarianceRecord,
-    HarmonicBlockIndices,
-    OpticalObservationCollectionManager,
-    ParameterIndices,
-    get_harmonic_magnitudes_per_degree,
-    get_information_gain_ratio_per_degree_per_arc,
-    load_all_spice_kernels,
-)
 from ASGARD.data_processing.case_summaries import (
     TESSERAL_SECTORAL,
     ZONAL,
@@ -82,6 +72,16 @@ from ASGARD.data_processing.case_summaries import (
     formal_snr_per_degree,
     gain_per_degree,
     information_per_target,
+)
+from ASGARD.data_processing.data_handling import (
+    CaseResults,
+    CovarianceRecord,
+    HarmonicBlockIndices,
+    OpticalObservationCollectionManager,
+    ParameterIndices,
+    get_harmonic_magnitudes_per_degree,
+    get_information_gain_ratio_per_degree_per_arc,
+    load_all_spice_kernels,
 )
 from ASGARD.data_processing.plotting import (
     plot_coefficient_SNR_per_case_parameter,
