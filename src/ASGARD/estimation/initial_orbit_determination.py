@@ -795,12 +795,16 @@ def IOD_N_Gooding(
     `surface_radial_sigma` keeps refined starts out of the body. The Gooding and patched-Lambert
     starts are clamped by the near-side range limit, but the refinement has no surface constraint,
     and the pixels cannot tell a surface launch from a deeper one along the same line of sight.
-    Each candidate is refined free first. Only if that start ends inside `surface_radius` is the
-    same candidate refined again, with a rank-one block r r^T / sigma^2 (r the candidate's radial
-    unit vector) added to the a priori of the start position in every refinement window and in the
-    final refinement. The held result replaces the free one unless it fails. tudat's a priori has
-    no pull-back term, so the block damps radial steps rather than pulling towards a radius: the
-    start stays near the candidate's radius, i.e. near the surface. No launch altitude is assumed.
+    Each candidate is refined free first. Only if that start ends inside `surface_radius` is it
+    refined again, from the free result moved back along the arc's first line of sight to its
+    near-side intersection with `surface_radius`, keeping the free velocity. If the line misses
+    the body, or that refinement fails (a velocity fitted for a deep start can carry the moved
+    start behind the camera), the original candidate is used instead. The held refinement adds a
+    rank-one block r r^T / sigma^2 (r the restart's radial unit vector) to the a priori of the
+    start position in every refinement window and in the final refinement. The held result
+    replaces the free one; the free one stays only if both held refinements fail. tudat's a priori
+    has no pull-back term, so the block damps radial steps rather than pulling towards a radius:
+    the start stays near the surface. No launch altitude is assumed.
 
     Args:
         observation_manager: Manager wrapping the simulated observations. Its arcs
@@ -1568,25 +1572,40 @@ def IOD_N_Gooding(
             if not np.all(np.isfinite(initial_candidate_state)):
                 print(f"Skipping non-finite {candidate_name} state for probe {probe_name}")
                 continue
-            # Refine free first; if that start ends inside the body, refine again from the same
-            # candidate with the radial hold, and keep the held result unless it fails.
-            radial_hold = np.zeros((6, 6))
-            candidate_output = None
-            for apply_hold in (False, True):
-                if apply_hold:
-                    if (surface_radial_sigma is None or candidate_output is None
-                            or np.linalg.norm(candidate_output.final_parameters[:3])
-                            >= surface_radius):
+            # Refine free first. If that start ends inside the body, refine again with the radial
+            # hold: from the free result moved back along the first line of sight to the surface,
+            # or, if the line misses the body or that refinement fails, from the candidate itself.
+            # The held result replaces the free one; the free one stays if both held ones fail.
+            free_output = None
+            held_output = None
+            for restart in ("free", "surface", "candidate"):
+                candidate_state = initial_candidate_state
+                radial_hold = np.zeros((6, 6))
+                if restart != "free":
+                    if (surface_radial_sigma is None or free_output is None
+                            or held_output is not None
+                            or np.linalg.norm(free_output.final_parameters[:3]) >= surface_radius):
                         break
-                    radial_direction = (
-                        initial_candidate_state[:3] / np.linalg.norm(initial_candidate_state[:3])
-                    )
+                    if restart == "surface":
+                        line_dot = initial_position @ initial_line
+                        discriminant = (
+                            line_dot**2 - initial_position @ initial_position + surface_radius**2
+                        )
+                        if discriminant <= 0:
+                            continue
+                        surface_point = initial_position + initial_line * (
+                            -line_dot - np.sqrt(discriminant)
+                        )
+                        candidate_state = np.concatenate(
+                            [surface_point, np.asarray(free_output.final_parameters[3:6])]
+                        )
+                    radial_direction = candidate_state[:3] / np.linalg.norm(candidate_state[:3])
                     radial_hold[:3, :3] = (
                         np.outer(radial_direction, radial_direction) / surface_radial_sigma**2
                     )
                     print(f"Free refinement from the {candidate_name} state ends inside the body; "
-                          f"refining again with a {surface_radial_sigma} m radial hold")
-                candidate_state = initial_candidate_state
+                          f"refining again with a {surface_radial_sigma} m radial hold from the "
+                          f"{restart}")
                 window_end = (
                     np.inf if initial_refinement_window is None
                     else i_time + initial_refinement_window
@@ -1681,13 +1700,18 @@ def IOD_N_Gooding(
                         save_state_history_per_iteration=False,
                     )
                 try:
-                    candidate_output = estimator.perform_estimation(candidate_input)
+                    attempt_output = estimator.perform_estimation(candidate_input)
                 except RuntimeError as e:
                     print(
-                        f"Refined estimation from the {candidate_name} state failed for probe "
-                        f"{probe_name} at time {i_time}: {e}"
+                        f"Refined estimation from the {candidate_name} state ({restart} start) "
+                        f"failed for probe {probe_name} at time {i_time}: {e}"
                     )
-                    break
+                    continue
+                if restart == "free":
+                    free_output = attempt_output
+                else:
+                    held_output = attempt_output
+            candidate_output = held_output if held_output is not None else free_output
             if candidate_output is None:
                 continue
             candidate_rms = np.sqrt(np.mean(np.asarray(candidate_output.final_residuals) ** 2))

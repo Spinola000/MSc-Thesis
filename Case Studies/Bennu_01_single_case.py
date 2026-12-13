@@ -198,6 +198,7 @@ IOD_RESIDUAL_LIMIT = 3
 IOD_PATCHED_SEGMENT_LENGTH = 500.0 # seconds, None refines the two-range Gooding state only
 IOD_INITIAL_REFINEMENT_WINDOW = 2000
 IOD_PATCHED_SIGMA_DV = 1e-4 # m/s
+IOD_SURFACE_RADIAL_SIGMA = 1.0 # m, radial hold when the refined start ends inside the body
 
 # Phase - I
 MAX_RESIDUAL_MAGNITUDE = 25.0 # px
@@ -769,6 +770,7 @@ if IOD_RUN:
         patched_segment_length = IOD_PATCHED_SEGMENT_LENGTH,
         patched_sigma_dv = IOD_PATCHED_SIGMA_DV,
         initial_refinement_window=IOD_INITIAL_REFINEMENT_WINDOW,
+        surface_radial_sigma=IOD_SURFACE_RADIAL_SIGMA,
     )
 
     IOD_errors_per_arc = {
