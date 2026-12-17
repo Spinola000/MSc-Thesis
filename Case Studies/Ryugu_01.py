@@ -35,7 +35,6 @@ from time import perf_counter as time # monotonic: the WSL wall clock can jump
 import numpy as np
 import yaml  # type: ignore[import-untyped]
 from scipy.stats import shapiro  # type: ignore[import-untyped]
-from tudatpy.astro import frame_conversion
 from tudatpy.astro.element_conversion import (
     cartesian_to_keplerian,
     keplerian_to_cartesian_elementwise,
@@ -108,10 +107,17 @@ from ASGARD.estimation.initial_orbit_determination import (
     estimate_gravitational_parameter_and_observer_states,
 )
 from ASGARD.simulation.observation_simulators import SingleBodyCameraPixelsSimulator
+from ASGARD.simulation.scenario_bodies import (
+    KAULA_ALPHA_RMS,
+    KAULA_ALPHA_ZONAL,
+    KAULA_RMS,
+    KAULA_ZONAL,
+    DefaultScenarioBodies,
+    add_scenario_body_settings,
+)
 from ASGARD.simulation.simulation_inputs import (
     create_optical_arcs_propagator,
     get_maximum_reachable_radius,
-    get_rnd_kaula_coeff_matrices,
     get_rnd_surface_initial_states,
 )
 
@@ -133,44 +139,10 @@ start_time = time()
 # Case study constants
 
 # Small body properties
-SMALL_BODY_NAME = "Ryugu"
-# Horizons small-body SPK data/spice_kernels/20162173-Ryugu.bsp (orbit solution JPL#270, DE441,
-# 2024-2027). SPICE's built-in name RYUGU is the old ID 2162173; data/spice_kernels/
-# apophis_ryugu_names.tf maps the name to the ID of this SPK.
-RYUGU_NAIF_ID = 20162173
-# Hayabusa2 gravitational parameter and volume (Watanabe et al. 2019; as listed in Kikuchi et al.
-# 2020, Hayabusa2 landing site selection, Table 6: GM 30.0 m^3/s^2, volume 0.3774 km^3)
-GRAVITATIONAL_PARAMETER = 30.0
-# Volume-equivalent radius of the 0.377 km^3 volume
-REFERENCE_RADIUS = 448
-# Uniform rotation about the maximum inertia axis, at ecliptic longitude 179.3 deg and latitude
-# -87.44 deg (J2000), with a period of 7.63262 h (Watanabe et al. 2019; Yamamoto et al. 2020).
-# The pole is the positive spin axis (right-hand rule), so the rotation rate is positive and the
-# retrograde rotation follows from the pole direction. Prime meridian at 0 deg at SIM_START.
-POLE_ECLIPTIC_LONGITUDE = 179.3 # degrees
-POLE_ECLIPTIC_LATITUDE = -87.44 # degrees
-ROTATION_PERIOD = 7.63262 * 3600 # seconds
-PRIME_MERIDIAN_AT_SIM_START = 0.0 # degrees
-# Bennu (scenario A) values the Ryugu cases are scaled from and compared with in summary.txt:
-# GM and volume-equivalent radius of Bennu_01_single_case.py, pole and rotation rate of bennu_v17.tpc
-BENNU_GRAVITATIONAL_PARAMETER = 4.8904496746
-BENNU_REFERENCE_RADIUS = 246
-BENNU_POLE_RIGHT_ASCENSION = 85.45864 # degrees
-BENNU_POLE_DECLINATION = -60.36468 # degrees
-BENNU_ROTATION_PERIOD = 360 / 2011.143058731885 * 86400 # seconds
+SMALL_BODY = DefaultScenarioBodies.RYUGU.value
+SMALL_BODY_NAME = SMALL_BODY.name
+BENNU = DefaultScenarioBodies.BENNU.value
 BENNU_OBSERVER_SEMI_MAJOR_AXIS = 4000 # m
-# Kaula rule for Bennu: K and alpha from Hockman et al. (2022), Gravity Poppers, Table 2,
-# forward-modelled by McMahon et al. (2016), Understanding Kaula's Rule for Small Bodies,
-# LPSC #2129. Both are fit at Bennu's volume-equivalent radius. They are applied here at the
-# volume-equivalent radius of Ryugu, so the normalised field has the same roughness as Bennu's.
-KAULA_ZONAL = 0.084
-STD_KAULA_ZONAL = 0.021
-KAULA_ALPHA_ZONAL = 2.08
-STD_KAULA_ALPHA_ZONAL = 0.13
-KAULA_RMS = 0.026
-STD_KAULA_RMS = 0.005
-KAULA_ALPHA_RMS = 2.01
-STD_KAULA_ALPHA_RMS = 0.12
 
 # Camera properties - the first observer carries the primary camera, all others the secondary
 PRIMARY_CAMERA = {
@@ -211,7 +183,7 @@ TARGET_MAXIMUM_LAUNCH_SPEED = 0.9
 TIME_UNTIL_FIRST_TARGET_LAUNCH = 10.0 # seconds, due to interpolation errors
 OBSERVER_ANGULAR_SEPARATION = 20.0 # degrees of true anomaly between consecutive observers
 # Bennu's observer orbit with the semi-major axis scaled with the reference radius
-OBSERVER_SEMI_MAJOR_AXIS = BENNU_OBSERVER_SEMI_MAJOR_AXIS * REFERENCE_RADIUS / BENNU_REFERENCE_RADIUS # m
+OBSERVER_SEMI_MAJOR_AXIS = BENNU_OBSERVER_SEMI_MAJOR_AXIS * SMALL_BODY.length_scale # m
 OBSERVER_ECCENTRICITY = 0.1
 OBSERVER_INCLINATION = 62 # degrees
 OBSERVER_ARGUMENT_OF_PERIAPSIS = 97.15 # degrees
@@ -260,7 +232,7 @@ ARCS_TO_REMOVE_CORR: list[str] = list(arcs_to_remove_file.get("corr") or [])
 ARCS_TO_REMOVE_IOD_STAB: list[str] = list(arcs_to_remove_file.get("iod_stab") or [])
 ARCS_TO_REMOVE_HIGH_RES: list[str] = list(arcs_to_remove_file.get("high_res") or [])
 # IOD settings
-IOD_INITIAL_GUESS_GRAVITATIONAL_PARAMETER = 0.6 * GRAVITATIONAL_PARAMETER # m^3/s^2
+IOD_INITIAL_GUESS_GRAVITATIONAL_PARAMETER = 0.6 * SMALL_BODY.gravitational_parameter # m^3/s^2
 IOD_ESTIMATE_SPHERICAL_HARMONICS = True
 IOD_MAX_DEGREE_TO_ESTIMATE = 4
 IOD_MAX_ORDER_TO_ESTIMATE = 4
@@ -368,17 +340,6 @@ def parameter_set_creator(
 # %%
 # Kernels, body names and simulation window
 load_all_spice_kernels()
-if spice.convert_body_name_to_naif_id(SMALL_BODY_NAME) != RYUGU_NAIF_ID:
-    raise ValueError(f"SPICE does not map {SMALL_BODY_NAME} to {RYUGU_NAIF_ID}, see apophis_ryugu_names.tf.")
-
-# Pole from ecliptic to equatorial J2000 coordinates
-pole_direction = spice.compute_rotation_matrix_between_frames("ECLIPJ2000", "J2000", SIM_START) @ np.array([
-    np.cos(np.deg2rad(POLE_ECLIPTIC_LATITUDE)) * np.cos(np.deg2rad(POLE_ECLIPTIC_LONGITUDE)),
-    np.cos(np.deg2rad(POLE_ECLIPTIC_LATITUDE)) * np.sin(np.deg2rad(POLE_ECLIPTIC_LONGITUDE)),
-    np.sin(np.deg2rad(POLE_ECLIPTIC_LATITUDE)),
-])
-POLE_RIGHT_ASCENSION = float(np.rad2deg(np.arctan2(pole_direction[1], pole_direction[0])) % 360)
-POLE_DECLINATION = float(np.rad2deg(np.arcsin(pole_direction[2])))
 
 target_list =[f"Probe-{i+1:0{len(str(N_TARGETS))}d}" for i in range(N_TARGETS)]
 observer_list = [f"Observer-{i+1:0{len(str(N_OBSERVERS))}d}" for i in range(N_OBSERVERS)]
@@ -399,59 +360,17 @@ body_settings = environment_setup.get_default_body_settings(
     base_frame_orientation=global_frame_orientation,
 )
 
-body_settings.add_empty_settings(SMALL_BODY_NAME)
-small_body_settings = body_settings.get(SMALL_BODY_NAME)
-
-small_body_settings.ephemeris_settings = environment_setup.ephemeris.direct_spice(
-    frame_orientation=global_frame_orientation
+add_scenario_body_settings(
+    body_settings,
+    SMALL_BODY,
+    SIM_START,
+    MAX_DEGREE,
+    MAX_ORDER,
+    GRAVITY_FIELD_SEED,
+    global_frame_orientation=global_frame_orientation,
 )
-
-# Uniform rotation about the pole, with the IAU (pole right ascension, declination, prime
-# meridian) parametrisation of the body-fixed frame at SIM_START
-small_body_settings.rotation_model_settings = environment_setup.rotation_model.simple(
-    base_frame = global_frame_orientation,
-    target_frame = SMALL_BODY_NAME,
-    initial_orientation = frame_conversion.inertial_to_body_fixed_rotation_matrix(
-        np.deg2rad(POLE_DECLINATION),
-        np.deg2rad(POLE_RIGHT_ASCENSION),
-        np.deg2rad(PRIME_MERIDIAN_AT_SIM_START),
-    ),
-    initial_time = SIM_START,
-    rotation_rate = 2 * np.pi / ROTATION_PERIOD,
-)
-normalized_cosine_coefficients, normalized_sine_coefficients = (
-    get_rnd_kaula_coeff_matrices(
-        max_degree=MAX_DEGREE,
-        max_order=MAX_ORDER,
-        K_zonal=KAULA_ZONAL,
-        std_K_zonal=STD_KAULA_ZONAL,
-        K_rms=KAULA_RMS,
-        std_K_rms=STD_KAULA_RMS,
-        alpha_rms=KAULA_ALPHA_RMS,
-        std_alpha_rms=STD_KAULA_ALPHA_RMS,
-        alpha_zonal=KAULA_ALPHA_ZONAL,
-        std_alpha_zonal=STD_KAULA_ALPHA_ZONAL,
-        min_degree=2,
-        seed=GRAVITY_FIELD_SEED,
-    )
-)
-small_body_settings.gravity_field_settings = (
-    environment_setup.gravity_field.spherical_harmonic(
-        gravitational_parameter = GRAVITATIONAL_PARAMETER,
-        reference_radius = REFERENCE_RADIUS,
-        normalized_cosine_coefficients = normalized_cosine_coefficients,
-        normalized_sine_coefficients = normalized_sine_coefficients,
-        associated_reference_frame = SMALL_BODY_NAME,
-    )
-)
-
-small_body_radius = small_body_settings.gravity_field_settings.reference_radius
-
-gravitational_parameter = small_body_settings.gravity_field_settings.gravitational_parameter
-
-small_body_settings.shape_settings = environment_setup.shape.spherical(
-    radius = small_body_radius
-)
+small_body_radius = SMALL_BODY.reference_radius
+gravitational_parameter = SMALL_BODY.gravitational_parameter
 
 # %%
 # Environment - observers
@@ -821,7 +740,7 @@ if IOD_RUN:
 
 # %%
 # Initial Orbit Determination - arc initial states
-truth_j2 = normalized_cosine_coefficients[2, 0]
+truth_j2 = body_settings.get(SMALL_BODY_NAME).gravity_field_settings.normalized_cosine_coefficients[2, 0]
 J2_GUESS = truth_j2 + RNG.normal(loc=0.0, scale=np.abs(truth_j2) * 1e-2, size=1)[0]
 if IOD_RUN:
     IOD_results = IOD_N_Gooding(
@@ -1728,7 +1647,7 @@ if SIMULATE_ESTIMATION:
         off_los_error = np.linalg.norm(error[:3] - los_error * line_of_sight)
         scan_chi = range_scan.chi_squared_per_residual.get(arc_id, np.nan) if PHASE_I_TRIES > 0 else np.nan
         diagnostic_lines.append(
-            f"{arc_id} | {np.linalg.norm(error[:3]):.1f} | {np.linalg.norm(error[:3]) / REFERENCE_RADIUS:.3f} | "
+            f"{arc_id} | {np.linalg.norm(error[:3]):.1f} | {np.linalg.norm(error[:3]) / SMALL_BODY.reference_radius:.3f} | "
             f"{mahalanobis:.2f} | {'/'.join(f'{s:.1f}' for s in principal_sigmas)} | "
             f"{'/'.join(f'{e:.2f}' for e in error_per_axis)} | {weakest_angle:.1f} | {los_error:.1f} | "
             f"{off_los_error:.1f} | {scan_chi:.3f}"
@@ -2506,14 +2425,19 @@ scaling_settings = {
     "target_mass": TARGET_MASS,
     "observer_position_noise": CARTESIAN_NOISE_STD,
 }
+pole = SMALL_BODY.get_pole(SIM_START)
+pole_right_ascension = float(np.rad2deg(np.arctan2(pole[1], pole[0])) % 360)
+pole_declination = float(np.rad2deg(np.arcsin(pole[2])))
+bennu_pole = BENNU.get_pole(SIM_START)
 scaling = get_body_scaling(
-    GRAVITATIONAL_PARAMETER, REFERENCE_RADIUS, ROTATION_PERIOD, POLE_RIGHT_ASCENSION,
-    POLE_DECLINATION, OBSERVER_SEMI_MAJOR_AXIS, heliocentric_distance=heliocentric_distance[SMALL_BODY_NAME][0],
-    **scaling_settings,
+    SMALL_BODY.gravitational_parameter, SMALL_BODY.reference_radius, SMALL_BODY.rotation_period,
+    pole_right_ascension, pole_declination, OBSERVER_SEMI_MAJOR_AXIS,
+    heliocentric_distance=heliocentric_distance[SMALL_BODY_NAME][0], **scaling_settings,
 )
 bennu_scaling = get_body_scaling(
-    BENNU_GRAVITATIONAL_PARAMETER, BENNU_REFERENCE_RADIUS, BENNU_ROTATION_PERIOD,
-    BENNU_POLE_RIGHT_ASCENSION, BENNU_POLE_DECLINATION, BENNU_OBSERVER_SEMI_MAJOR_AXIS,
+    BENNU.gravitational_parameter, BENNU.reference_radius, BENNU.get_rotation_period(),
+    np.rad2deg(np.arctan2(bennu_pole[1], bennu_pole[0])), np.rad2deg(np.arcsin(bennu_pole[2])),
+    BENNU_OBSERVER_SEMI_MAJOR_AXIS,
     heliocentric_distance=heliocentric_distance["Bennu"][0], **scaling_settings,
 )
 summary.add(
@@ -2522,8 +2446,8 @@ summary.add(
     f"run time {run_time / 60:.1f} min"
 )
 summary.add(
-    f"Pole RA/Dec (J2000) {POLE_RIGHT_ASCENSION:.2f}/{POLE_DECLINATION:.2f} deg, rotation period "
-    f"{ROTATION_PERIOD / 3600:.4g} h; heliocentric distance (AU) "
+    f"Pole RA/Dec (J2000) {pole_right_ascension:.2f}/{pole_declination:.2f} deg, rotation period "
+    f"{SMALL_BODY.rotation_period / 3600:.4g} h; heliocentric distance (AU) "
     + ", ".join(f"{body} {d[0] / 1.495978707e11:.4f}-{d[1] / 1.495978707e11:.4f}"
                 for body, d in heliocentric_distance.items())
 )
@@ -2547,8 +2471,8 @@ summary.add(
 summary.add("=== IOD")
 summary.add(
     f"Gravitational parameter: guess {IOD_INITIAL_GUESS_GRAVITATIONAL_PARAMETER:.4g}, estimate "
-    f"{gravitational_parameter_IOD.estimated_gravitational_parameter:.6g}, truth {GRAVITATIONAL_PARAMETER:.6g} m^3/s^2 "
-    f"(relative error {(gravitational_parameter_IOD.estimated_gravitational_parameter - GRAVITATIONAL_PARAMETER) / GRAVITATIONAL_PARAMETER:.2e})"
+    f"{gravitational_parameter_IOD.estimated_gravitational_parameter:.6g}, truth {SMALL_BODY.gravitational_parameter:.6g} m^3/s^2 "
+    f"(relative error {(gravitational_parameter_IOD.estimated_gravitational_parameter - SMALL_BODY.gravitational_parameter) / SMALL_BODY.gravitational_parameter:.2e})"
 )
 stage_errors = {"IOD (all arcs)": IOD_errors_per_arc_mags}
 if SIMULATE_ESTIMATION:
@@ -2569,12 +2493,12 @@ for stage, errors in stage_errors.items():
     summary.add(
         f"{stage}: {len(position_errors)} arcs, position error median/p95/max "
         f"{np.median(position_errors):.3g}/{np.percentile(position_errors, 95):.3g}/{position_errors.max():.3g} m "
-        f"({np.median(position_errors) / REFERENCE_RADIUS:.2e}/{np.percentile(position_errors, 95) / REFERENCE_RADIUS:.2e}/"
-        f"{position_errors.max() / REFERENCE_RADIUS:.2e} R), velocity error median/p95 "
+        f"({np.median(position_errors) / SMALL_BODY.reference_radius:.2e}/{np.percentile(position_errors, 95) / SMALL_BODY.reference_radius:.2e}/"
+        f"{position_errors.max() / SMALL_BODY.reference_radius:.2e} R), velocity error median/p95 "
         f"{np.median(velocity_errors):.3g}/{np.percentile(velocity_errors, 95):.3g} m/s "
         f"({np.median(velocity_errors) / scaling['escape_velocity']:.2e}/"
         f"{np.percentile(velocity_errors, 95) / scaling['escape_velocity']:.2e} v_esc), arcs over 0.1 R "
-        f"{int((position_errors > 0.1 * REFERENCE_RADIUS).sum())}"
+        f"{int((position_errors > 0.1 * SMALL_BODY.reference_radius).sum())}"
     )
 
 if SIMULATE_ESTIMATION:

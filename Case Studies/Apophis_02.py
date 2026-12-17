@@ -38,7 +38,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 import yaml  # type: ignore[import-untyped]
 from pydantic import BaseModel, ConfigDict, Field
-from tudatpy.astro import frame_conversion
 from tudatpy.astro.element_conversion import (
     cartesian_to_keplerian,
     keplerian_to_cartesian_elementwise,
@@ -92,9 +91,16 @@ from ASGARD.estimation.estimation_input import (
 )
 from ASGARD.estimation.initial_orbit_determination import is_in_eclipse
 from ASGARD.simulation.observation_simulators import SingleBodyCameraPixelsSimulator
+from ASGARD.simulation.scenario_bodies import (
+    KAULA_ALPHA_RMS,
+    KAULA_ALPHA_ZONAL,
+    KAULA_RMS,
+    KAULA_ZONAL,
+    DefaultScenarioBodies,
+    add_scenario_body_settings,
+)
 from ASGARD.simulation.simulation_inputs import (
     create_optical_arcs_propagator,
-    get_rnd_kaula_coeff_matrices,
     get_rnd_surface_initial_states,
 )
 
@@ -114,44 +120,10 @@ start_time = time()
 # Case study constants
 
 # Small body properties
-SMALL_BODY_NAME = "Apophis"
-# Horizons small-body SPK data/spice_kernels/20099942-Apophis.bsp (orbit solution JPL#220, DE441,
-# 2024-2027). SPICE's built-in name APOPHIS is the old ID 2099942; data/spice_kernels/
-# apophis_ryugu_names.tf maps the name to the ID of this SPK.
-APOPHIS_NAIF_ID = 20099942
-# Gravitational parameter assumed by Pedros-Faura & Mitchell (2024), Table 1 (3e-9 km^3/s^2),
-# within the 1.68-4.37 m^3/s^2 range of DellaGiustina et al. (2023), OSIRIS-APEX, Table 1
-GRAVITATIONAL_PARAMETER = 3.0
-# Volume-equivalent radius: mean diameter 340 m (Brozovic et al. 2018; DellaGiustina et al. 2023, Table 1)
-REFERENCE_RADIUS = 170
-# Uniform rotation about the rotational angular momentum vector, at ecliptic longitude 250 deg and
-# latitude -75 deg (J2000), with the 30.56 h precession period of the long axis (Pravec et al. 2014,
-# photometric solution, as listed in Benson et al. 2023, Table 1). The pole is the positive spin axis
-# (right-hand rule), so the rotation rate is positive. Prime meridian at 0 deg at SIM_START.
-POLE_ECLIPTIC_LONGITUDE = 250.0 # degrees
-POLE_ECLIPTIC_LATITUDE = -75.0 # degrees
-ROTATION_PERIOD = 30.56 * 3600 # seconds
-PRIME_MERIDIAN_AT_SIM_START = 0.0 # degrees
-# Bennu (scenario A) values the Apophis cases are scaled from and compared with in summary.txt:
-# GM and volume-equivalent radius of Bennu_02.py, pole and rotation rate of bennu_v17.tpc
-BENNU_GRAVITATIONAL_PARAMETER = 4.8904496746
-BENNU_REFERENCE_RADIUS = 246
-BENNU_POLE_RIGHT_ASCENSION = 85.45864 # degrees
-BENNU_POLE_DECLINATION = -60.36468 # degrees
-BENNU_ROTATION_PERIOD = 360 / 2011.143058731885 * 86400 # seconds
+SMALL_BODY = DefaultScenarioBodies.APOPHIS.value
+SMALL_BODY_NAME = SMALL_BODY.name
+BENNU = DefaultScenarioBodies.BENNU.value
 BENNU_OBSERVER_SEMI_MAJOR_AXIS = 4000 # m
-# Kaula rule for Bennu: K and alpha from Hockman et al. (2022), Gravity Poppers, Table 2,
-# forward-modelled by McMahon et al. (2016), Understanding Kaula's Rule for Small Bodies,
-# LPSC #2129. Both are fit at Bennu's volume-equivalent radius. They are applied here at the
-# volume-equivalent radius of Apophis, so the normalised field has the same roughness as Bennu's.
-KAULA_ZONAL = 0.084
-STD_KAULA_ZONAL = 0.021
-KAULA_ALPHA_ZONAL = 2.08
-STD_KAULA_ALPHA_ZONAL = 0.13
-KAULA_RMS = 0.026
-STD_KAULA_RMS = 0.005
-KAULA_ALPHA_RMS = 2.01
-STD_KAULA_ALPHA_RMS = 0.12
 
 # Camera properties - the first observer carries the primary camera, all others the secondary
 PRIMARY_CAMERA = {
@@ -179,7 +151,7 @@ SRP_REFERENCE_AREA = np.pi * 0.03**2 # m^2
 TARGET_MASS = 0.2 # kg
 
 # Case geometry - Bennu's observer orbit with the semi-major axis scaled with the reference radius
-OBSERVER_SEMI_MAJOR_AXIS = BENNU_OBSERVER_SEMI_MAJOR_AXIS * REFERENCE_RADIUS / BENNU_REFERENCE_RADIUS # m
+OBSERVER_SEMI_MAJOR_AXIS = BENNU_OBSERVER_SEMI_MAJOR_AXIS * SMALL_BODY.length_scale # m
 OBSERVER_ECCENTRICITY = 0.1
 OBSERVER_INCLINATION = 62 # degrees
 OBSERVER_ARGUMENT_OF_PERIAPSIS = 97.15 # degrees
@@ -359,17 +331,6 @@ cases = CaseDefinition.load_enabled(CASES_FILE)
 # %%
 ## Simulation phase
 load_all_spice_kernels()
-if spice.convert_body_name_to_naif_id(SMALL_BODY_NAME) != APOPHIS_NAIF_ID:
-    raise ValueError(f"SPICE does not map {SMALL_BODY_NAME} to {APOPHIS_NAIF_ID}, see apophis_ryugu_names.tf.")
-
-# Pole from ecliptic to equatorial J2000 coordinates
-pole_direction = spice.compute_rotation_matrix_between_frames("ECLIPJ2000", "J2000", SIM_START) @ np.array([
-    np.cos(np.deg2rad(POLE_ECLIPTIC_LATITUDE)) * np.cos(np.deg2rad(POLE_ECLIPTIC_LONGITUDE)),
-    np.cos(np.deg2rad(POLE_ECLIPTIC_LATITUDE)) * np.sin(np.deg2rad(POLE_ECLIPTIC_LONGITUDE)),
-    np.sin(np.deg2rad(POLE_ECLIPTIC_LATITUDE)),
-])
-POLE_RIGHT_ASCENSION = float(np.rad2deg(np.arctan2(pole_direction[1], pole_direction[0])) % 360)
-POLE_DECLINATION = float(np.rad2deg(np.arcsin(pole_direction[2])))
 
 def run_case(case: CaseDefinition):
     n_observers = case.n_observers
@@ -400,60 +361,17 @@ def run_case(case: CaseDefinition):
     )
 
     # Small body settings
-    body_settings.add_empty_settings(SMALL_BODY_NAME)
-    small_body_settings = body_settings.get(SMALL_BODY_NAME)
-
-    small_body_settings.ephemeris_settings = environment_setup.ephemeris.direct_spice(
-        frame_orientation=global_frame_orientation
+    add_scenario_body_settings(
+        body_settings,
+        SMALL_BODY,
+        SIM_START,
+        MAX_DEGREE,
+        MAX_ORDER,
+        SEED + 1,
+        global_frame_orientation=global_frame_orientation,
     )
-
-    # Uniform rotation about the pole, with the IAU (pole right ascension, declination, prime
-    # meridian) parametrisation of the body-fixed frame at SIM_START
-    small_body_settings.rotation_model_settings = environment_setup.rotation_model.simple(
-        base_frame = global_frame_orientation,
-        target_frame = SMALL_BODY_NAME,
-        initial_orientation = frame_conversion.inertial_to_body_fixed_rotation_matrix(
-            np.deg2rad(POLE_DECLINATION),
-            np.deg2rad(POLE_RIGHT_ASCENSION),
-            np.deg2rad(PRIME_MERIDIAN_AT_SIM_START),
-        ),
-        initial_time = SIM_START,
-        rotation_rate = 2 * np.pi / ROTATION_PERIOD,
-    )
-
-    normalized_cosine_coefficients, normalized_sine_coefficients = (
-        get_rnd_kaula_coeff_matrices(
-            max_degree=MAX_DEGREE,
-            max_order=MAX_ORDER,
-            K_zonal=KAULA_ZONAL,
-            std_K_zonal=STD_KAULA_ZONAL,
-            K_rms=KAULA_RMS,
-            std_K_rms=STD_KAULA_RMS,
-            alpha_rms=KAULA_ALPHA_RMS,
-            std_alpha_rms=STD_KAULA_ALPHA_RMS,
-            alpha_zonal=KAULA_ALPHA_ZONAL,
-            std_alpha_zonal=STD_KAULA_ALPHA_ZONAL,
-            min_degree=2,
-            seed=SEED + 1,
-        )
-    )
-    small_body_settings.gravity_field_settings = (
-        environment_setup.gravity_field.spherical_harmonic(
-            gravitational_parameter = GRAVITATIONAL_PARAMETER,
-            reference_radius = REFERENCE_RADIUS,
-            normalized_cosine_coefficients = normalized_cosine_coefficients,
-            normalized_sine_coefficients = normalized_sine_coefficients,
-            associated_reference_frame = SMALL_BODY_NAME,
-        )
-    )
-
-    small_body_radius = small_body_settings.gravity_field_settings.reference_radius
-
-    gravitational_parameter = small_body_settings.gravity_field_settings.gravitational_parameter
-
-    small_body_settings.shape_settings = environment_setup.shape.spherical(
-        radius = small_body_radius
-    )
+    small_body_radius = SMALL_BODY.reference_radius
+    gravitational_parameter = SMALL_BODY.gravitational_parameter
 
     # Observer settings
     camera_per_observer = {
@@ -1151,21 +1069,26 @@ scaling_settings = {
     "target_mass": TARGET_MASS,
     "observer_position_noise": CARTESIAN_NOISE_STD,
 }
+pole = SMALL_BODY.get_pole(SIM_START)
+pole_right_ascension = float(np.rad2deg(np.arctan2(pole[1], pole[0])) % 360)
+pole_declination = float(np.rad2deg(np.arcsin(pole[2])))
+bennu_pole = BENNU.get_pole(SIM_START)
 scaling = get_body_scaling(
-    GRAVITATIONAL_PARAMETER, REFERENCE_RADIUS, ROTATION_PERIOD, POLE_RIGHT_ASCENSION,
-    POLE_DECLINATION, OBSERVER_SEMI_MAJOR_AXIS, heliocentric_distance=heliocentric_distance[SMALL_BODY_NAME][0],
-    **scaling_settings,
+    SMALL_BODY.gravitational_parameter, SMALL_BODY.reference_radius, SMALL_BODY.rotation_period,
+    pole_right_ascension, pole_declination, OBSERVER_SEMI_MAJOR_AXIS,
+    heliocentric_distance=heliocentric_distance[SMALL_BODY_NAME][0], **scaling_settings,
 )
 bennu_scaling = get_body_scaling(
-    BENNU_GRAVITATIONAL_PARAMETER, BENNU_REFERENCE_RADIUS, BENNU_ROTATION_PERIOD,
-    BENNU_POLE_RIGHT_ASCENSION, BENNU_POLE_DECLINATION, BENNU_OBSERVER_SEMI_MAJOR_AXIS,
+    BENNU.gravitational_parameter, BENNU.reference_radius, BENNU.get_rotation_period(),
+    np.rad2deg(np.arctan2(bennu_pole[1], bennu_pole[0])), np.rad2deg(np.arcsin(bennu_pole[2])),
+    BENNU_OBSERVER_SEMI_MAJOR_AXIS,
     heliocentric_distance=heliocentric_distance["Bennu"][0], **scaling_settings,
 )
 summary.add(f"=== {SMALL_BODY_NAME} against Bennu (at SIM_START)")
 summary.add(
-    f"Pole RA/Dec (J2000) {POLE_RIGHT_ASCENSION:.2f}/{POLE_DECLINATION:.2f} deg, from ecliptic "
-    f"longitude/latitude {POLE_ECLIPTIC_LONGITUDE:g}/{POLE_ECLIPTIC_LATITUDE:g} deg; rotation period "
-    f"{ROTATION_PERIOD / 3600:.4g} h (Bennu {BENNU_ROTATION_PERIOD / 3600:.4g} h)"
+    f"Pole RA/Dec (J2000) {pole_right_ascension:.2f}/{pole_declination:.2f} deg, from ecliptic "
+    f"longitude/latitude {SMALL_BODY.pole_ecliptic_longitude:g}/{SMALL_BODY.pole_ecliptic_latitude:g} deg; rotation period "
+    f"{SMALL_BODY.rotation_period / 3600:.4g} h (Bennu {BENNU.get_rotation_period() / 3600:.4g} h)"
 )
 summary.add(
     "Heliocentric distance over the simulation (AU): "
@@ -1223,7 +1146,7 @@ for key in sorted(snr):
         f"({row['median_arc_duration'] / scaling['time_scale']:.2f} T), shared "
         f"{100 * row['fraction_primary_obs_shared']:.1f} %, arcs without shared obs "
         f"{row['n_arcs_without_shared_obs']}, median arc sigma {row['median_arc_position_sigma']:.3f} m "
-        f"({row['median_arc_position_sigma'] / REFERENCE_RADIUS:.2e} R), C2,0/C10,0/C15,0/C20,0 "
+        f"({row['median_arc_position_sigma'] / SMALL_BODY.reference_radius:.2e} R), C2,0/C10,0/C15,0/C20,0 "
         + "/".join(f"{snr[key][d][ZONAL]:.4g}" for d in (2, 10, 15, 20))
         + ", tess/sect deg 2/10/20 " + "/".join(f"{snr[key][d][TESSERAL_SECTORAL]:.4g}" for d in (2, 10, 20))
         + f", zonal SNR above 10 for every degree up to {below_10[0] - 1 if below_10 else max(snr[key])}"
