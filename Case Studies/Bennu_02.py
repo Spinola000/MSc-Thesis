@@ -12,23 +12,25 @@ gains per population and their ranges over the seeds.
 
 It writes diagnostics_summary.csv, formal_SNR_per_degree_per_case.csv, zonal_formal_SNR_per_case.csv
 and formal_SNR_per_coefficient_per_case.csv, and the numbers quoted in the report to summary.txt.
-With INFORMATION_PER_TARGET=1 it also writes the leave-one-target-out information of each case
+With -i it also writes the leave-one-target-out information of each case
 (information_per_target.csv) and how the information gain is spread over the targets (summary.txt).
 
-Environment variables:
-    SECONDARY                    hq (default): all observers with the ASTERIA camera
-                                 lq: secondary observers with the DCAM3-like camera (2000 x 2000 px, 1 px)
-    MIN_VISIBLE_DURATION_MARGIN  default margin of the cases, 1.3; 0 disables the condition
-    INFORMATION_PER_TARGET       1: information per target (keeps the design matrix in memory), default 0
+Arguments:
+    -o, --output_dir                   output folder
+    -c, --cases_file                   YAML file with the cases
+    -s, --secondary_camera             hq (default): all observers with the ASTERIA camera
+                                       lq: secondary observers with the DCAM3-like camera (2000 x 2000 px, 1 px)
+    -m, --min_visible_duration_margin  default margin of the cases, 1.3; 0 disables the condition
+    -i, --information_per_target       information per target (keeps the design matrix in memory)
 
 Commands for the report figures and numbers (run from the repository root):
-    SECONDARY=hq python "Case Studies/Bennu_02.py" -o output/Bennu_02/<name> -c input/Bennu_02_cases_H_100_targets_10_to_60_deg.yaml
-    SECONDARY=lq python "Case Studies/Bennu_02.py" -o output/Bennu_02/<name> -c input/Bennu_02_cases_H_100_targets_10_to_60_deg.yaml
-    SECONDARY=hq python "Case Studies/Bennu_02.py" -o output/Bennu_02/<name> -c input/Bennu_02_cases_F_hq_30_deg.yaml
-    SECONDARY=hq python "Case Studies/Bennu_02.py" -o output/Bennu_02/<name> -c input/Bennu_02_cases_G_hq_300_targets_30_deg.yaml
-    SECONDARY=hq python "Case Studies/Bennu_02.py" -o output/Bennu_02/<name> -c input/Bennu_02_cases_seed_test_all.yaml
-    SECONDARY=lq python "Case Studies/Bennu_02.py" -o output/Bennu_02/<name> -c input/Bennu_02_cases_seed_test_all.yaml
-    INFORMATION_PER_TARGET=1 SECONDARY=hq python "Case Studies/Bennu_02.py" -o output/Bennu_02/<name> -c input/Bennu_02_cases_seed_test_all.yaml
+    python "Case Studies/Bennu_02.py" -o output/Bennu_02/<name> -c input/Bennu_02_cases_H_100_targets_10_to_60_deg.yaml -s hq
+    python "Case Studies/Bennu_02.py" -o output/Bennu_02/<name> -c input/Bennu_02_cases_H_100_targets_10_to_60_deg.yaml -s lq
+    python "Case Studies/Bennu_02.py" -o output/Bennu_02/<name> -c input/Bennu_02_cases_F_hq_30_deg.yaml -s hq
+    python "Case Studies/Bennu_02.py" -o output/Bennu_02/<name> -c input/Bennu_02_cases_G_hq_300_targets_30_deg.yaml -s hq
+    python "Case Studies/Bennu_02.py" -o output/Bennu_02/<name> -c input/Bennu_02_cases_seed_test_all.yaml -s hq
+    python "Case Studies/Bennu_02.py" -o output/Bennu_02/<name> -c input/Bennu_02_cases_seed_test_all.yaml -s lq
+    python "Case Studies/Bennu_02.py" -o output/Bennu_02/<name> -c input/Bennu_02_cases_seed_test_all.yaml -s hq -i
 """
 import argparse
 import csv
@@ -36,7 +38,6 @@ import ctypes
 import gc
 import json
 import math
-import os
 import sys
 from builtins import ValueError
 from pathlib import Path
@@ -112,6 +113,9 @@ libc.mallopt(-1, 512 * 1024 * 1024)   # M_TRIM_THRESHOLD
 arg_parser = argparse.ArgumentParser()
 arg_parser.add_argument("-o", "--output_dir")
 arg_parser.add_argument("-c", "--cases_file")
+arg_parser.add_argument("-s", "--secondary_camera", choices=["hq", "lq"], default="hq")
+arg_parser.add_argument("-m", "--min_visible_duration_margin", type=float, default=1.3)
+arg_parser.add_argument("-i", "--information_per_target", action="store_true")
 parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
 argument_dict = {key: value for key, value in vars(parsed_args).items() if value is not None}
 
@@ -148,8 +152,8 @@ PRIMARY_CAMERA = {
     "optical_center": (1296.0, 1096.0), # px
     "noise_std": 0.1, # px
 }
-# Secondary camera: SECONDARY=hq gives ASTERIA secondaries, SECONDARY=lq the DCAM3-like camera
-if os.environ.get("SECONDARY", "hq") == "hq":
+# Secondary camera (-s): hq gives ASTERIA secondaries, lq the DCAM3-like camera
+if argument_dict["secondary_camera"] == "hq":
     SECONDARY_CAMERA = dict(PRIMARY_CAMERA) # all observers ASTERIA
 else:
     SECONDARY_CAMERA = {
@@ -176,14 +180,14 @@ OBSERVER_FIRST_TRUE_ANOMALY = 111 # degrees
 # Simulation settings
 SEED = 42
 # Launches must stay in view of the main observer for this many times the minimum arc (as Bennu-03/04)
-MIN_VISIBLE_DURATION_MARGIN = float(os.environ.get("MIN_VISIBLE_DURATION_MARGIN", "1.3"))
+MIN_VISIBLE_DURATION_MARGIN = argument_dict["min_visible_duration_margin"]
 # Launch acceptance: True keeps a launch only if the main observer sees it, which fixes the
 # target population across cases. False accepts launches seen by any observer.
 VISIBLE_TO_MAIN_OBSERVER_ONLY = True
 # Launch seed of the main population (the other Bennu-02 cases and the launch seed test)
 MAIN_LAUNCH_SEED = SEED + 2
 # Leave-one-target-out information per case (needs the design matrix in memory)
-INFORMATION_PER_TARGET = os.environ.get("INFORMATION_PER_TARGET", "0") == "1"
+INFORMATION_PER_TARGET = argument_dict["information_per_target"]
 INFORMATION_COEFFICIENTS = (("cosine", 2, 0), ("cosine", 10, 0), ("cosine", 15, 0), ("cosine", 20, 0))
 SIM_START = DateTime(2026, 4, 14 , 12, 0, 0).to_epoch()
 SIM_MIN_DURATION = 24 * 3600 # seconds (Simulation can continue past if targets stay alive)

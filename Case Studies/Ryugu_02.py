@@ -15,18 +15,19 @@ with respect to Bennu_02.py (then named Bennu_02_rerun.py):
 The gravity field (Kaula rule of Bennu at the volume-equivalent radius, truth seed SEED + 1), the
 cameras, the launch filter, the observation and estimation settings are those of Bennu_02.py.
 
-Environment variables:
-    SECONDARY                    hq (default): all observers with the ASTERIA camera
-                                 lq: secondary observers with the DCAM3-like camera (2000 x 2000 px, 1 px)
-    MIN_VISIBLE_DURATION_MARGIN  default 1.3, 0 disables the condition
+Arguments:
+    -o, --output_dir                   output folder
+    -c, --cases_file                   YAML file with the cases
+    -s, --secondary_camera             hq (default): all observers with the ASTERIA camera
+                                       lq: secondary observers with the DCAM3-like camera (2000 x 2000 px, 1 px)
+    -m, --min_visible_duration_margin  default 1.3, 0 disables the condition
 
 Command (from the repository root):
-    SECONDARY=hq python "Case Studies/Ryugu_02.py" -o output/Ryugu_02/<name> -c input/Ryugu_02_cases.yaml
+    python "Case Studies/Ryugu_02.py" -o output/Ryugu_02/<name> -c input/Ryugu_02_cases.yaml -s hq
 """
 import argparse
 import math
 import csv
-import os
 import json
 import ctypes
 import gc
@@ -112,6 +113,8 @@ libc.mallopt(-1, 512 * 1024 * 1024)   # M_TRIM_THRESHOLD
 arg_parser = argparse.ArgumentParser()
 arg_parser.add_argument("-o", "--output_dir")
 arg_parser.add_argument("-c", "--cases_file")
+arg_parser.add_argument("-s", "--secondary_camera", choices=["hq", "lq"], default="hq")
+arg_parser.add_argument("-m", "--min_visible_duration_margin", type=float, default=1.3)
 parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
 argument_dict = {key: value for key, value in vars(parsed_args).items() if value is not None}
 
@@ -134,8 +137,8 @@ PRIMARY_CAMERA = {
     "optical_center": (1296.0, 1096.0), # px
     "noise_std": 0.1, # px
 }
-# Secondary camera: SECONDARY=hq gives ASTERIA secondaries, SECONDARY=lq the DCAM3-like camera
-if os.environ.get("SECONDARY", "hq") == "hq":
+# Secondary camera (-s): hq gives ASTERIA secondaries, lq the DCAM3-like camera
+if argument_dict["secondary_camera"] == "hq":
     SECONDARY_CAMERA = dict(PRIMARY_CAMERA) # all observers ASTERIA
 else:
     SECONDARY_CAMERA = {
@@ -162,7 +165,7 @@ OBSERVER_FIRST_TRUE_ANOMALY = 111 # degrees
 # Simulation settings
 SEED = 42
 # Launches must stay in view of the main observer for this many times the minimum arc (as Bennu-03/04)
-MIN_VISIBLE_DURATION_MARGIN = float(os.environ.get("MIN_VISIBLE_DURATION_MARGIN", "1.3"))
+MIN_VISIBLE_DURATION_MARGIN = argument_dict["min_visible_duration_margin"]
 # Launch acceptance: True keeps a launch only if the main observer sees it, which fixes the
 # target population across cases. False accepts launches seen by any observer.
 VISIBLE_TO_MAIN_OBSERVER_ONLY = True

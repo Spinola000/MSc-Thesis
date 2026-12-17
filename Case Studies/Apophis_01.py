@@ -7,26 +7,29 @@ asteroid without changing its settings (RQ 3.b). Changed with respect to it:
 - Launch speeds as fractions of the surface escape velocity (rounded values of the Bennu ones).
 - Observer semi-major axis scaled with the reference radius (4 km for Bennu's 246 m).
 - IOD initial guess of the gravitational parameter at 0.6 times the truth (Bennu: 3.0 for 4.89).
-- Number of observers and targets from the command line, secondary camera from SECONDARY.
+- Number of observers and targets from the command line, secondary camera from the command line.
 - Manual arc removal lists read from a YAML file (-r) instead of edited in the script; the arcs the
   final range-basin scan flags are written to arcs_to_remove_next_run.yaml for the next run.
 - summary.txt with the scaling quantities next to the ones of Bennu and the pipeline results.
 All other pipeline settings (IOD, phases, thresholds, a priori) are those of Bennu_01_single_case.py.
 
-Environment variables:
-    SECONDARY  hq (default): all observers with the ASTERIA camera
-               lq: secondary observers with the DCAM3-like camera of Bennu-01 (1000 x 1000 px, 1 px)
+Arguments:
+    -o, --output_dir        output folder
+    -n, --n_observers       number of observers, default 1
+    -t, --n_targets         number of targets, default 200
+    -r, --arcs_to_remove    YAML file with the manual arc removal lists
+    -s, --secondary_camera  hq (default): all observers with the ASTERIA camera
+                            lq: secondary observers with the DCAM3-like camera of Bennu-01 (1000 x 1000 px, 1 px)
 
 Commands (from the repository root), as Bennu-01 (200 targets with one observer, 150 with two):
     python "Case Studies/Apophis_01.py" -n 1 -t 200 -o output/Apophis_01/<name>
     python "Case Studies/Apophis_01.py" -n 1 -t 200 -o output/Apophis_01/<name_2> -r output/Apophis_01/<name>/arcs_to_remove_next_run.yaml
-    SECONDARY=hq python "Case Studies/Apophis_01.py" -n 2 -t 150 -o output/Apophis_01/<name>
-    SECONDARY=lq python "Case Studies/Apophis_01.py" -n 2 -t 150 -o output/Apophis_01/<name>
+    python "Case Studies/Apophis_01.py" -n 2 -t 150 -o output/Apophis_01/<name> -s hq
+    python "Case Studies/Apophis_01.py" -n 2 -t 150 -o output/Apophis_01/<name> -s lq
 """
 import argparse
 import csv
 import ctypes
-import os
 import sys
 from pathlib import Path
 from time import perf_counter as time  # monotonic: the WSL wall clock can jump
@@ -129,6 +132,7 @@ arg_parser.add_argument("-o", "--output_dir")
 arg_parser.add_argument("-n", "--n_observers", type=int, default=1)
 arg_parser.add_argument("-t", "--n_targets", type=int, default=200)
 arg_parser.add_argument("-r", "--arcs_to_remove")
+arg_parser.add_argument("-s", "--secondary_camera", choices=["hq", "lq"], default="hq")
 parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
 argument_dict = {key: value for key, value in vars(parsed_args).items() if value is not None}
 
@@ -151,8 +155,8 @@ PRIMARY_CAMERA = {
     "optical_center": (1296.0, 1096.0), # px
     "noise_std": 0.1, # px
 }
-# Secondary camera: SECONDARY=hq gives ASTERIA secondaries, SECONDARY=lq the DCAM3-like camera
-if os.environ.get("SECONDARY", "hq") == "hq":
+# Secondary camera (-s): hq gives ASTERIA secondaries, lq the DCAM3-like camera
+if argument_dict["secondary_camera"] == "hq":
     SECONDARY_CAMERA = dict(PRIMARY_CAMERA) # all observers ASTERIA
 else:
     SECONDARY_CAMERA = {
@@ -2440,7 +2444,7 @@ bennu_scaling = get_body_scaling(
 )
 summary.add(
     f"=== {SMALL_BODY_NAME}-01 pipeline: {N_OBSERVERS} observers, {N_TARGETS} targets, seeds "
-    f"{SEED}/{GRAVITY_FIELD_SEED}, secondary camera {os.environ.get('SECONDARY', 'hq')}, "
+    f"{SEED}/{GRAVITY_FIELD_SEED}, secondary camera {argument_dict['secondary_camera']}, "
     f"run time {run_time / 60:.1f} min"
 )
 summary.add(

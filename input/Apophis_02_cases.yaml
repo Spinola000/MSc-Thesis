@@ -1,4 +1,4 @@
-# Apophis-02 covariance analysis (scenario B), all observers with the ASTERIA camera (SECONDARY=hq).
+# Apophis-02 covariance analysis (scenario B), all observers with the ASTERIA camera (-s hq).
 # 100 targets, launch seed 44, 1 observer and 2/3 observers at 30/40/60 deg. Mirrors the 100-target
 # hq cases at these separations in output/Bennu_02/Bennu_02_rerun_hq_H_10_to_60_deg (Bennu-02, same seed).
 # 300 targets, launch seed 44, 1/2/3 observers at 30 deg: mirrors output/Bennu_02/Bennu_02_rerun_hq_G_300_targets_30_deg.
