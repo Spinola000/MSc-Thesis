@@ -24,7 +24,7 @@ from ASGARD.simulation.simulation_inputs import (
 arg_parser = argparse.ArgumentParser()
 arg_parser.add_argument("-o", "--output_dir")
 parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
-argument_ditc = {key: value for key, value in vars(parsed_args).items() if value is not None}
+argument_dict = {key: value for key, value in vars(parsed_args).items() if value is not None}
 
 load_all_spice_kernels()
 
@@ -62,8 +62,8 @@ order_to_use = propagation_setup.integrator.OrderToIntegrate.higher
 
 time_steps_to_test = [5, 10, 20, 30, 50, 100]
 
-if "output_dir" in argument_ditc:
-    CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
+if "output_dir" in argument_dict:
+    CASE_STUDY_OUTPUT = Path(argument_dict["output_dir"])
 else:
     CASE_STUDY_OUTPUT = OUTPUT_DIR / "Numerical_Analysis" / "n_random_probes_interpolator_test"
 CASE_STUDY_OUTPUT.mkdir(parents=True, exist_ok=True)

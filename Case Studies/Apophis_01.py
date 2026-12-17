@@ -130,7 +130,7 @@ arg_parser.add_argument("-n", "--n_observers", type=int, default=1)
 arg_parser.add_argument("-t", "--n_targets", type=int, default=200)
 arg_parser.add_argument("-r", "--arcs_to_remove")
 parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
-argument_ditc = {key: value for key, value in vars(parsed_args).items() if value is not None}
+argument_dict = {key: value for key, value in vars(parsed_args).items() if value is not None}
 
 start_time = time()
 
@@ -169,8 +169,8 @@ SRP_REFERENCE_AREA = np.pi * 0.03**2 # m^2
 TARGET_MASS = 0.2 # kg
 
 # Case geometry
-N_OBSERVERS = int(argument_ditc["n_observers"])
-N_TARGETS = int(argument_ditc["n_targets"])
+N_OBSERVERS = int(argument_dict["n_observers"])
+N_TARGETS = int(argument_dict["n_targets"])
 TIME_BETWEEN_TARGETS = 150.111111 # seconds
 TARGET_LAUNCH_ALTITUDE = 5 # m
 # Launch speed distribution as fractions of the escape velocity at the surface, the rounded
@@ -224,8 +224,8 @@ SCAN_SRP_COEFFICIENT_RANGE = (0.0, 3.0)
 # Arc removal - manual, from a YAML file with the lists corr, iod_stab and high_res (-r), filled
 # in between runs from the diagnostics below (arcs_to_remove_next_run.yaml of the previous run)
 arcs_to_remove_file = {}
-if "arcs_to_remove" in argument_ditc:
-    with open(argument_ditc["arcs_to_remove"]) as removal_file:
+if "arcs_to_remove" in argument_dict:
+    with open(argument_dict["arcs_to_remove"]) as removal_file:
         arcs_to_remove_file = yaml.safe_load(removal_file) or {}
 ARCS_TO_REMOVE_CORR: list[str] = list(arcs_to_remove_file.get("corr") or [])
 ARCS_TO_REMOVE_IOD_STAB: list[str] = list(arcs_to_remove_file.get("iod_stab") or [])
@@ -266,8 +266,8 @@ PHASE_III_SKIP_ILL_CONDITIONED_ARCS = True
 TRUE_TO_FORMAL_ERROR_RATIO_THRESHOLD = 10.0
 RESIDUAL_STD_THRESHOLD = 0.2 # px
 USE_KAULA_PRIORI_FOR_SNR = False
-if "output_dir" in argument_ditc:
-    CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
+if "output_dir" in argument_dict:
+    CASE_STUDY_OUTPUT = Path(argument_dict["output_dir"])
 else:
     CASE_STUDY_OUTPUT = OUTPUT_DIR / f"{SMALL_BODY_NAME}_01" / (
         f"{SMALL_BODY_NAME}_01_{SEED}_{GRAVITY_FIELD_SEED}_{N_OBSERVERS}_obs_{N_TARGETS}_targets"

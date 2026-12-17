@@ -26,11 +26,11 @@ arg_parser.add_argument(
 # Observer semi-major axis for Bennu, scaled with the reference radius for the other bodies
 arg_parser.add_argument("-a", "--bennu_semi_major_axis", type=float, default=1500.0)
 parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
-argument_ditc = {key: value for key, value in vars(parsed_args).items() if value is not None}
+argument_dict = {key: value for key, value in vars(parsed_args).items() if value is not None}
 
 load_all_spice_kernels()
 
-scenario_body = DefaultScenarioBodies[argument_ditc["body"].upper()].value
+scenario_body = DefaultScenarioBodies[argument_dict["body"].upper()].value
 observer = "Observer"
 small_body_name = scenario_body.name
 base_frame_origin = small_body_name
@@ -39,7 +39,7 @@ propagation_time = 3600*24 # seconds
 t_init = DateTime(2026, 4, 14, 12, 0, 0).to_epoch()
 gravitational_parameter = scenario_body.gravitational_parameter # m^3/s^2
 reference_radius = scenario_body.reference_radius # m
-observer_semi_major_axis = argument_ditc["bennu_semi_major_axis"] * scenario_body.length_scale # m
+observer_semi_major_axis = argument_dict["bennu_semi_major_axis"] * scenario_body.length_scale # m
 gravity_field_degree = 20
 gravity_field_order = 20
 gravity_field_seed = 2003
@@ -50,8 +50,8 @@ order_to_use = propagation_setup.integrator.OrderToIntegrate.higher
 
 time_steps_to_test = [20, 100, 200, 500, 1000, 3000]
 
-if "output_dir" in argument_ditc:
-    CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
+if "output_dir" in argument_dict:
+    CASE_STUDY_OUTPUT = Path(argument_dict["output_dir"])
 else:
     CASE_STUDY_OUTPUT = OUTPUT_DIR / "Numerical_Analysis" / "observer_interpolator_test"
 CASE_STUDY_OUTPUT.mkdir(parents=True, exist_ok=True)

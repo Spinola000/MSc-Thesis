@@ -26,7 +26,7 @@ arg_parser.add_argument(
     "-b", "--body", choices=[body.value.name for body in DefaultScenarioBodies], default="Bennu"
 )
 parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
-argument_ditc = {key: value for key, value in vars(parsed_args).items() if value is not None}
+argument_dict = {key: value for key, value in vars(parsed_args).items() if value is not None}
 
 # ============================================================================
 # EASILY MODIFIABLE PARAMETERS
@@ -34,7 +34,7 @@ argument_ditc = {key: value for key, value in vars(parsed_args).items() if value
 
 IGNORE_EARTH_GRAVITY_PLOTS = False
 
-scenario_body = DefaultScenarioBodies[argument_ditc["body"].upper()].value
+scenario_body = DefaultScenarioBodies[argument_dict["body"].upper()].value
 small_body_name = scenario_body.name
 global_frame_origin = small_body_name
 global_frame_orientation = "J2000"
@@ -73,8 +73,8 @@ spherical_harmonics_to_measure = [
     (3, 3), # C33 and S33 term
 ]
 
-if "output_dir" in argument_ditc:
-    CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
+if "output_dir" in argument_dict:
+    CASE_STUDY_OUTPUT = Path(argument_dict["output_dir"])
 else:
     CASE_STUDY_OUTPUT = OUTPUT_DIR / "Numerical_Analysis" / (
         "dynamic_environment_analysis_" + str(probe_random_seed)

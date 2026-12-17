@@ -27,7 +27,7 @@ arg_parser.add_argument(
 )
 arg_parser.add_argument("-n", "--number_of_probes", type=int, default=400)
 parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
-argument_ditc = {key: value for key, value in vars(parsed_args).items() if value is not None}
+argument_dict = {key: value for key, value in vars(parsed_args).items() if value is not None}
 
 load_all_spice_kernels()
 
@@ -36,7 +36,7 @@ load_all_spice_kernels()
 # ============================================================================
 
 # Simulation parameters, as in Bennu_01
-scenario_body = DefaultScenarioBodies[argument_ditc["body"].upper()].value
+scenario_body = DefaultScenarioBodies[argument_dict["body"].upper()].value
 small_body_name = scenario_body.name
 base_frame_origin = small_body_name
 base_frame_orientation = "J2000"
@@ -51,7 +51,7 @@ gravity_field_order = 20
 gravity_field_seed = 2003
 
 # Probe parameters, as in Bennu_01
-number_of_probes = argument_ditc["number_of_probes"]
+number_of_probes = argument_dict["number_of_probes"]
 time_separation_between_probes = 150.111111  # seconds
 time_until_first_launch = 10.0  # seconds
 probe_mass = 0.2  # kg
@@ -80,8 +80,8 @@ maximum_time_step = np.inf  # seconds
 # Integrator setting circled in red on the plots, None to disable
 highlighted_integrator = {"name": "RKF7(8)", "relative_tolerance": 1e-10}
 
-if "output_dir" in argument_ditc:
-    CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
+if "output_dir" in argument_dict:
+    CASE_STUDY_OUTPUT = Path(argument_dict["output_dir"])
 else:
     CASE_STUDY_OUTPUT = OUTPUT_DIR / "Numerical_Analysis" / "n_random_probes_variable_step_integrator_test"
 CASE_STUDY_OUTPUT.mkdir(parents=True, exist_ok=True)

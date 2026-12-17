@@ -73,7 +73,7 @@ arg_parser = argparse.ArgumentParser()
 arg_parser.add_argument("-o", "--output_dir")
 arg_parser.add_argument("-c", "--cases_file")
 parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
-argument_ditc = {key: value for key, value in vars(parsed_args).items() if value is not None}
+argument_dict = {key: value for key, value in vars(parsed_args).items() if value is not None}
 
 start_time = time()
 
@@ -154,13 +154,13 @@ LIGHT_TIME_BUFFER = 1e-4 # seconds
 # Plotting
 VERBOSE_PLOTTING = True
 USE_KAULA_PRIORI_FOR_SNR = False
-if "output_dir" in argument_ditc:
-    CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
+if "output_dir" in argument_dict:
+    CASE_STUDY_OUTPUT = Path(argument_dict["output_dir"])
 else:
     CASE_STUDY_OUTPUT = OUTPUT_DIR / "Bennu_03" / "Bennu_03"
 
-if "cases_file" in argument_ditc:
-    CASES_FILE = Path(argument_ditc["cases_file"])
+if "cases_file" in argument_dict:
+    CASES_FILE = Path(argument_dict["cases_file"])
 else:
     CASES_FILE = INPUT_DIR / "Bennu_03_cases.yaml"
 
