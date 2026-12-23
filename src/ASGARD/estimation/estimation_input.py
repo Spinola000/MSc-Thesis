@@ -232,6 +232,48 @@ def get_kaula_rule_coefficients(
     return np.array(coefficients)
 
 
+def fit_kaula_rule(
+        normalized_cosine_coefficients: np.ndarray,
+        normalized_sine_coefficients: np.ndarray,
+        *,
+        minimum_degree: int = 2,
+        maximum_degree: int | None = None,
+) -> tuple[float, float, float, float]:
+    """Kaula constants of a known field, in the form used by get_kaula_rule_coefficients.
+
+    Fits K/n^alpha by linear least squares on log(value) = log(K) - alpha log(n), separately to
+    the magnitude of the zonal coefficient of each degree and to the RMS of its tesseral and
+    sectoral coefficients (C and S, order >= 1), as the two sets of constants of
+    get_kaula_rule_coefficients. The constants belong to the reference radius of the coefficients.
+
+    Args:
+        normalized_cosine_coefficients: Fully normalised C, (degree, order) lower triangle.
+        normalized_sine_coefficients: Fully normalised S, same shape.
+        minimum_degree: Lowest degree in the fit.
+        maximum_degree: Highest degree in the fit, the highest of the arrays when None.
+
+    Returns:
+        K_rms, alpha_rms, K_zonal, alpha_zonal.
+    """
+    if maximum_degree is None:
+        maximum_degree = normalized_cosine_coefficients.shape[0] - 1
+    degrees = np.arange(minimum_degree, maximum_degree + 1)
+    zonal = np.abs(normalized_cosine_coefficients[degrees, 0])
+    rms = np.array([
+        np.sqrt(np.mean(np.concatenate([
+            normalized_cosine_coefficients[n, 1:n + 1], normalized_sine_coefficients[n, 1:n + 1]
+        ])**2))
+        for n in degrees
+    ])
+    design_matrix = np.column_stack([np.ones(len(degrees)), -np.log(degrees)])
+    (log_K_rms, alpha_rms), *_ = np.linalg.lstsq(design_matrix, np.log(rms), rcond=None)
+    (log_K_zonal, alpha_zonal), *_ = np.linalg.lstsq(design_matrix, np.log(zonal), rcond=None)
+    return (
+        float(np.exp(log_K_rms)), float(alpha_rms),
+        float(np.exp(log_K_zonal)), float(alpha_zonal),
+    )
+
+
 def get_kaula_signal_values(
         harmonic_block: HarmonicBlockIndices,
         truth_parameters: np.ndarray,

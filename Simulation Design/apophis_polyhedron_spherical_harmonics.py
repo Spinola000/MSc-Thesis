@@ -6,7 +6,8 @@ Werner (1997), about the centroid and the principal axes of the model, with the 
 smallest enclosing sphere (R_B) as reference radius. It then checks the normalisation and the
 signs, writes the coefficients in the format of data/bennu_SH.txt, and compares the accelerations
 of the expansion (read back from that file) with those of tudat's polyhedron model on spheres of
-several radii outside R_B. (Claude, 2026-12-20)
+several radii outside R_B. Finally it fits Kaula's rule to the coefficients, the a priori of the
+Apophis case studies. (Claude, 2026-12-20)
 """
 # %%
 import argparse
@@ -26,11 +27,18 @@ from tudatpy.astro import gravitation
 from tudatpy.dynamics import environment_setup, propagation_setup, simulator
 
 from ASGARD import DATA_DIR, OUTPUT_DIR
+from ASGARD.estimation.estimation_input import fit_kaula_rule
 from ASGARD.simulation.polyhedron_spherical_harmonics import (
     Polyhedron,
     spherical_harmonics_from_polyhedron,
 )
-from ASGARD.simulation.scenario_bodies import DefaultScenarioBodies
+from ASGARD.simulation.scenario_bodies import (
+    KAULA_ALPHA_RMS,
+    KAULA_ALPHA_ZONAL,
+    KAULA_RMS,
+    KAULA_ZONAL,
+    DefaultScenarioBodies,
+)
 
 arg_parser = argparse.ArgumentParser()
 arg_parser.add_argument("-o", "--output_dir")
@@ -38,7 +46,7 @@ arg_parser.add_argument("--overwrite", action="store_true")
 parsed_args, _ = arg_parser.parse_known_args(sys.argv[1:])
 
 output_dir = Path(parsed_args.output_dir) if parsed_args.output_dir else (
-    OUTPUT_DIR / "Numerical_Analysis" / "polyhedron_spherical_harmonics_Apophis"
+    OUTPUT_DIR / "Apophis_Gravity_Field"
 )
 output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -57,7 +65,8 @@ GRID_STEP = 5.0  # deg, longitude and latitude
 CHECK_ROTATION_ANGLES = [30.0, 50.0, 70.0]  # deg
 
 # Radii of the test spheres beyond the enclosing sphere: Bennu's secondary observers (1.5 km)
-# and main observer (4 km), scaled with the reference radius as in the case studies
+# and main observer (4 km), scaled with R_B over Bennu's radius as in the case studies
+BENNU_RADIUS = DefaultScenarioBodies.BENNU.value.reference_radius  # m
 BENNU_SECONDARY_OBSERVER_RADIUS = 1500.0  # m
 BENNU_OBSERVER_SEMI_MAJOR_AXIS = 4000.0  # m
 ENCLOSING_SPHERE_FACTORS = [1.0, 1.25, 1.5, 2.0]
@@ -209,6 +218,50 @@ coefficient_file.write_text("\n".join(coefficient_lines) + "\n")
 summary_lines += [f"Coefficients written to {coefficient_file.name}", ""]
 
 # %%
+# Kaula's rule fitted to the coefficients (a priori of the case studies), against Bennu's
+# (Hockman et al., 2022, at Bennu's volume-equivalent radius)
+fit_K_rms, fit_alpha_rms, fit_K_zonal, fit_alpha_zonal = fit_kaula_rule(cosine, sine)
+kaula_degrees = np.arange(2, MAX_DEGREE + 1)
+zonal_magnitudes = np.abs(cosine[kaula_degrees, 0])
+tesseral_rms = np.array([
+    np.sqrt(np.mean(np.concatenate([cosine[n, 1:n + 1], sine[n, 1:n + 1]])**2))
+    for n in kaula_degrees
+])
+summary_lines += [
+    f"Kaula's rule K/n^alpha fitted by linear least squares in log space, degrees 2-{MAX_DEGREE}",
+    f"   zonal:   K = {fit_K_zonal:.4e}, alpha = {fit_alpha_zonal:.4f} "
+    f"(Bennu: {KAULA_ZONAL}, {KAULA_ALPHA_ZONAL})",
+    f"   RMS m>0: K = {fit_K_rms:.4e}, alpha = {fit_alpha_rms:.4f} "
+    f"(Bennu: {KAULA_RMS}, {KAULA_ALPHA_RMS})",
+    "    n      |Cn0|  zonal fit   RMS m>0    RMS fit",
+]
+for n, zonal, rms in zip(kaula_degrees, zonal_magnitudes, tesseral_rms):
+    summary_lines.append(
+        f"   {n:2d} {zonal:10.3e} {fit_K_zonal / n**fit_alpha_zonal:10.3e} {rms:10.3e} "
+        f"{fit_K_rms / n**fit_alpha_rms:10.3e}"
+    )
+summary_lines.append("")
+
+fig, axis = plt.subplots(figsize=(7, 4.5), constrained_layout=True)
+axis.semilogy(kaula_degrees, zonal_magnitudes, "o", color="C0", label=r"$|\bar{C}_{n0}|$")
+axis.semilogy(kaula_degrees, tesseral_rms, "s", color="C1",
+              label=r"RMS $\bar{C}_{nm}, \bar{S}_{nm}$, $m>0$")
+axis.semilogy(kaula_degrees, fit_K_zonal / kaula_degrees**fit_alpha_zonal, "-", color="C0",
+              label=f"zonal fit: {fit_K_zonal:.3g}/$n^{{{fit_alpha_zonal:.2f}}}$")
+axis.semilogy(kaula_degrees, fit_K_rms / kaula_degrees**fit_alpha_rms, "-", color="C1",
+              label=f"RMS fit: {fit_K_rms:.3g}/$n^{{{fit_alpha_rms:.2f}}}$")
+axis.semilogy(kaula_degrees, KAULA_ZONAL / kaula_degrees**KAULA_ALPHA_ZONAL, "--", color="C0",
+              alpha=0.6, label="Bennu zonal rule")
+axis.semilogy(kaula_degrees, KAULA_RMS / kaula_degrees**KAULA_ALPHA_RMS, "--", color="C1",
+              alpha=0.6, label="Bennu RMS rule")
+axis.set_xlabel("Degree n [-]")
+axis.set_ylabel("Normalised coefficient [-]")
+axis.set_xticks(kaula_degrees)
+axis.grid(True, which="both", alpha=0.3)
+axis.legend(fontsize=8)
+fig.savefig(output_dir / "kaula_rule_fit.svg", bbox_inches="tight")
+
+# %%
 # Bodies: the same Apophis as a polyhedron and as the expansion read back from the file, both at
 # the origin with the body frame equal to the inertial frame, and one massless probe per grid point
 longitudes = np.arange(-180 + GRID_STEP / 2, 180, GRID_STEP)
@@ -273,8 +326,8 @@ model_settings = {
 # %%
 # Accelerations at t0 of one fixed step, on each sphere
 radii = [factor * reference_radius for factor in ENCLOSING_SPHERE_FACTORS] + [
-    BENNU_SECONDARY_OBSERVER_RADIUS * SMALL_BODY.length_scale,
-    BENNU_OBSERVER_SEMI_MAJOR_AXIS * SMALL_BODY.length_scale,
+    BENNU_SECONDARY_OBSERVER_RADIUS * reference_radius / BENNU_RADIUS,
+    BENNU_OBSERVER_SEMI_MAJOR_AXIS * reference_radius / BENNU_RADIUS,
 ]
 radius_labels = [f"{factor:g} R_B" for factor in ENCLOSING_SPHERE_FACTORS] + [
     "secondary observers", "main observer"
