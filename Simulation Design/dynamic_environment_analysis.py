@@ -1,6 +1,7 @@
 """Dynamic environment analysis with one single-arc propagator per body."""
 
 import argparse
+import dataclasses
 import sys
 from pathlib import Path
 
@@ -36,6 +37,14 @@ IGNORE_EARTH_GRAVITY_PLOTS = False
 
 scenario_body = DefaultScenarioBodies[argument_dict["body"].upper()].value
 small_body_name = scenario_body.name
+# Apophis: gravity field of the radar shape model at the enclosing-sphere radius R_B, which replaces
+# the reference radius (launch sphere, shape, scaling), as in the Apophis case studies
+APOPHIS_SPHERICAL_HARMONIC_FILE = DATA_DIR / "Apophis_SH_v233s7_deg20.txt"
+if small_body_name == "Apophis":
+    scenario_body = dataclasses.replace(
+        scenario_body,
+        reference_radius=float(np.loadtxt(APOPHIS_SPHERICAL_HARMONIC_FILE, max_rows=1)[1]),
+    )
 global_frame_origin = small_body_name
 global_frame_orientation = "J2000"
 gravitational_parameter = (
@@ -193,6 +202,13 @@ else:
         2003,
         global_frame_orientation=global_frame_orientation,
     )
+    if small_body_name == "Apophis":
+        body_settings.get(small_body_name).gravity_field_settings = (
+            environment_setup.gravity_field.from_file_spherical_harmonic(
+                str(APOPHIS_SPHERICAL_HARMONIC_FILE), gravity_field_degree,
+                gravity_field_order, small_body_name,
+            )
+        )
     body_settings.get(small_body_name).shape_settings = environment_setup.shape.spherical(
         surface_radius
     )

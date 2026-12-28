@@ -5,6 +5,7 @@ of n random hopping probes around a small body, against the 1 s fixed step bench
 n_random_probes_interpolator_test.py.
 """
 import argparse
+import dataclasses
 import sys
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from tudatpy.dynamics import environment_setup, propagation_setup
 from tudatpy.dynamics.simulator import create_dynamics_simulator
 from tudatpy.math import interpolators
 
-from ASGARD import OUTPUT_DIR
+from ASGARD import DATA_DIR, OUTPUT_DIR
 from ASGARD.data_processing.data_handling import load_all_spice_kernels
 from ASGARD.simulation.scenario_bodies import DefaultScenarioBodies, add_scenario_body_settings
 from ASGARD.simulation.simulation_inputs import get_rnd_surface_initial_states
@@ -38,6 +39,14 @@ load_all_spice_kernels()
 # Simulation parameters, as in Bennu_01
 scenario_body = DefaultScenarioBodies[argument_dict["body"].upper()].value
 small_body_name = scenario_body.name
+# Apophis: gravity field of the radar shape model at the enclosing-sphere radius R_B, which replaces
+# the reference radius (launch sphere, shape, scaling), as in the Apophis case studies
+APOPHIS_SPHERICAL_HARMONIC_FILE = DATA_DIR / "Apophis_SH_v233s7_deg20.txt"
+if small_body_name == "Apophis":
+    scenario_body = dataclasses.replace(
+        scenario_body,
+        reference_radius=float(np.loadtxt(APOPHIS_SPHERICAL_HARMONIC_FILE, max_rows=1)[1]),
+    )
 base_frame_origin = small_body_name
 base_frame_orientation = "J2000"
 t_init = DateTime(2026, 4, 14, 12, 0, 0).to_epoch()
@@ -165,6 +174,13 @@ add_scenario_body_settings(
     gravity_field_seed,
     global_frame_orientation=base_frame_orientation,
 )
+if small_body_name == "Apophis":
+    bodies_settings.get(small_body_name).gravity_field_settings = (
+        environment_setup.gravity_field.from_file_spherical_harmonic(
+            str(APOPHIS_SPHERICAL_HARMONIC_FILE), gravity_field_degree,
+            gravity_field_order, small_body_name,
+        )
+    )
 
 for probe in probes:
     bodies_settings.add_empty_settings(probe)

@@ -3,6 +3,7 @@
 This script tests what is the position error due to state interpolation.
 """
 import argparse
+import dataclasses
 import sys
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from tudatpy.dynamics import environment_setup, propagation_setup
 from tudatpy.dynamics.environment import SystemOfBodies
 from tudatpy.dynamics.simulator import create_dynamics_simulator
 
-from ASGARD import OUTPUT_DIR
+from ASGARD import DATA_DIR, OUTPUT_DIR
 from ASGARD.data_processing.data_handling import load_all_spice_kernels
 from ASGARD.simulation.scenario_bodies import DefaultScenarioBodies, add_scenario_body_settings
 
@@ -33,6 +34,14 @@ load_all_spice_kernels()
 scenario_body = DefaultScenarioBodies[argument_dict["body"].upper()].value
 observer = "Observer"
 small_body_name = scenario_body.name
+# Apophis: gravity field of the radar shape model at the enclosing-sphere radius R_B, which replaces
+# the reference radius (launch sphere, shape, scaling), as in the Apophis case studies
+APOPHIS_SPHERICAL_HARMONIC_FILE = DATA_DIR / "Apophis_SH_v233s7_deg20.txt"
+if small_body_name == "Apophis":
+    scenario_body = dataclasses.replace(
+        scenario_body,
+        reference_radius=float(np.loadtxt(APOPHIS_SPHERICAL_HARMONIC_FILE, max_rows=1)[1]),
+    )
 base_frame_origin = small_body_name
 base_frame_orientation = "J2000"
 propagation_time = 3600*24 # seconds
@@ -86,6 +95,13 @@ add_scenario_body_settings(
     gravity_field_seed,
     global_frame_orientation=base_frame_orientation,
 )
+if small_body_name == "Apophis":
+    bodies_settings.get(small_body_name).gravity_field_settings = (
+        environment_setup.gravity_field.from_file_spherical_harmonic(
+            str(APOPHIS_SPHERICAL_HARMONIC_FILE), gravity_field_degree,
+            gravity_field_order, small_body_name,
+        )
+    )
 
 benchmark_bodies = environment_setup.create_system_of_bodies(bodies_settings)
 acceleration_settings = {
