@@ -29,11 +29,11 @@ Commands (from the repository root), as Bennu-01 (200 targets with one observer,
     python "Case Studies/Ryugu_01.py" -n 2 -t 150 -o output/Ryugu_01/<name> -s lq
 """
 import argparse
-import ctypes
 import csv
+import ctypes
 import sys
 from pathlib import Path
-from time import perf_counter as time # monotonic: the WSL wall clock can jump
+from time import perf_counter as time  # monotonic: the WSL wall clock can jump
 
 import numpy as np
 import yaml  # type: ignore[import-untyped]
@@ -65,9 +65,9 @@ from ASGARD.data_processing.data_handling import (
     HarmonicBlockIndices,
     OpticalObservationCollectionManager,
     ParameterIndices,
+    get_arc_indices_from_parameter_set,
     get_conditioning_per_arc,
     get_data_per_harmonic_parameter_from_indices,
-    get_arc_indices_from_parameter_set,
     get_formal_errors_per_arc,
     get_information_gain_ratio_per_degree_per_arc,
     get_pixel_residual_components_per_arc,
@@ -234,10 +234,14 @@ if "arcs_to_remove" in argument_dict:
         arcs_to_remove_file = yaml.safe_load(removal_file) or {}
 ARCS_TO_REMOVE_CORR: list[str] = list(arcs_to_remove_file.get("corr") or [])
 ARCS_TO_REMOVE_IOD_STAB: list[str] = list(arcs_to_remove_file.get("iod_stab") or [])
-ARCS_TO_REMOVE_HIGH_RES: list[str] = list(arcs_to_remove_file.get("high_res") or [])
+ARCS_TO_REMOVE_HIGH_RES: list[str] = list(arcs_to_remove_file.get("high_res") or [
+    'Arc 87: (Probe-085 -> Observer-1 (Camera))',
+    'Arc 177: (Probe-165 -> Observer-1 (Camera))',
+    'Arc 211: (Probe-197 -> Observer-1 (Camera))',
+])
 # IOD settings
 IOD_INITIAL_GUESS_GRAVITATIONAL_PARAMETER = 0.6 * SMALL_BODY.gravitational_parameter # m^3/s^2
-IOD_ESTIMATE_SPHERICAL_HARMONICS = True
+IOD_ESTIMATE_SPHERICAL_HARMONICS = False
 IOD_MAX_DEGREE_TO_ESTIMATE = 4
 IOD_MAX_ORDER_TO_ESTIMATE = 4
 IOD_MAXIMUM_GOODING_DURATION = 1e5 # seconds
@@ -1306,7 +1310,7 @@ if SIMULATE_ESTIMATION:
         parameters_setup.EstimatableParameterTypes.radiation_pressure_coefficient_type:
             lambda: [0.2**-2],
     }
-    inverse_apriori_covariance = 1e4*get_inverse_apriori_covariance_matrix(
+    inverse_apriori_covariance = 1e5*get_inverse_apriori_covariance_matrix(
         parameters_to_estimate,
         inverse_apriori_covariance_per_type
     )
