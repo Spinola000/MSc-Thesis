@@ -5,7 +5,10 @@ asteroid without changing its settings (RQ 3.b). Changed with respect to it:
 - Apophis properties, a uniform rotation from its pole and period (no IAU frame exists for it) and
   its heliocentric orbit from the Horizons SPK in data/spice_kernels.
 - Launch speeds as fractions of the surface escape velocity (rounded values of the Bennu ones).
-- Observer semi-major axis scaled with the reference radius (4 km for Bennu's 246 m).
+- Observer semi-major axis scaled with R_B (4 km for Bennu's 246 m).
+- Gravity field of the radar shape model (data/Apophis_SH_v233s7_deg20.txt, Werner, 1997) at the
+  enclosing-sphere radius R_B instead of a Kaula draw; R_B replaces the reference radius for the
+  launch sphere, shape and scaling, and the a priori is Kaula's rule fitted to that field.
 - IOD initial guess of the gravitational parameter at 0.6 times the truth (Bennu: 3.0 for 4.89).
 - Number of observers and targets from the command line, secondary camera from the command line.
 - Manual arc removal lists read from a YAML file (-r) instead of edited in the script; the arcs the
@@ -30,6 +33,7 @@ Commands (from the repository root), as Bennu-01 (200 targets with one observer,
 import argparse
 import csv
 import ctypes
+import dataclasses
 import sys
 from pathlib import Path
 from time import perf_counter as time  # monotonic: the WSL wall clock can jump
@@ -52,7 +56,7 @@ from tudatpy.estimation import estimation_analysis, observable_models_setup
 from tudatpy.estimation.observations import observations_processing
 from tudatpy.interface import spice
 
-from ASGARD import OUTPUT_DIR
+from ASGARD import DATA_DIR, OUTPUT_DIR
 from ASGARD.data_processing.case_summaries import (
     ZONAL,
     Summary,
@@ -96,6 +100,7 @@ from ASGARD.data_processing.plotting import (
     trajectory_3d_no_identification,
 )
 from ASGARD.estimation.estimation_input import (
+    fit_kaula_rule,
     get_inverse_apriori_covariance_matrix,
     get_kaula_rule_coefficients,
     get_kaula_signal_values,
@@ -110,10 +115,6 @@ from ASGARD.estimation.initial_orbit_determination import (
 )
 from ASGARD.simulation.observation_simulators import SingleBodyCameraPixelsSimulator
 from ASGARD.simulation.scenario_bodies import (
-    KAULA_ALPHA_RMS,
-    KAULA_ALPHA_ZONAL,
-    KAULA_RMS,
-    KAULA_ZONAL,
     DefaultScenarioBodies,
     add_scenario_body_settings,
 )
@@ -133,6 +134,10 @@ arg_parser.add_argument("-n", "--n_observers", type=int, default=1)
 arg_parser.add_argument("-t", "--n_targets", type=int, default=200)
 arg_parser.add_argument("-r", "--arcs_to_remove")
 arg_parser.add_argument("-s", "--secondary_camera", choices=["hq", "lq"], default="hq")
+arg_parser.add_argument("--seed", type=int, default=44)
+# Diagnostic: start phase II from the truth, "all" for every parameter or a distance in metres
+# above which an arc's phase II start is replaced by its true state
+arg_parser.add_argument("--phase_ii_truth_start")
 parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
 argument_dict = {key: value for key, value in vars(parsed_args).items() if value is not None}
 
@@ -142,7 +147,17 @@ start_time = time()
 # Case study constants
 
 # Small body properties
-SMALL_BODY = DefaultScenarioBodies.APOPHIS.value
+# Gravity field of the radar shape model (Brozovic et al., 2018), computed with Werner (1997)
+# by Simulation Design/apophis_polyhedron_spherical_harmonics.py. Its reference radius is the
+# enclosing (Brillouin) sphere R_B, outside of which the expansion converges: it replaces the
+# volume-equivalent radius everywhere (launch sphere, shape, length and speed scaling to Bennu)
+SPHERICAL_HARMONIC_FILE = DATA_DIR / "Apophis_SH_v233s7_deg20.txt"
+FILE_GRAVITATIONAL_PARAMETER, BRILLOUIN_RADIUS = np.loadtxt(SPHERICAL_HARMONIC_FILE, max_rows=1)
+SMALL_BODY = dataclasses.replace(
+    DefaultScenarioBodies.APOPHIS.value, reference_radius=float(BRILLOUIN_RADIUS)
+)
+if FILE_GRAVITATIONAL_PARAMETER != SMALL_BODY.gravitational_parameter:
+    raise ValueError(f"{SPHERICAL_HARMONIC_FILE.name} has another gravitational parameter.")
 SMALL_BODY_NAME = SMALL_BODY.name
 BENNU = DefaultScenarioBodies.BENNU.value
 BENNU_OBSERVER_SEMI_MAJOR_AXIS = 4000 # m
@@ -194,7 +209,7 @@ OBSERVER_LONGITUDE_OF_ASCENDING_NODE = 164 # degrees
 OBSERVER_FIRST_TRUE_ANOMALY = 111 # degrees
 
 # Simulation settings
-SEED = 42
+SEED = int(argument_dict["seed"])
 GRAVITY_FIELD_SEED = 42
 RNG = np.random.default_rng(SEED)
 SIM_START = DateTime(2026, 4, 14 , 12, 0, 0).to_epoch()
@@ -216,6 +231,16 @@ USE_TRUE_SRP_KNOWLEDGE = True
 
 MAX_DEGREE_TO_ESTIMATE = 20
 MAX_ORDER_TO_ESTIMATE = 20
+SMALL_BODY_GRAVITY_FIELD = environment_setup.gravity_field.from_file_spherical_harmonic(
+    str(SPHERICAL_HARMONIC_FILE), MAX_DEGREE, MAX_ORDER, SMALL_BODY_NAME
+)
+# A priori: Kaula's rule fitted to the shape-model coefficients at R_B, the knowledge of the field
+# a mission would have from the radar shape before arrival
+KAULA_RMS, KAULA_ALPHA_RMS, KAULA_ZONAL, KAULA_ALPHA_ZONAL = fit_kaula_rule(
+    SMALL_BODY_GRAVITY_FIELD.normalized_cosine_coefficients,
+    SMALL_BODY_GRAVITY_FIELD.normalized_sine_coefficients,
+    maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+)
 LIGHT_TIME_BUFFER = 1e-4 # seconds
 
 # Arc removal - automatic, on the conditioning of the full covariance
@@ -232,17 +257,20 @@ if "arcs_to_remove" in argument_dict:
     with open(argument_dict["arcs_to_remove"]) as removal_file:
         arcs_to_remove_file = yaml.safe_load(removal_file) or {}
 ARCS_TO_REMOVE_CORR: list[str] = list(arcs_to_remove_file.get("corr") or [])
-ARCS_TO_REMOVE_IOD_STAB: list[str] = list(arcs_to_remove_file.get("iod_stab") or [])
-ARCS_TO_REMOVE_HIGH_RES: list[str] = list(arcs_to_remove_file.get("high_res") or [])
+ARCS_TO_REMOVE_IOD_STAB: list[str] = list(arcs_to_remove_file.get("iod_stab") or [
+    'Arc 63: (Probe-062 -> Observer-1 (Camera))',
+])
+ARCS_TO_REMOVE_HIGH_RES: list[str] = list(arcs_to_remove_file.get("high_res") or [
+])
 # IOD settings
 IOD_INITIAL_GUESS_GRAVITATIONAL_PARAMETER = 0.6 * SMALL_BODY.gravitational_parameter # m^3/s^2
 IOD_ESTIMATE_SPHERICAL_HARMONICS = True
-IOD_MAX_DEGREE_TO_ESTIMATE = 4
-IOD_MAX_ORDER_TO_ESTIMATE = 4
+IOD_MAX_DEGREE_TO_ESTIMATE = 3
+IOD_MAX_ORDER_TO_ESTIMATE = 3
 IOD_MAXIMUM_GOODING_DURATION = 1e5 # seconds
 IOD_OCCLUSION_PENALTY_WEIGHT = 1e2
 IOD_OBSERVER_STATE_PERTURBATION = [5, 5, 5, 0.01, 0.01, 0.01] # m and m/s
-IOD_RESIDUAL_LIMIT = 3
+IOD_RESIDUAL_LIMIT = 5
 IOD_PATCHED_SEGMENT_LENGTH = 500.0 # seconds, None refines the two-range Gooding state only
 IOD_INITIAL_REFINEMENT_WINDOW = 2000
 IOD_PATCHED_SIGMA_DV = 1e-4 # m/s
@@ -252,7 +280,7 @@ IOD_SURFACE_RADIAL_SIGMA = 1.0 # m, radial hold when the refined start ends insi
 MAX_RESIDUAL_MAGNITUDE = 25.0 # px
 # A single observer needs two sets of about 15 iterations in phase I and about 15 in phase II to
 # converge (Bennu-01); two observers converge with one set of 5 and 10.
-PHASE_I_TRIES = 2 if N_OBSERVERS == 1 else 1
+PHASE_I_TRIES = 3 if N_OBSERVERS == 1 else 1
 PHASE_I_MAX_ITERATIONS = 15 if N_OBSERVERS == 1 else 5
 PHASE_I_MAX_FAILS = 3
 PHASE_I_FAIL_ITERATIONS = 4
@@ -261,7 +289,7 @@ PHASE_I_FAIL_ITERATIONS = 4
 PHASE_II_MAX_ITERATIONS = 15 if N_OBSERVERS == 1 else 10
 
 # Phase - III, re-admitting removed arcs from their final range-scan states
-PHASE_III = False
+PHASE_III = True
 PHASE_III_MAX_ITERATIONS = 15
 PHASE_III_SKIP_SCAN_FLAGGED_ARCS = True # ambiguous or high chi-squared in the final range scan
 PHASE_III_SKIP_ILL_CONDITIONED_ARCS = True
@@ -372,6 +400,7 @@ add_scenario_body_settings(
     GRAVITY_FIELD_SEED,
     global_frame_orientation=global_frame_orientation,
 )
+body_settings.get(SMALL_BODY_NAME).gravity_field_settings = SMALL_BODY_GRAVITY_FIELD
 small_body_radius = SMALL_BODY.reference_radius
 gravitational_parameter = SMALL_BODY.gravitational_parameter
 
@@ -1331,7 +1360,8 @@ if SIMULATE_ESTIMATION:
                     )
                 )
                 break
-            except RuntimeError:
+            except RuntimeError as e:
+                print(f"Residual reduction failed on try {j+1} of {PHASE_I_MAX_FAILS}. Error: {e}")
                 if j == PHASE_I_MAX_FAILS or i == 0:
                     raise
                 convergence_checker = estimation_analysis.estimation_convergence_checker(
@@ -1462,6 +1492,25 @@ if SIMULATE_ESTIMATION:
             optical_observations_manager,
             range_scan.fitted_states
         )
+# %%
+# Phase II - optional start from the truth (diagnostic): tells a wrong minimum, which the truth
+# start avoids with a lower chi-squared, apart from a model error, which pulls it away again
+if SIMULATE_ESTIMATION and "phase_ii_truth_start" in argument_dict:
+    parameter_vector = parameters_to_estimate.parameter_vector
+    if argument_dict["phase_ii_truth_start"] == "all":
+        parameter_vector = truth_parameters.copy()
+        print("Phase II starts every parameter at its true value")
+    else:
+        truth_start_distance = float(argument_dict["phase_ii_truth_start"])
+        for arc_id, index in estimation_indices.arc_initial_state_indices.items():
+            start_error = np.linalg.norm(
+                parameter_vector[index: index + 3] - true_arc_initial_states[arc_id][:3]
+            )
+            if start_error > truth_start_distance:
+                print(f"Phase II starts {arc_id} at its true state ({start_error:.1f} m off)")
+                parameter_vector[index: index + 6] = true_arc_initial_states[arc_id]
+    parameters_to_estimate.parameter_vector = parameter_vector
+
 # %%
 # Phase II - a priori covariance, loosened on the states and the gravitational parameter
 if SIMULATE_ESTIMATION:
@@ -1949,7 +1998,7 @@ if SIMULATE_ESTIMATION:
     }
 
     arcs_with_large_chi = [
-        arc for arc, chi_2 in final_range_scan.chi_squared_per_residual.items() if chi_2 > 1.5
+        arc for arc, chi_2 in final_range_scan.chi_squared_per_residual.items() if chi_2 > 3
     ]
     arcs_to_remove_next_run = sorted(
         set(final_range_scan.ambiguous_arcs)
@@ -2453,6 +2502,9 @@ summary.add(
     + ", ".join(f"{body} {d[0] / 1.495978707e11:.4f}-{d[1] / 1.495978707e11:.4f}"
                 for body, d in heliocentric_distance.items())
 )
+# The density of a sphere of radius R_B is not the one of Apophis (2267 kg/m^3 from the volume
+# of the shape model, output/Apophis_Gravity_Field/summary.txt), so it is left out
+scaling.pop("bulk_density")
 for line in describe_body_scaling(SMALL_BODY_NAME, scaling, "Bennu", bennu_scaling):
     summary.add(line)
 
@@ -2517,6 +2569,23 @@ if SIMULATE_ESTIMATION:
     summary.add(
         f"Gravitational parameter: true error {true_errors[index_gravitational_parameter]:.3e}, "
         f"true-to-formal {abs(true_errors[index_gravitational_parameter] / formal_errors_covariance_analysis[cov_index_gravitational_parameter]):.2f}"
+    )
+    collection = optical_observations_manager.observation_collection
+    pixel_rows = np.concatenate([
+        np.arange(start, start + size)
+        for sets in collection.observation_set_start_index_and_size[
+            observable_models_setup.model_settings.pixel_coordinates_type
+        ].values()
+        for start, size in sets
+    ])
+    pixel_weights = collection.concatenated_weights[pixel_rows]
+    phase_ii_residuals = np.asarray(phase_ii_output.residual_history)[pixel_rows]
+    summary.add(
+        f"Pixel chi-squared per residual ({pixel_rows.size} residuals): phase II start "
+        f"{np.mean(pixel_weights * phase_ii_residuals[:, 0]**2):.4f}, phase II best iteration "
+        f"{np.mean(pixel_weights * phase_ii_residuals[:, phase_ii_output.best_iteration]**2):.4f}"
+        + (f"; phase II truth start: {argument_dict['phase_ii_truth_start']}"
+           if "phase_ii_truth_start" in argument_dict else "")
     )
     summary.add(
         f"Median pixel residual per arc {np.median(list(res_per_arc_scalar.values())):.3f} px, arcs above "

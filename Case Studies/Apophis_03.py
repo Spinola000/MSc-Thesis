@@ -5,14 +5,17 @@ with respect to Bennu_04.py:
 - Apophis properties, a uniform rotation from its pole and period (no IAU frame exists for it) and
   its heliocentric orbit from the Horizons SPK in data/spice_kernels.
 - Launch speeds as fractions of the surface escape velocity (rounded values of the Bennu ones).
-- Main observer semi-major axis scaled with the reference radius (4 km for Bennu's 246 m). The
+- Main observer semi-major axis scaled with R_B (4 km for Bennu's 246 m). The
   secondary semi-major axis is given in m in the cases file (1.5 km for Bennu scaled the same way).
+- Gravity field of the radar shape model (data/Apophis_SH_v233s7_deg20.txt, Werner, 1997) at the
+  enclosing-sphere radius R_B instead of a Kaula draw; R_B replaces the reference radius for the
+  launch sphere, shape and scaling, and the a priori is Kaula's rule fitted to that field.
 - Orbit labels and the plot groupings of the main and noise comparisons follow the body's orbits
   instead of Bennu's 4/3.25/1.5 km.
 - summary.txt starts with the quantities that do not scale with the size of the body, next to the
   ones of Bennu, gives the orbits also in units of R, and the hop altitudes of the main-only case.
 - The run time is measured with a monotonic clock (perf_counter): the WSL wall clock can jump.
-The gravity field (Kaula rule of Bennu at the volume-equivalent radius), cameras, launch filter,
+The cameras, launch filter,
 observation and estimation settings and the phasing at the median observation epoch are those of
 Bennu_04.py. Compared with output/Bennu_04/Bennu_04_observation_median (case names kept).
 
@@ -27,6 +30,8 @@ import sys
 from builtins import ValueError
 from pathlib import Path
 from time import perf_counter as time # monotonic: the WSL wall clock can jump
+
+import dataclasses
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -47,7 +52,7 @@ from tudatpy.estimation import estimation_analysis, observable_models_setup
 from tudatpy.estimation.observations import observations_processing
 from tudatpy.interface import spice
 
-from ASGARD import INPUT_DIR, OUTPUT_DIR
+from ASGARD import DATA_DIR, INPUT_DIR, OUTPUT_DIR
 from ASGARD.data_processing.data_handling import (
     CaseResults,
     CovarianceRecord,
@@ -79,6 +84,7 @@ from ASGARD.data_processing.plotting import (
     trajectory_3d_no_identification,
 )
 from ASGARD.estimation.estimation_input import (
+    fit_kaula_rule,
     get_inverse_apriori_covariance_matrix,
     get_kaula_rule_coefficients,
     get_kaula_signal_values,
@@ -86,10 +92,6 @@ from ASGARD.estimation.estimation_input import (
 from ASGARD.estimation.initial_orbit_determination import is_in_eclipse
 from ASGARD.simulation.observation_simulators import SingleBodyCameraPixelsSimulator
 from ASGARD.simulation.scenario_bodies import (
-    KAULA_ALPHA_RMS,
-    KAULA_ALPHA_ZONAL,
-    KAULA_RMS,
-    KAULA_ZONAL,
     DefaultScenarioBodies,
     add_scenario_body_settings,
 )
@@ -114,7 +116,17 @@ start_time = time()
 # Case study constants
 
 # Small body properties
-SMALL_BODY = DefaultScenarioBodies.APOPHIS.value
+# Gravity field of the radar shape model (Brozovic et al., 2018), computed with Werner (1997)
+# by Simulation Design/apophis_polyhedron_spherical_harmonics.py. Its reference radius is the
+# enclosing (Brillouin) sphere R_B, outside of which the expansion converges: it replaces the
+# volume-equivalent radius everywhere (launch sphere, shape, length and speed scaling to Bennu)
+SPHERICAL_HARMONIC_FILE = DATA_DIR / "Apophis_SH_v233s7_deg20.txt"
+FILE_GRAVITATIONAL_PARAMETER, BRILLOUIN_RADIUS = np.loadtxt(SPHERICAL_HARMONIC_FILE, max_rows=1)
+SMALL_BODY = dataclasses.replace(
+    DefaultScenarioBodies.APOPHIS.value, reference_radius=float(BRILLOUIN_RADIUS)
+)
+if FILE_GRAVITATIONAL_PARAMETER != SMALL_BODY.gravitational_parameter:
+    raise ValueError(f"{SPHERICAL_HARMONIC_FILE.name} has another gravitational parameter.")
 SMALL_BODY_NAME = SMALL_BODY.name
 BENNU = DefaultScenarioBodies.BENNU.value
 BENNU_OBSERVER_SEMI_MAJOR_AXIS = 4000 # m
@@ -184,6 +196,16 @@ MAX_ORDER = 20
 ESTIMATE_SRP = True
 MAX_DEGREE_TO_ESTIMATE = 20
 MAX_ORDER_TO_ESTIMATE = 20
+SMALL_BODY_GRAVITY_FIELD = environment_setup.gravity_field.from_file_spherical_harmonic(
+    str(SPHERICAL_HARMONIC_FILE), MAX_DEGREE, MAX_ORDER, SMALL_BODY_NAME
+)
+# A priori: Kaula's rule fitted to the shape-model coefficients at R_B, the knowledge of the field
+# a mission would have from the radar shape before arrival
+KAULA_RMS, KAULA_ALPHA_RMS, KAULA_ZONAL, KAULA_ALPHA_ZONAL = fit_kaula_rule(
+    SMALL_BODY_GRAVITY_FIELD.normalized_cosine_coefficients,
+    SMALL_BODY_GRAVITY_FIELD.normalized_sine_coefficients,
+    maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+)
 LIGHT_TIME_BUFFER = 1e-4 # seconds
 
 
@@ -478,6 +500,7 @@ def run_case(case: CaseDefinition):
         SEED + 1,
         global_frame_orientation=global_frame_orientation,
     )
+    body_settings.get(SMALL_BODY_NAME).gravity_field_settings = SMALL_BODY_GRAVITY_FIELD
     small_body_radius = SMALL_BODY.reference_radius
     gravitational_parameter = SMALL_BODY.gravitational_parameter
 
@@ -1382,6 +1405,9 @@ summary.add(
     f"{TARGET_MINIMUM_LAUNCH_SPEED * scaling['escape_velocity']:.4f}-"
     f"{TARGET_MAXIMUM_LAUNCH_SPEED * scaling['escape_velocity']:.4f}"
 )
+# The density of a sphere of radius R_B is not the one of Apophis (2267 kg/m^3 from the volume
+# of the shape model, output/Apophis_Gravity_Field/summary.txt), so it is left out
+scaling.pop("bulk_density")
 for line in describe_body_scaling(SMALL_BODY_NAME, scaling, "Bennu", bennu_scaling):
     summary.add(line)
 
