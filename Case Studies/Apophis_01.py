@@ -1333,7 +1333,7 @@ if SIMULATE_ESTIMATION:
         parameters_setup.EstimatableParameterTypes.radiation_pressure_coefficient_type:
             lambda: [0.2**-2],
     }
-    inverse_apriori_covariance = 1e4*get_inverse_apriori_covariance_matrix(
+    inverse_apriori_covariance = 1e5*get_inverse_apriori_covariance_matrix(
         parameters_to_estimate,
         inverse_apriori_covariance_per_type
     )
