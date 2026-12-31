@@ -1,0 +1,39 @@
+# Apophis-03 covariance analysis: 300 targets. Cases mirror case_01/02/03/10/11 of
+# input/Bennu_04_cases_observation_median.yaml (output/Bennu_04/Bennu_04_observation_median), same names.
+# Main observer at 16.26 R_B (Bennu's 4 km scaled with R_B, R_B = 225.557 m of the shape-model
+# field); low secondaries at 1375.3 m = 1500 m * R_B / 246 m (6.10 R_B), phased at the median
+# observation epoch of the main observer: 0 deg for a single
+# secondary, +-30 deg for two. The main-only case runs first and sets that median.
+cases:
+  - name: case_01
+    enabled: true
+    n_observers: 1
+    n_targets: 300
+  # Reference: secondaries on the main orbit at +-30 deg (Bennu-02 geometry)
+  - name: case_02
+    enabled: true
+    n_observers: 2
+    n_targets: 300
+    secondary_camera: ASTERIA
+    secondary_initial_offsets: [30.0]
+  - name: case_03
+    enabled: true
+    n_observers: 3
+    n_targets: 300
+    secondary_camera: ASTERIA
+    secondary_initial_offsets: [30.0, -30.0]
+  # DCAM3 with 0.5 px in the low orbit
+  - name: case_10
+    enabled: true
+    n_observers: 2
+    n_targets: 300
+    secondary_camera: DCAM3_0.5px
+    secondary_semi_major_axis: 1375.3
+    secondary_separations_at_observation_median: [0.0]
+  - name: case_11
+    enabled: true
+    n_observers: 3
+    n_targets: 300
+    secondary_camera: DCAM3_0.5px
+    secondary_semi_major_axis: 1375.3
+    secondary_separations_at_observation_median: [30.0, -30.0]

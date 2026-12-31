@@ -67,7 +67,7 @@ from ASGARD.simulation.simulation_inputs import (
 arg_parser = argparse.ArgumentParser()
 arg_parser.add_argument("-o", "--output_dir")
 parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
-argument_ditc = {key: value for key, value in vars(parsed_args).items() if value is not None}
+argument_dict = {key: value for key, value in vars(parsed_args).items() if value is not None}
 
 start_time = time()
 
@@ -149,10 +149,10 @@ BASIN_COST_TOLERANCE = 1.1
 AMBIGUITY_COST_RATIO = 2.0
 N_WORKERS = 4 # arcs mapped in parallel, by forked processes; 1 maps them serially
 
-if "output_dir" in argument_ditc:
-    CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
+if "output_dir" in argument_dict:
+    CASE_STUDY_OUTPUT = Path(argument_dict["output_dir"])
 else:
-    CASE_STUDY_OUTPUT = OUTPUT_DIR / ("IOD_stability_" + str(SEED) + "_" + str(GRAVITY_FIELD_SEED))
+    CASE_STUDY_OUTPUT = OUTPUT_DIR / "Bennu_IOD" / ("IOD_stability_" + str(SEED) + "_" + str(GRAVITY_FIELD_SEED))
 GRID_OUTPUT = CASE_STUDY_OUTPUT / "range_grid"
 GRID_OUTPUT.mkdir(parents=True, exist_ok=True)
 

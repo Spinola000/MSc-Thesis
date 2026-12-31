@@ -1,42 +1,42 @@
-""" Case study Bennu 02 - re-run of 2026-11-15 used for the report.
+""" Case study Apophis 02 (scenario B) - covariance analysis.
 
-Same as Bennu_02.py, with launches accepted only if visible to the main observer and, as in
-Bennu_03.py and Bennu_04.py, only if they stay in view for MIN_VISIBLE_DURATION_MARGIN x the
-minimum arc duration. It also writes diagnostics_summary.csv, formal_SNR_per_degree_per_case.csv and
-zonal_formal_SNR_per_case.csv and formal_SNR_per_coefficient_per_case.csv, and writes the
-numbers quoted in the report to summary.txt.
+Copy of Bennu_02.py (then named Bennu_02_rerun.py) for Apophis. Changed with respect to it:
+- Apophis properties, a uniform rotation from its pole and period (no IAU frame exists for it) and
+  its heliocentric orbit from the Horizons SPK in data/spice_kernels.
+- Launch speeds as fractions of the surface escape velocity (rounded values of the Bennu ones).
+- Observer semi-major axis scaled with R_B (4 km for Bennu's 246 m).
+- Gravity field of the radar shape model (data/Apophis_SH_v233s7_deg20.txt, Werner, 1997) at the
+  enclosing-sphere radius R_B instead of a Kaula draw; R_B replaces the reference radius for the
+  launch sphere, shape and scaling, and the a priori is Kaula's rule fitted to that field.
+- Each case also sets the launch seed (`launch_seed`, default SEED + 2 = 44 as for Bennu-02). One
+  cases file holds a single launch seed, since cases are keyed by observers, targets and separation.
+- summary.txt starts with the quantities that do not scale with the size of the body, next to the
+  ones of Bennu, then gives the cases, the gain from one more observer and the separation comparison
+  as in Bennu_02.py (the cases mirror output/Bennu_02/Bennu_02_rerun_hq_H_10_to_60_deg).
+- The run time is measured with a monotonic clock (perf_counter): the WSL wall clock can jump.
+The cameras, the launch filter, the observation and estimation settings are those of Bennu_02.py.
 
-Environment variables:
-    SECONDARY                    hq (default): all observers with the ASTERIA camera
-                                 lq: secondary observers with the DCAM3-like camera (2000 x 2000 px, 1 px)
-    MIN_VISIBLE_DURATION_MARGIN  default 1.3, 0 disables the condition
+Arguments:
+    -o, --output_dir                   output folder
+    -c, --cases_file                   YAML file with the cases
+    -s, --secondary_camera             hq (default): all observers with the ASTERIA camera
+                                       lq: secondary observers with the DCAM3-like camera (2000 x 2000 px, 1 px)
+    -m, --min_visible_duration_margin  default 1.3, 0 disables the condition
 
-Commands for the report figures and numbers (run from the repository root):
-    SECONDARY=hq python "Case Studies/Bennu_02_rerun.py" -o output/Bennu_02_rerun_hq_A_filter -c input/Bennu_02_cases_A_hq_all_separations.yaml
-    SECONDARY=hq python "Case Studies/Bennu_02_rerun.py" -o output/Bennu_02_rerun_hq_B_filter -c input/Bennu_02_cases_B_hq_10_deg.yaml
-    SECONDARY=hq python "Case Studies/Bennu_02_rerun.py" -o output/Bennu_02_rerun_hq_C_filter -c input/Bennu_02_cases_C_hq_300_targets.yaml
-    SECONDARY=lq python "Case Studies/Bennu_02_rerun.py" -o output/Bennu_02_rerun_lq_D_filter -c input/Bennu_02_cases_D_lq_30_deg.yaml
-    SECONDARY=lq python "Case Studies/Bennu_02_rerun.py" -o output/Bennu_02_rerun_lq_all_filter -c input/Bennu_02_cases_lq_all_separations.yaml
-    SECONDARY=hq python "Case Studies/Bennu_02_rerun.py" -o output/Bennu_02_rerun_hq_E_sep_40_60 -c input/Bennu_02_cases_E_sep_40_60.yaml
-    SECONDARY=lq python "Case Studies/Bennu_02_rerun.py" -o output/Bennu_02_rerun_lq_E_sep_40_60 -c input/Bennu_02_cases_E_sep_40_60.yaml
-    SECONDARY=hq python "Case Studies/Bennu_02_rerun.py" -o output/Bennu_02_rerun_hq_F_30_deg -c input/Bennu_02_cases_F_hq_30_deg.yaml
-    SECONDARY=hq python "Case Studies/Bennu_02_rerun.py" -o output/Bennu_02_rerun_hq_G_300_targets_30_deg -c input/Bennu_02_cases_G_hq_300_targets_30_deg.yaml
-
-These runs were made before summary.txt was added. The separation numbers of the report combine
-A + E (and lq_all + E): input/Bennu_02_cases_H_100_targets_10_to_60_deg.yaml holds these cases
-together, so a run with it gives them in one summary.txt. The launch seed test is Case Studies/Bennu_02_seed_test.py.
+Command (from the repository root):
+    python "Case Studies/Apophis_02.py" -o output/Apophis_02/<name> -c input/Apophis_02_cases.yaml -s hq
 """
 import argparse
-import csv
-import os
-import json
 import math
+import csv
+import dataclasses
+import json
 import ctypes
 import gc
 import sys
 from builtins import ValueError
 from pathlib import Path
-from time import time
+from time import perf_counter as time
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -55,6 +55,7 @@ from tudatpy.dynamics import (
 )
 from tudatpy.estimation import estimation_analysis, observable_models_setup
 from tudatpy.estimation.observations import observations_processing
+from tudatpy.interface import spice
 
 from ASGARD import DATA_DIR, INPUT_DIR, OUTPUT_DIR
 from ASGARD.data_processing.data_handling import (
@@ -72,9 +73,11 @@ from ASGARD.data_processing.case_summaries import (
     Summary,
     best_per_degree,
     degrees_higher,
+    describe_body_scaling,
     describe_gain,
     formal_snr_per_degree,
     gain_per_degree,
+    get_body_scaling,
 )
 from ASGARD.data_processing.plotting import (
     plot_coefficient_SNR_per_case_parameter,
@@ -86,15 +89,19 @@ from ASGARD.data_processing.plotting import (
     trajectory_3d_no_identification,
 )
 from ASGARD.estimation.estimation_input import (
+    fit_kaula_rule,
     get_inverse_apriori_covariance_matrix,
     get_kaula_rule_coefficients,
     get_kaula_signal_values,
 )
 from ASGARD.estimation.initial_orbit_determination import is_in_eclipse
 from ASGARD.simulation.observation_simulators import SingleBodyCameraPixelsSimulator
+from ASGARD.simulation.scenario_bodies import (
+    DefaultScenarioBodies,
+    add_scenario_body_settings,
+)
 from ASGARD.simulation.simulation_inputs import (
     create_optical_arcs_propagator,
-    get_rnd_kaula_coeff_matrices,
     get_rnd_surface_initial_states,
 )
 
@@ -105,8 +112,10 @@ libc.mallopt(-1, 512 * 1024 * 1024)   # M_TRIM_THRESHOLD
 arg_parser = argparse.ArgumentParser()
 arg_parser.add_argument("-o", "--output_dir")
 arg_parser.add_argument("-c", "--cases_file")
+arg_parser.add_argument("-s", "--secondary_camera", choices=["hq", "lq"], default="hq")
+arg_parser.add_argument("-m", "--min_visible_duration_margin", type=float, default=1.3)
 parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
-argument_ditc = {key: value for key, value in vars(parsed_args).items() if value is not None}
+argument_dict = {key: value for key, value in vars(parsed_args).items() if value is not None}
 
 start_time = time()
 
@@ -114,24 +123,20 @@ start_time = time()
 # Case study constants
 
 # Small body properties
-SMALL_BODY_NAME = "Bennu"
-SPHERICAL_HARMONIC_FILE = DATA_DIR / "bennu_SH.txt"
-USE_KAULA_GRAVITY = True
-GRAVITATIONAL_PARAMETER = 4.8904496746
-# Kaula rule for Bennu: K and alpha from Hockman et al. (2022), Gravity Poppers, Table 2,
-# forward-modelled by McMahon et al. (2016), Understanding Kaula's Rule for Small Bodies,
-# LPSC #2129. Both are fit at REFERENCE_RADIUS, Bennu's volume-equivalent radius, and hold
-# only there: re-referencing a field scales degree n by (R/R')^n, so a different reference
-# radius changes alpha (-3.2 at the circumscribing sphere) instead of scaling K.
-REFERENCE_RADIUS = 246
-KAULA_ZONAL = 0.084
-STD_KAULA_ZONAL = 0.021
-KAULA_ALPHA_ZONAL = 2.08
-STD_KAULA_ALPHA_ZONAL = 0.13
-KAULA_RMS = 0.026
-STD_KAULA_RMS = 0.005
-KAULA_ALPHA_RMS = 2.01
-STD_KAULA_ALPHA_RMS = 0.12
+# Gravity field of the radar shape model (Brozovic et al., 2018), computed with Werner (1997)
+# by Simulation Design/apophis_polyhedron_spherical_harmonics.py. Its reference radius is the
+# enclosing (Brillouin) sphere R_B, outside of which the expansion converges: it replaces the
+# volume-equivalent radius everywhere (launch sphere, shape, length and speed scaling to Bennu)
+SPHERICAL_HARMONIC_FILE = DATA_DIR / "Apophis_SH_v233s7_deg20.txt"
+FILE_GRAVITATIONAL_PARAMETER, BRILLOUIN_RADIUS = np.loadtxt(SPHERICAL_HARMONIC_FILE, max_rows=1)
+SMALL_BODY = dataclasses.replace(
+    DefaultScenarioBodies.APOPHIS.value, reference_radius=float(BRILLOUIN_RADIUS)
+)
+if FILE_GRAVITATIONAL_PARAMETER != SMALL_BODY.gravitational_parameter:
+    raise ValueError(f"{SPHERICAL_HARMONIC_FILE.name} has another gravitational parameter.")
+SMALL_BODY_NAME = SMALL_BODY.name
+BENNU = DefaultScenarioBodies.BENNU.value
+BENNU_OBSERVER_SEMI_MAJOR_AXIS = 4000 # m
 
 # Camera properties - the first observer carries the primary camera, all others the secondary
 PRIMARY_CAMERA = {
@@ -141,8 +146,8 @@ PRIMARY_CAMERA = {
     "optical_center": (1296.0, 1096.0), # px
     "noise_std": 0.1, # px
 }
-# Secondary camera: SECONDARY=hq gives ASTERIA secondaries, SECONDARY=lq the DCAM3-like camera
-if os.environ.get("SECONDARY", "hq") == "hq":
+# Secondary camera (-s): hq gives ASTERIA secondaries, lq the DCAM3-like camera
+if argument_dict["secondary_camera"] == "hq":
     SECONDARY_CAMERA = dict(PRIMARY_CAMERA) # all observers ASTERIA
 else:
     SECONDARY_CAMERA = {
@@ -158,8 +163,8 @@ SRP_COEFFICIENT = 1.2
 SRP_REFERENCE_AREA = np.pi * 0.03**2 # m^2
 TARGET_MASS = 0.2 # kg
 
-# Case geometry
-OBSERVER_SEMI_MAJOR_AXIS = 4000 # m
+# Case geometry - Bennu's observer orbit with the semi-major axis scaled with the reference radius
+OBSERVER_SEMI_MAJOR_AXIS = BENNU_OBSERVER_SEMI_MAJOR_AXIS * SMALL_BODY.length_scale # m
 OBSERVER_ECCENTRICITY = 0.1
 OBSERVER_INCLINATION = 62 # degrees
 OBSERVER_ARGUMENT_OF_PERIAPSIS = 97.15 # degrees
@@ -169,12 +174,20 @@ OBSERVER_FIRST_TRUE_ANOMALY = 111 # degrees
 # Simulation settings
 SEED = 42
 # Launches must stay in view of the main observer for this many times the minimum arc (as Bennu-03/04)
-MIN_VISIBLE_DURATION_MARGIN = float(os.environ.get("MIN_VISIBLE_DURATION_MARGIN", "1.3"))
+MIN_VISIBLE_DURATION_MARGIN = argument_dict["min_visible_duration_margin"]
+# Launch acceptance: True keeps a launch only if the main observer sees it, which fixes the
+# target population across cases. False accepts launches seen by any observer.
+VISIBLE_TO_MAIN_OBSERVER_ONLY = True
 SIM_START = DateTime(2026, 4, 14 , 12, 0, 0).to_epoch()
 SIM_MIN_DURATION = 24 * 3600 # seconds (Simulation can continue past if targets stay alive)
 TIME_BETWEEN_TARGETS = 150.111111 # seconds
 TARGET_LAUNCH_ALTITUDE = 5 # m
-TARGET_MAXIMUM_LAUNCH_SPEED = 0.9 # fraction of the escape velocity at the surface
+# Launch speed distribution as fractions of the escape velocity at the surface, the rounded
+# fractions of Bennu's 0.1 +- 0.03 m/s (minimum 0.02 m/s) with its v_esc of 0.1994 m/s
+TARGET_MEAN_LAUNCH_SPEED = 0.5
+TARGET_STD_LAUNCH_SPEED = 0.15
+TARGET_MINIMUM_LAUNCH_SPEED = 0.1
+TARGET_MAXIMUM_LAUNCH_SPEED = 0.9
 TIME_UNTIL_FIRST_TARGET_LAUNCH = 10.0 # seconds, due to interpolation errors
 MIN_NUMBER_OF_OBSERVATIONS = 50
 TIME_BETWEEN_OBSERVATIONS = 10.0 # seconds
@@ -187,21 +200,31 @@ MAX_ORDER = 20
 ESTIMATE_SRP = True
 MAX_DEGREE_TO_ESTIMATE = 20
 MAX_ORDER_TO_ESTIMATE = 20
+SMALL_BODY_GRAVITY_FIELD = environment_setup.gravity_field.from_file_spherical_harmonic(
+    str(SPHERICAL_HARMONIC_FILE), MAX_DEGREE, MAX_ORDER, SMALL_BODY_NAME
+)
+# A priori: Kaula's rule fitted to the shape-model coefficients at R_B, the knowledge of the field
+# a mission would have from the radar shape before arrival
+KAULA_RMS, KAULA_ALPHA_RMS, KAULA_ZONAL, KAULA_ALPHA_ZONAL = fit_kaula_rule(
+    SMALL_BODY_GRAVITY_FIELD.normalized_cosine_coefficients,
+    SMALL_BODY_GRAVITY_FIELD.normalized_sine_coefficients,
+    maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+)
 LIGHT_TIME_BUFFER = 1e-4 # seconds
 
 
 # Plotting
 VERBOSE_PLOTTING = True
 USE_KAULA_PRIORI_FOR_SNR = False
-if "output_dir" in argument_ditc:
-    CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
+if "output_dir" in argument_dict:
+    CASE_STUDY_OUTPUT = Path(argument_dict["output_dir"])
 else:
-    CASE_STUDY_OUTPUT = OUTPUT_DIR / "Bennu_02"
+    CASE_STUDY_OUTPUT = OUTPUT_DIR / "Apophis_02" / "Apophis_02"
 
-if "cases_file" in argument_ditc:
-    CASES_FILE = Path(argument_ditc["cases_file"])
+if "cases_file" in argument_dict:
+    CASES_FILE = Path(argument_dict["cases_file"])
 else:
-    CASES_FILE = INPUT_DIR / "Bennu_02_cases.yaml"
+    CASES_FILE = INPUT_DIR / "Apophis_02_cases.yaml"
 
 # %%
 def get_snr_signal_values(
@@ -267,7 +290,7 @@ def parameter_set_creator(
 # %%
 # Case definition class
 class CaseDefinition(BaseModel):
-    """One scenario of the Bennu_02 case study, loaded from YAML.
+    """One scenario of the Apophis_02 case study, loaded from YAML.
 
     Every field describing the case is frozen; only `results` is assignable, so a run's output
     stays attached to the case that produced it while the definition itself cannot drift from
@@ -280,6 +303,9 @@ class CaseDefinition(BaseModel):
     n_observers: int = Field(frozen=True)
     n_targets: int = Field(frozen=True)
     observer_angular_separation: float = Field(frozen=True)
+    launch_seed: int = Field(default=SEED + 2, frozen=True)
+    # Launch filter margin (0 disables the filter), as in Bennu_02.py
+    min_visible_duration_margin: float = Field(default=MIN_VISIBLE_DURATION_MARGIN, frozen=True)
     enabled: bool = Field(default=True, frozen=True)
 
     results: CaseResults = Field(default=None, repr=False)
@@ -289,7 +315,16 @@ class CaseDefinition(BaseModel):
         """Human-readable identification of the case, used to key multi-case plots."""
         return (
             f"{self.n_observers} obs. - {self.n_targets} tgts. - "
-            f"{self.results.n_arcs} arcs - {self.observer_angular_separation} deg. sep."
+            f"{self.results.n_arcs} arcs - {self.observer_angular_separation} deg. sep. - "
+            f"seed {self.launch_seed}"
+        )
+
+    @property
+    def output_name(self) -> str:
+        """Name of the case output folder."""
+        return (
+            f"{SMALL_BODY_NAME}_02_cov_{self.n_observers:02d}_{self.n_targets:03d}"
+            f"_{self.observer_angular_separation:02.0f}_seed_{self.launch_seed}"
         )
 
     @classmethod
@@ -324,10 +359,7 @@ def run_case(case: CaseDefinition):
     n_observers = case.n_observers
     n_targets = case.n_targets
 
-    CASE_OUTPUT = CASE_STUDY_OUTPUT / (
-        f"Bennu_02_cov_{n_observers:02d}_{n_targets:03d}"
-        f"_{case.observer_angular_separation:02.0f}"
-    )
+    CASE_OUTPUT = CASE_STUDY_OUTPUT / case.output_name
     if not CASE_OUTPUT.exists():
         CASE_OUTPUT.mkdir(parents=True, exist_ok=True)
 
@@ -352,65 +384,18 @@ def run_case(case: CaseDefinition):
     )
 
     # Small body settings
-    body_settings.add_empty_settings(SMALL_BODY_NAME)
-    small_body_settings = body_settings.get(SMALL_BODY_NAME)
-
-    small_body_settings.ephemeris_settings = environment_setup.ephemeris.direct_spice(
-        frame_orientation=global_frame_orientation
+    add_scenario_body_settings(
+        body_settings,
+        SMALL_BODY,
+        SIM_START,
+        MAX_DEGREE,
+        MAX_ORDER,
+        SEED + 1,
+        global_frame_orientation=global_frame_orientation,
     )
-
-    small_body_settings.rotation_model_settings = (
-        environment_setup.rotation_model.simple_from_spice(
-            base_frame = global_frame_orientation,
-            target_frame = SMALL_BODY_NAME,
-            target_frame_spice = "IAU_" + SMALL_BODY_NAME,
-            initial_time = SIM_START,
-        )
-    )
-
-    if USE_KAULA_GRAVITY:
-        normalized_cosine_coefficients, normalized_sine_coefficients = (
-            get_rnd_kaula_coeff_matrices(
-                max_degree=MAX_DEGREE,
-                max_order=MAX_ORDER,
-                K_zonal=KAULA_ZONAL,
-                std_K_zonal=STD_KAULA_ZONAL,
-                K_rms=KAULA_RMS,
-                std_K_rms=STD_KAULA_RMS,
-                alpha_rms=KAULA_ALPHA_RMS,
-                std_alpha_rms=STD_KAULA_ALPHA_RMS,
-                alpha_zonal=KAULA_ALPHA_ZONAL,
-                std_alpha_zonal=STD_KAULA_ALPHA_ZONAL,
-                min_degree=2,
-                seed=SEED + 1,
-            )
-        )
-        small_body_settings.gravity_field_settings = (
-            environment_setup.gravity_field.spherical_harmonic(
-                gravitational_parameter = GRAVITATIONAL_PARAMETER,
-                reference_radius = REFERENCE_RADIUS,
-                normalized_cosine_coefficients = normalized_cosine_coefficients,
-                normalized_sine_coefficients = normalized_sine_coefficients,
-                associated_reference_frame = SMALL_BODY_NAME,
-            )
-        )
-    else:
-        small_body_settings.gravity_field_settings = (
-            environment_setup.gravity_field.from_file_spherical_harmonic(
-                file = str(SPHERICAL_HARMONIC_FILE),
-                maximum_degree = MAX_DEGREE,
-                maximum_order = MAX_ORDER,
-                associated_reference_frame = SMALL_BODY_NAME,
-            )
-        )
-
-    small_body_radius = small_body_settings.gravity_field_settings.reference_radius
-
-    gravitational_parameter = small_body_settings.gravity_field_settings.gravitational_parameter
-
-    small_body_settings.shape_settings = environment_setup.shape.spherical(
-        radius = small_body_radius
-    )
+    body_settings.get(SMALL_BODY_NAME).gravity_field_settings = SMALL_BODY_GRAVITY_FIELD
+    small_body_radius = SMALL_BODY.reference_radius
+    gravitational_parameter = SMALL_BODY.gravitational_parameter
 
     # Observer settings
     camera_per_observer = {
@@ -516,19 +501,19 @@ def run_case(case: CaseDefinition):
         surface_radius=small_body_radius + TARGET_LAUNCH_ALTITUDE, # m
         latitude_range=(-90, 90), # degrees
         longitude_range=(-180, 180), # degrees
-        speed_mean=0.1, # m/s
-        speed_std=0.03, # m/s
-        speed_min = 0.02,
-        speed_max = TARGET_MAXIMUM_LAUNCH_SPEED * escape_velocity, # m/s
+        speed_mean=TARGET_MEAN_LAUNCH_SPEED * escape_velocity, # m/s
+        speed_std=TARGET_STD_LAUNCH_SPEED * escape_velocity, # m/s
+        speed_min=TARGET_MINIMUM_LAUNCH_SPEED * escape_velocity, # m/s
+        speed_max=TARGET_MAXIMUM_LAUNCH_SPEED * escape_velocity, # m/s
         flight_path_angle_range=(30, 90), # degrees
-        seed=SEED+2,
+        seed=case.launch_seed,
         first_obs_visible=True,
-        visible_to_first_observer_only=True,
+        visible_to_first_observer_only=VISIBLE_TO_MAIN_OBSERVER_ONLY,
         sensor_size=[camera["sensor_size"] for camera in camera_per_observer.values()],
         list_of_observers=[bodies.get(observer) for observer in observer_list],
         initial_times=list(target_initial_times.values()),
         minimum_visible_duration=(
-            MIN_VISIBLE_DURATION_MARGIN * MIN_NUMBER_OF_OBSERVATIONS * TIME_BETWEEN_OBSERVATIONS
+            case.min_visible_duration_margin * MIN_NUMBER_OF_OBSERVATIONS * TIME_BETWEEN_OBSERVATIONS
         ),
     ))}
 
@@ -638,7 +623,7 @@ def run_case(case: CaseDefinition):
         central_body_name=SMALL_BODY_NAME,
         mark_size=25
     )
-    # Add spherical grid representing Bennu
+    # Add spherical grid representing the small body
     u = np.linspace(0, 2 * np.pi, 60)
     v = np.linspace(0, np.pi, 30)
     x = small_body_radius * np.outer(np.cos(u), np.sin(v))
@@ -849,6 +834,8 @@ def run_case(case: CaseDefinition):
             "n_secondary_obs": len(secondary_times),
             "n_primary_shared": len(primary_times & secondary_times),
             "seen_by_primary": len(primary_times) > 0,
+            "n_epochs": len(primary_times | secondary_times),
+            "duration": float(arc.arc_end_time - arc.arc_start_time),
             "position_sigma": (
                 float(np.linalg.norm(formal_errors[index:index + 3]))
                 if index is not None else None
@@ -870,7 +857,10 @@ def run_case(case: CaseDefinition):
         "n_observers": n_observers,
         "n_targets": n_targets,
         "separation": case.observer_angular_separation,
+        "launch_seed": case.launch_seed,
         "n_arcs": len(arc_rows),
+        "median_arc_epochs": float(np.median([r["n_epochs"] for r in arc_rows])),
+        "median_arc_duration": float(np.median([r["duration"] for r in arc_rows])),
         "n_pixel_obs_total": int(sum(r["n_primary_obs"] + r["n_secondary_obs"] for r in arc_rows)),
         "n_pixel_obs_primary": int(n_primary),
         "fraction_primary_obs_shared": float(n_shared / n_primary) if n_primary else float("nan"),
@@ -955,8 +945,13 @@ truth_parameters_per_case = {
 }
 
 # Per-case line style: colour = number of targets, line style = number of observers,
-# marker = angular separation
+# marker = angular separation (as Bennu_02.py)
+if len({(case.launch_seed, case.min_visible_duration_margin) for case in cases}) > 1:
+    raise ValueError("One cases file holds a single launch seed and margin: cases are keyed by observers, "
+                     "targets and separation (the launch seed test is Bennu_02.py only).")
 TARGET_COLOURS = {100: "tab:blue", 200: "tab:orange", 300: "tab:green", 400: "tab:red"}
+for i, n_targets in enumerate(sorted({case.n_targets for case in cases} - set(TARGET_COLOURS))):
+    TARGET_COLOURS[n_targets] = f"C{4 + i}"  # other target counts, e.g. the smoke test
 OBSERVER_LINESTYLES = {1: "-", 2: "--", 3: ":", 4: "-."}
 SEPARATION_MARKERS = {10.0: "o", 20.0: "s", 30.0: "^", 40.0: "D", 50.0: "v", 60.0: "P"}
 style_per_case = {
@@ -979,30 +974,22 @@ fig, ax = plot_spherical_harmonics_SNR(
 )
 fig.savefig(CASE_STUDY_OUTPUT / "formal_SNR_spherical_harmonics_all_cases.svg", dpi=300)
 
-## J2 SNR against the number of observers, one line per number of observed bodies
+## Zonal SNR against the number of observers, one line per number of targets and separation
+# (the single observer case does not depend on the separation and starts every line, as Bennu_02.py)
 cov_indices_per_observer_count = {}
 cov_formal_errors_per_observer_count = {}
 truth_parameters_per_observer_count = {}
-one_observer_cases = [case for case in cases if case.n_observers == 1]
-all_sep_per_target_count = {}
+separations_per_target_count = {}
 for case in cases:
-    n_observers = case.n_observers
-    n_targets = case.n_targets
-    sep = case.observer_angular_separation
-    all_sep_per_target_count.setdefault(n_targets, []).append(sep)
-    if n_observers == 1:
-        continue
-    key = (n_observers, f"{n_targets} targets - {sep} deg. sep.")
-    cov_indices_per_observer_count[key] = case.results.covariance_indices
-    cov_formal_errors_per_observer_count[key] = case.results.covariance.formal_errors
-    truth_parameters_per_observer_count[key] = get_snr_signal_values(
-        case.results.covariance_indices.harmonic_blocks[SMALL_BODY_NAME],
-        case.results.truth_parameters,
+    if case.n_observers > 1:
+        separations_per_target_count.setdefault(case.n_targets, set()).add(case.observer_angular_separation)
+for case in cases:
+    separations = (
+        sorted(separations_per_target_count.get(case.n_targets, {case.observer_angular_separation}))
+        if case.n_observers == 1 else [case.observer_angular_separation]
     )
-for case in one_observer_cases:
-    n_targets = case.n_targets
-    for sep in all_sep_per_target_count[n_targets]:
-        key = (1, f"{n_targets} targets - {sep} deg. sep.")
+    for sep in separations:
+        key = (case.n_observers, f"{case.n_targets} targets - {sep} deg. sep.")
         cov_indices_per_observer_count[key] = case.results.covariance_indices
         cov_formal_errors_per_observer_count[key] = case.results.covariance.formal_errors
         truth_parameters_per_observer_count[key] = get_snr_signal_values(
@@ -1010,58 +997,23 @@ for case in one_observer_cases:
             case.results.truth_parameters,
         )
 
-fig, ax = plot_coefficient_SNR_per_case_parameter(
-    cov_indices_per_observer_count,
-    cov_formal_errors_per_observer_count,
-    truth_parameters = truth_parameters_per_observer_count,
-    central_body_name=SMALL_BODY_NAME,
-    parameter_label="Number of observers",
-    coefficient=("cosine", 2, 0),
-    maximum_degree=MAX_DEGREE_TO_ESTIMATE,
-    maximum_order=MAX_ORDER_TO_ESTIMATE,
-)
-fig.savefig(CASE_STUDY_OUTPUT / "formal_SNR_C2_0_per_number_of_observers.svg", dpi=300)
-
-fig, ax = plot_coefficient_SNR_per_case_parameter(
-    cov_indices_per_observer_count,
-    cov_formal_errors_per_observer_count,
-    truth_parameters = truth_parameters_per_observer_count,
-    central_body_name=SMALL_BODY_NAME,
-    parameter_label="Number of observers",
-    coefficient=("cosine", 10, 0),
-    maximum_degree=MAX_DEGREE_TO_ESTIMATE,
-    maximum_order=MAX_ORDER_TO_ESTIMATE,
-)
-fig.savefig(CASE_STUDY_OUTPUT / "formal_SNR_C10_0_per_number_of_observers.svg", dpi=300)
-
-fig, ax = plot_coefficient_SNR_per_case_parameter(
-    cov_indices_per_observer_count,
-    cov_formal_errors_per_observer_count,
-    truth_parameters = truth_parameters_per_observer_count,
-    central_body_name=SMALL_BODY_NAME,
-    parameter_label="Number of observers",
-    coefficient=("cosine", 15, 0),
-    maximum_degree=MAX_DEGREE_TO_ESTIMATE,
-    maximum_order=MAX_ORDER_TO_ESTIMATE,
-)
-fig.savefig(CASE_STUDY_OUTPUT / "formal_SNR_C15_0_per_number_of_observers.svg", dpi=300)
-
-fig, ax = plot_coefficient_SNR_per_case_parameter(
-    cov_indices_per_observer_count,
-    cov_formal_errors_per_observer_count,
-    truth_parameters = truth_parameters_per_observer_count,
-    central_body_name=SMALL_BODY_NAME,
-    parameter_label="Number of observers",
-    coefficient=("cosine", 20, 0),
-    maximum_degree=MAX_DEGREE_TO_ESTIMATE,
-    maximum_order=MAX_ORDER_TO_ESTIMATE,
-)
-fig.savefig(CASE_STUDY_OUTPUT / "formal_SNR_C20_0_per_number_of_observers.svg", dpi=300)
+for degree in (2, 10, 15, 20):
+    fig, ax = plot_coefficient_SNR_per_case_parameter(
+        cov_indices_per_observer_count,
+        cov_formal_errors_per_observer_count,
+        truth_parameters = truth_parameters_per_observer_count,
+        central_body_name=SMALL_BODY_NAME,
+        parameter_label="Number of observers",
+        coefficient=("cosine", degree, 0),
+        maximum_degree=MAX_DEGREE_TO_ESTIMATE,
+        maximum_order=MAX_ORDER_TO_ESTIMATE,
+    )
+    fig.savefig(CASE_STUDY_OUTPUT / f"formal_SNR_C{degree}_0_per_number_of_observers.svg", dpi=300)
 
 
 # %% Save the formal SNR of every zonal coefficient per case, so report numbers come from the code
 with open(CASE_STUDY_OUTPUT / "zonal_formal_SNR_per_case.csv", "w") as snr_file:
-    snr_file.write("n_observers,n_targets,separation,n_arcs,degree,snr" + chr(10))
+    snr_file.write("n_observers,n_targets,separation,launch_seed,n_arcs,degree,snr" + chr(10))
     for case in cases:
         harmonic_block = case.results.covariance_indices.harmonic_blocks[SMALL_BODY_NAME]
         signal = get_snr_signal_values(harmonic_block, case.results.truth_parameters)
@@ -1070,19 +1022,14 @@ with open(CASE_STUDY_OUTPUT / "zonal_formal_SNR_per_case.csv", "w") as snr_file:
             snr = abs(signal[index]) / abs(case.results.covariance.formal_errors[index])
             snr_file.write(
                 f"{case.n_observers},{case.n_targets},{case.observer_angular_separation},"
-                f"{case.results.n_arcs},{degree},{snr:.6g}" + chr(10)
+                f"{case.launch_seed},{case.results.n_arcs},{degree},{snr:.6g}" + chr(10)
             )
 
 # %% Diagnostics summary over all cases
-import json as _json
 summary_rows = []
 for case in cases:
-    case_dir = CASE_STUDY_OUTPUT / (
-        f"Bennu_02_cov_{case.n_observers:02d}_{case.n_targets:03d}"
-        f"_{case.observer_angular_separation:02.0f}"
-    )
-    with open(case_dir / "diagnostics.json") as diagnostics_file:
-        summary_rows.append(_json.load(diagnostics_file)["summary"])
+    with open(CASE_STUDY_OUTPUT / case.output_name / "diagnostics.json") as diagnostics_file:
+        summary_rows.append(json.load(diagnostics_file)["summary"])
 columns = list(summary_rows[0].keys())
 with open(CASE_STUDY_OUTPUT / "diagnostics_summary.csv", "w") as summary_file:
     summary_file.write(",".join(columns) + chr(10))
@@ -1093,9 +1040,6 @@ with open(CASE_STUDY_OUTPUT / "diagnostics_summary.csv", "w") as summary_file:
 run_time = time() - start_time
 print(f"Total run time: {run_time/60:.2f} minutes")
 
-# %%
-
-
 # %% Per-degree formal SNR (zonal and tesseral/sectoral RMS) per case, for the report
 rows = []
 for case in cases:
@@ -1104,15 +1048,18 @@ for case in cases:
     nz, nt = get_harmonic_magnitudes_per_degree(case.results.covariance.formal_errors, hb)
     for k, degree in enumerate(range(2, hb.maximum_degree + 1)):
         rows.append({"case": case.name, "n_observers": case.n_observers, "n_targets": case.n_targets,
-                     "separation_deg": case.observer_angular_separation, "n_arcs": case.results.n_arcs,
+                     "separation_deg": case.observer_angular_separation,
+                     "launch_seed": case.launch_seed, "n_arcs": case.results.n_arcs,
                      "degree": degree, "zonal_SNR": abs(sz[k] / nz[k]),
                      "tesseral_sectoral_SNR": abs(st[k] / nt[k])})
 with open(CASE_STUDY_OUTPUT / "formal_SNR_per_degree_per_case.csv", "w", newline="") as f:
     w = csv.DictWriter(f, fieldnames=list(rows[0])); w.writeheader(); w.writerows(rows)
 
-# %% Formal SNR of every harmonic coefficient, one row per coefficient and one column per case (Claude)
-case_columns = [f"{case.n_observers}obs_{case.n_targets}tgts_{case.observer_angular_separation:.0f}deg"
-                for case in cases]
+# %% Formal SNR of every harmonic coefficient, one row per coefficient and one column per case
+case_columns = [
+    f"{case.n_observers}obs_{case.n_targets}tgts_{case.observer_angular_separation:.0f}deg_seed_{case.launch_seed}"
+    for case in cases
+]
 snr_per_case = []
 for case in cases:
     hb = case.results.covariance_indices.harmonic_blocks[SMALL_BODY_NAME]
@@ -1127,11 +1074,68 @@ with open(CASE_STUDY_OUTPUT / "formal_SNR_per_coefficient_per_case.csv", "w", ne
         name = f"{'C' if kind == 'cosine' else 'S'}{degree},{order}"
         w.writerow([name, degree, order] + [f"{snr[(kind, degree, order)]:.6g}" for snr in snr_per_case])
 
-# %% Numbers quoted in the report, written to summary.txt (Claude)
-# Cases are keyed by (observers, targets, separation). The single observer case does not depend on
-# the separation, so it is the reference of every 1 -> 2 step with the same number of targets.
-REFERENCE_SEPARATION = 30.0
+# %% Numbers quoted in the report, written to summary.txt
 summary = Summary(CASE_STUDY_OUTPUT / "summary.txt")
+
+# Quantities that do not scale with the size of the body, next to the ones of Bennu
+heliocentric_distance = {
+    body: [
+        float(np.linalg.norm(spice.get_body_cartesian_position_at_epoch(body, "Sun", "J2000", "NONE", epoch)))
+        for epoch in (SIM_START, SIM_START + SIM_MIN_DURATION)
+    ]
+    for body in (SMALL_BODY_NAME, "Bennu")
+}
+scaling_settings = {
+    "observer_inclination": OBSERVER_INCLINATION,
+    "observer_longitude_of_ascending_node": OBSERVER_LONGITUDE_OF_ASCENDING_NODE,
+    "srp_coefficient": SRP_COEFFICIENT,
+    "srp_reference_area": SRP_REFERENCE_AREA,
+    "target_mass": TARGET_MASS,
+    "observer_position_noise": CARTESIAN_NOISE_STD,
+}
+pole = SMALL_BODY.get_pole(SIM_START)
+pole_right_ascension = float(np.rad2deg(np.arctan2(pole[1], pole[0])) % 360)
+pole_declination = float(np.rad2deg(np.arcsin(pole[2])))
+bennu_pole = BENNU.get_pole(SIM_START)
+scaling = get_body_scaling(
+    SMALL_BODY.gravitational_parameter, SMALL_BODY.reference_radius, SMALL_BODY.rotation_period,
+    pole_right_ascension, pole_declination, OBSERVER_SEMI_MAJOR_AXIS,
+    heliocentric_distance=heliocentric_distance[SMALL_BODY_NAME][0], **scaling_settings,
+)
+bennu_scaling = get_body_scaling(
+    BENNU.gravitational_parameter, BENNU.reference_radius, BENNU.get_rotation_period(),
+    np.rad2deg(np.arctan2(bennu_pole[1], bennu_pole[0])), np.rad2deg(np.arcsin(bennu_pole[2])),
+    BENNU_OBSERVER_SEMI_MAJOR_AXIS,
+    heliocentric_distance=heliocentric_distance["Bennu"][0], **scaling_settings,
+)
+summary.add(f"=== {SMALL_BODY_NAME} against Bennu (at SIM_START)")
+summary.add(
+    f"Pole RA/Dec (J2000) {pole_right_ascension:.2f}/{pole_declination:.2f} deg, from ecliptic "
+    f"longitude/latitude {SMALL_BODY.pole_ecliptic_longitude:g}/{SMALL_BODY.pole_ecliptic_latitude:g} deg; rotation period "
+    f"{SMALL_BODY.rotation_period / 3600:.4g} h (Bennu {BENNU.get_rotation_period() / 3600:.4g} h)"
+)
+summary.add(
+    "Heliocentric distance over the simulation (AU): "
+    + ", ".join(f"{body} {distances[0] / 1.495978707e11:.4f}-{distances[1] / 1.495978707e11:.4f}"
+                for body, distances in heliocentric_distance.items())
+)
+summary.add(
+    f"Launch speed (m/s): mean {TARGET_MEAN_LAUNCH_SPEED * scaling['escape_velocity']:.4f}, std "
+    f"{TARGET_STD_LAUNCH_SPEED * scaling['escape_velocity']:.4f}, range "
+    f"{TARGET_MINIMUM_LAUNCH_SPEED * scaling['escape_velocity']:.4f}-"
+    f"{TARGET_MAXIMUM_LAUNCH_SPEED * scaling['escape_velocity']:.4f}"
+)
+# The density of a sphere of radius R_B is not the one of Apophis (2267 kg/m^3 from the volume
+# of the shape model, output/Apophis_Gravity_Field/summary.txt), so it is left out
+scaling.pop("bulk_density")
+for line in describe_body_scaling(SMALL_BODY_NAME, scaling, "Bennu", bennu_scaling):
+    summary.add(line)
+
+# Cases are keyed by (observers, targets, separation), as in Bennu_02.py. The single observer
+# case does not depend on the separation, so it is the reference of every 1 -> 2 step with the same
+# number of targets.
+REFERENCE_SEPARATION = 30.0
+summary.add(f"Launch seed {cases[0].launch_seed}")
 snr = {}
 diagnostics = {}
 for case, row in zip(cases, summary_rows):
@@ -1162,12 +1166,17 @@ def snr_of(key):
 summary.add("=== Cases")
 for key in sorted(snr):
     row = diagnostics[key]
+    below_10 = [d for d in sorted(snr[key]) if snr[key][d][ZONAL] <= 10]
     summary.add(
-        f"{key[0]} obs {key[1]} targets {key[2]:.0f} deg: arcs {row['n_arcs']}, shared "
+        f"{key[0]} obs {key[1]} targets {key[2]:.0f} deg: arcs {row['n_arcs']}, median arc epochs "
+        f"{row['median_arc_epochs']:.0f}, median arc duration {row['median_arc_duration']:.0f} s "
+        f"({row['median_arc_duration'] / scaling['time_scale']:.2f} T), shared "
         f"{100 * row['fraction_primary_obs_shared']:.1f} %, arcs without shared obs "
-        f"{row['n_arcs_without_shared_obs']}, median arc sigma {row['median_arc_position_sigma']:.3f} m, "
-        "C2,0/C10,0/C15,0/C20,0 " + "/".join(f"{snr[key][d][ZONAL]:.4g}" for d in (2, 10, 15, 20))
+        f"{row['n_arcs_without_shared_obs']}, median arc sigma {row['median_arc_position_sigma']:.3f} m "
+        f"({row['median_arc_position_sigma'] / SMALL_BODY.reference_radius:.2e} R), C2,0/C10,0/C15,0/C20,0 "
+        + "/".join(f"{snr[key][d][ZONAL]:.4g}" for d in (2, 10, 15, 20))
         + ", tess/sect deg 2/10/20 " + "/".join(f"{snr[key][d][TESSERAL_SECTORAL]:.4g}" for d in (2, 10, 20))
+        + f", zonal SNR above 10 for every degree up to {below_10[0] - 1 if below_10 else max(snr[key])}"
     )
 
 summary.add("=== Gain from one more observer")

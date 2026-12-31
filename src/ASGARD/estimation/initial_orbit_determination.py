@@ -762,102 +762,122 @@ def IOD_N_Gooding(
         seed_from_previous_arc: bool = True,
         patched_segment_length: float | None = None,
         patched_sigma_dv: float = 1e-4,
+        surface_radial_sigma: float | None = None,
     ) -> IOD_Result:
-    """Perform Initial Orbit Determination (IOD) using N-Gooding's method.
+    """Perform Initial Orbit Determination (IOD) per arc: Gooding fit, then a dynamic refinement.
+
+    Each arc gets a two-range Gooding solution and, optionally, a patched-Lambert state. Every
+    candidate is then refined with tudat against the arc's pixels, under the refinement dynamics
+    (point mass, J2 guess and, optionally, an estimated spherical harmonic field with a Kaula a
+    priori). The refinement with the lowest pixel RMS is kept.
+
+    The growing refinement window exists because a start a few metres off can sit hundreds of
+    pixels off by the end of a long low arc. There the first full-arc Gauss-Newton step overshoots
+    into a wrong basin, while the early observations stay in the linear regime.
+
+    `assume_surface_departure` is a physical root selection, not a numerical one: a probe that
+    first appears projected on the disc must have just left the surface. It removes a degree of
+    freedom that the angles alone constrain weakly. Only the first anchor is pinned, since the last
+    one falls wherever the Gooding window ends. Restricting it to the first detection keeps later
+    arcs (time-gap splits, or a second observer acquiring the probe mid-flight) from being pinned
+    to a surface they never touched.
+
+    With `use_triangulated_endpoints`, a triangulated endpoint weaker than `maximum_depth_sigma` is
+    estimated as a range instead, with the triangulation kept as a prior on it. Gooding is refitted
+    with that prior, weighted against the fit's own pixel RMS, from both its best ranges and the
+    triangulated ones.
+
+    `seed_from_previous_arc` exists because a later arc starts mid-flight, so the surface
+    intersection is a poor seed for it, and its own angles fix the range only weakly. The surface
+    seed is still solved and the lower pixel RMS kept (among solutions inside `maximum_radius`),
+    since the prediction can be far off after a long gap.
+
+    `surface_radial_sigma` keeps refined starts out of the body. The Gooding and patched-Lambert
+    starts are clamped by the near-side range limit, but the refinement has no surface constraint,
+    and the pixels cannot tell a surface launch from a deeper one along the same line of sight.
+    Each candidate is refined free first. Only if that start ends inside `surface_radius` is it
+    refined again, from the free result moved back along the arc's first line of sight to its
+    near-side intersection with `surface_radius`, keeping the free velocity. If the line misses
+    the body, or that refinement fails (a velocity fitted for a deep start can carry the moved
+    start behind the camera), the original candidate is used instead. The held refinement adds a
+    rank-one block r r^T / sigma^2 (r the restart's radial unit vector) to the a priori of the
+    start position in every refinement window and in the final refinement. The held result
+    replaces the free one; the free one stays only if both held refinements fail. tudat's a priori
+    has no pull-back term, so the block damps radial steps rather than pulling towards a radius:
+    the start stays near the surface. No launch altitude is assumed.
 
     Args:
         observation_manager: Manager wrapping the simulated observations. Its arcs
             (`arc_dict`) define which observation sets are solved together; each arc is
             solved independently, Gooding fit then refinement, in start-time order.
         bodies: System of bodies containing the observers (with cameras and rotation
-            models) used to derive line-of-sight vectors
-        gravitational_parameter: Gravitational parameter of the central body
-        surface_radius: Radius of the central body's surface, used both to seed the
-            initial Gooding range guesses and as the reference radius for the
-            spherical harmonic gravity field in the refinement phase
-        maximum_gooding_duration: Upper bound [s] on the Gooding window, measured from the
-            arc's first observation (default 3600). The Gooding/Lambert fit assumes a
-            Keplerian orbit, so keep this short enough that perturbations stay negligible.
-            Only a cap: an arc ending before the bound keeps its own end.
-        maximum_refinement_duration: Upper bound [s] on the refinement arc, measured from
-            its first observation. None (default) uses the whole arc. Only a cap: an arc
-            ending before the bound keeps its own end.
-        initial_refinement_window: If set, each candidate is first refined on only this many
-            seconds [s] of the arc, then on a window doubled each time, each fit starting from
-            the previous state, before the full refinement arc. A start a few metres off can
-            sit hundreds of pixels off by the end of a long low arc, where the first full-arc
-            Gauss-Newton step overshoots into a wrong basin; the early observations stay in
-            the linear regime. None (default) refines on the full arc directly.
-        maximum_radius: Radius [m] of the sphere around the central body that the probes
-            can reach (e.g. from the launch speed cap, see
-            `get_maximum_reachable_radius`). A two-range Gooding solution with an anchor
-            outside it is rejected in favour of another seed's, unless no seed lands inside.
-            None (default) accepts any.
+            models) used to derive line-of-sight vectors.
+        gravitational_parameter: Gravitational parameter of the central body [m^3/s^2].
+        surface_radius: Radius of the central body's surface [m], used to seed the Gooding
+            ranges, as the reference radius of the refinement's spherical harmonic field, and
+            for the occlusion penalty and the radial hold.
+        initial_guess_J2: Normalised J2 guess for the refinement (default -0.02). The only
+            coefficient with a non-zero guess besides `initial_guess_zonals`; every other one
+            starts at zero, constrained only by its Kaula a priori.
         initial_guess_zonals: Normalised cosine zonal guesses keyed by degree, applied after
             `initial_guess_J2` and overriding it at degree 2. Degrees outside
             [2, maximum_degree_to_estimate] are ignored. None (default) leaves only J2 pre-set.
-        initial_guess_J2: Initial guess for the central body's J2 coefficient used in
-            the final refinement estimation (default -0.02). J2 is the *only*
-            coefficient given a non-zero initial guess; every other spherical
-            harmonic coefficient starts at zero and is constrained solely by its
-            Kaula-rule a priori covariance.
-        enable_occlusion_penalty: If True, adds a smooth residual penalty when the
-            probe is in the back hemisphere and the observer→probe LOS intersects
-            the asteroid sphere
-        occlusion_penalty_weight: Weight of the occlusion penalty term (in px)
-        estimate_spherical_harmonics: Whether to estimate the central body's
-            spherical harmonic coefficients in the refinement phase, up to
-            `maximum_degree_to_estimate`/`maximum_order_to_estimate`. When False the
-            field is still *modelled* (using `initial_guess_J2` and zeros) but held
-            fixed.
-        maximum_degree_to_estimate: Maximum spherical harmonic degree included in the
-            refinement dynamics and estimated parameter set (default 2)
-        maximum_order_to_estimate: Maximum spherical harmonic order included in the
-            refinement dynamics and estimated parameter set (default 0, i.e. zonal
-            only). Sine coefficients are only estimated when this is >= 1.
-        kaula_K_rms, kaula_alpha_rms, kaula_K_zonal, kaula_alpha_zonal: Kaula's rule
-            constants used to build the a priori covariance of the spherical harmonic
-            coefficients. Defaults are from Hockman et al., 2022 - Gravity Poppers.
+        enable_occlusion_penalty: If True, adds a smooth residual penalty when the probe is in
+            the back hemisphere and the observer-to-probe line of sight crosses the body, or when
+            the probe is inside the body.
+        occlusion_penalty_weight: Weight of the occlusion penalty term [px].
+        maximum_gooding_duration: Upper bound [s] on the Gooding window, measured from the arc's
+            first observation (default 3600). Keep it short enough for a Keplerian orbit to hold.
+            An arc ending before the bound keeps its own end.
+        maximum_refinement_duration: Upper bound [s] on the refinement arc, measured from its
+            first observation. None (default) uses the whole arc.
+        initial_refinement_window: If set, each candidate is first refined on this many seconds
+            [s] of the arc, then on a window doubled each time from the previous state, before
+            the full refinement arc. None (default) refines on the full arc directly.
+        maximum_radius: Radius [m] of the sphere the probes can reach (e.g. from the launch speed
+            cap, see `get_maximum_reachable_radius`). A two-range Gooding solution with an anchor
+            outside it is rejected in favour of another seed's, unless no seed lands inside.
+            None (default) accepts any.
+        estimate_spherical_harmonics: Whether to estimate the central body's spherical harmonic
+            coefficients in the refinement, up to `maximum_degree_to_estimate` and
+            `maximum_order_to_estimate`. When False the field is still modelled (with
+            `initial_guess_J2` and zeros) but held fixed.
+        maximum_degree_to_estimate: Maximum spherical harmonic degree in the refinement dynamics
+            and estimated parameters (default 2).
+        maximum_order_to_estimate: Maximum spherical harmonic order in the refinement dynamics
+            and estimated parameters (default 0, zonal only). Sine coefficients are estimated
+            only when this is >= 1.
+        kaula_K_rms: Kaula rule constant K for the RMS of all coefficients (default from
+            Hockman et al., 2022 - Gravity Poppers).
+        kaula_alpha_rms: Kaula rule exponent alpha for the RMS of all coefficients.
+        kaula_K_zonal: Kaula rule constant K for the zonal coefficients.
+        kaula_alpha_zonal: Kaula rule exponent alpha for the zonal coefficients.
         assume_surface_departure: Fix the first range to the near-side intersection with the
-            body instead of estimating it, for arcs that are a probe's first detection and
-            whose first line of sight crosses the body's disc. A probe that first appears
-            while projected on the disc must have just left the surface, so this is a
-            physical root selection rather than a numerical one, and it removes a degree of
-            freedom that the angles alone constrain weakly. Only the first anchor is treated
-            this way: the last one falls wherever the Gooding window ends, which may be well
-            above the surface. Restricting to the first detection is what keeps later arcs -
-            time-gap splits, or a second observer acquiring the probe mid-flight - from being
-            pinned to a surface they never touched.
-        use_triangulated_endpoints: When two or more observers share the arc's first (or
-            last) epoch, fix that endpoint to the point minimising the summed squared
-            distance to their lines of sight instead of estimating a range. If both ends
-            qualify the Gauss-Newton solve is skipped entirely; if one does, only the free
-            end is optimised. Falls back to the estimated range when the geometry is too
-            weak (see maximum_depth_sigma).
+            body instead of estimating it, for arcs that are a probe's first detection and whose
+            first line of sight crosses the body's disc.
+        use_triangulated_endpoints: When two or more observers share the arc's first (or last)
+            epoch, fix that endpoint to the point closest to their lines of sight instead of
+            estimating a range. With both ends fixed the Gauss-Newton solve is skipped; with one,
+            only the free end is optimised.
         pixel_noise: Measurement noise [px, 1-sigma], one value or one per observer name. Sizes
             the triangulation depth uncertainty and weights the patched-Lambert residuals. Per
             observer, it also weights the Gooding residuals relative to the least noisy camera,
             so the Gooding RMS stays in that camera's pixels.
-        maximum_depth_sigma: Largest tolerated 1-sigma depth uncertainty [m] of a
-            triangulated endpoint. Beyond this the endpoint is estimated as a range, with
-            the triangulation kept as a prior on it: Gooding is refitted with it, weighted
-            against the fit's own pixel RMS, from both its best ranges and the triangulated
-            ones. Only used when use_triangulated_endpoints is True.
+        maximum_depth_sigma: Largest tolerated 1-sigma depth uncertainty [m] of a triangulated
+            endpoint. Only used when `use_triangulated_endpoints` is True.
         surface_departure_over_triangulation: At a first-detection start seen by several
-            observers, prefer the surface-intersection pin over triangulation. Default
-            False, i.e. triangulation (a measurement) wins over the surface assumption.
-        seed_from_previous_arc: For an arc whose probe was already solved in an earlier arc,
-            propagate that solution (with the earlier arc's refinement dynamics) to this
-            arc's first and last observations and use the predicted ranges as Gooding's
-            starting ranges. A later arc starts mid-flight, so the surface intersection is
-            a poor seed for it, and its own angles fix the range only weakly. The surface
-            seed is solved as well and the lower pixel RMS kept (among the solutions inside
-            `maximum_radius`), since the prediction can be far off after a long gap.
+            observers, prefer the surface-intersection pin over triangulation. Default False,
+            i.e. triangulation (a measurement) wins over the surface assumption.
+        seed_from_previous_arc: For an arc whose probe was solved in an earlier arc, propagate
+            that solution (with the earlier arc's refinement dynamics) to this arc's first and
+            last observations and use the predicted ranges as Gooding's starting ranges.
         patched_segment_length: If set, also fit a patched-Lambert state (see
             `patched_lambert_initial_state`) with knots this far apart [s] over the Gooding
-            window. Both it and the two-range Gooding state are refined, and the refinement
-            with the lower pixel RMS is kept. None (default) refines the Gooding state only.
+            window, and refine it alongside the Gooding state. None (default) refines the
+            Gooding state only.
         patched_sigma_dv: 1-sigma velocity jump at a patched-Lambert knot [m/s].
+        surface_radial_sigma: 1-sigma [m] of the radial hold used to refine a candidate again
+            when its free refinement starts inside `surface_radius`. None (default) disables it.
 
     Returns:
         IOD_Result object containing the results of the IOD process.
@@ -1547,94 +1567,152 @@ def IOD_N_Gooding(
         initial_parameters = parameters_to_estimate.parameter_vector
         estimation_output = None
         best_rms = np.inf
-        for candidate_name, candidate_state in candidate_states.items():
+        for candidate_name, initial_candidate_state in candidate_states.items():
             # A non-finite state propagates to NaN and tudat segfaults instead of raising
-            if not np.all(np.isfinite(candidate_state)):
+            if not np.all(np.isfinite(initial_candidate_state)):
                 print(f"Skipping non-finite {candidate_name} state for probe {probe_name}")
                 continue
-            window_end = (
-                np.inf if initial_refinement_window is None
-                else i_time + initial_refinement_window
-            )
-            while window_end < f_time:
-                window_propagator_settings = propagation_setup.propagator.translational(
-                    central_bodies=[central_body_name],
-                    acceleration_models=acceleration_models,
-                    bodies_to_integrate=[probe_name],
-                    initial_states=candidate_state,
-                    initial_time=i_time - 1e-4,
-                    integrator_settings=integrator_settings,
-                    termination_settings=propagation_setup.propagator.time_termination(
-                        window_end
-                    ),
-                    propagator=propagation_setup.propagator.cowell,
+            # Refine free first. If that start ends inside the body, refine again with the radial
+            # hold: from the free result moved back along the first line of sight to the surface,
+            # or, if the line misses the body or that refinement fails, from the candidate itself.
+            # The held result replaces the free one; the free one stays if both held ones fail.
+            free_output = None
+            held_output = None
+            for restart in ("free", "surface", "candidate"):
+                candidate_state = initial_candidate_state
+                radial_hold = np.zeros((6, 6))
+                if restart != "free":
+                    if (surface_radial_sigma is None or free_output is None
+                            or held_output is not None
+                            or np.linalg.norm(free_output.final_parameters[:3]) >= surface_radius):
+                        break
+                    if restart == "surface":
+                        line_dot = initial_position @ initial_line
+                        discriminant = (
+                            line_dot**2 - initial_position @ initial_position + surface_radius**2
+                        )
+                        if discriminant <= 0:
+                            continue
+                        surface_point = initial_position + initial_line * (
+                            -line_dot - np.sqrt(discriminant)
+                        )
+                        candidate_state = np.concatenate(
+                            [surface_point, np.asarray(free_output.final_parameters[3:6])]
+                        )
+                    radial_direction = candidate_state[:3] / np.linalg.norm(candidate_state[:3])
+                    radial_hold[:3, :3] = (
+                        np.outer(radial_direction, radial_direction) / surface_radial_sigma**2
+                    )
+                    print(f"Free refinement from the {candidate_name} state ends inside the body; "
+                          f"refining again with a {surface_radial_sigma} m radial hold from the "
+                          f"{restart}")
+                window_end = (
+                    np.inf if initial_refinement_window is None
+                    else i_time + initial_refinement_window
                 )
-                window_propagator_settings.processing_settings.set_integrated_result = True
-                window_parameters = parameters_setup.create_parameter_set(
-                    parameters_setup.initial_states(window_propagator_settings, bodies_estimation)
-                    + parameter_settings[1:],
-                    bodies_estimation,
-                )
-                window_parameters.parameter_vector = np.concatenate(
+                while window_end < f_time:
+                    window_propagator_settings = propagation_setup.propagator.translational(
+                        central_bodies=[central_body_name],
+                        acceleration_models=acceleration_models,
+                        bodies_to_integrate=[probe_name],
+                        initial_states=candidate_state,
+                        initial_time=i_time - 1e-4,
+                        integrator_settings=integrator_settings,
+                        termination_settings=propagation_setup.propagator.time_termination(
+                            window_end
+                        ),
+                        propagator=propagation_setup.propagator.cowell,
+                    )
+                    window_propagator_settings.processing_settings.set_integrated_result = True
+                    window_parameters = parameters_setup.create_parameter_set(
+                        parameters_setup.initial_states(
+                            window_propagator_settings, bodies_estimation
+                        )
+                        + parameter_settings[1:],
+                        bodies_estimation,
+                    )
+                    window_parameters.parameter_vector = np.concatenate(
+                        [candidate_state, initial_parameters[6:]]
+                    )
+                    window_observations = observation_manager.get_single_arc_observation_collection(
+                        arc
+                    )
+                    window_observations.filter_observations(
+                        observations_processing.observation_filter(
+                            observations_processing.ObservationFilterType.time_bounds_filtering,
+                            float(i_time - eps),
+                            float(window_end + eps),
+                            filter_out=True,
+                            use_opposite_condition=True,
+                        )
+                    )
+                    window_observations.remove_empty_observation_sets()
+                    window_apriori = get_inverse_apriori_covariance_matrix(
+                        window_parameters, inverse_apriori_covariance_per_type
+                    )
+                    window_apriori[:6, :6] += radial_hold
+                    window_input = estimation_analysis.EstimationInput(
+                        window_observations,
+                        convergence_checker=estimation_analysis.estimation_convergence_checker(
+                            maximum_iterations=10,
+                        ),
+                        inverse_apriori_covariance=window_apriori,
+                    )
+                    window_input.define_estimation_settings(
+                        reintegrate_variational_equations=True,
+                        save_state_history_per_iteration=False,
+                    )
+                    try:
+                        window_state = estimation_analysis.Estimator(
+                            bodies_estimation,
+                            window_parameters,
+                            observation_settings,
+                            window_propagator_settings,
+                        ).perform_estimation(window_input).final_parameters[:6]
+                    except RuntimeError as e:
+                        print(
+                            f"Refinement window of {window_end - i_time:.0f} s from the "
+                            f"{candidate_name} state failed for probe {probe_name}: {e}"
+                        )
+                        break
+                    if not np.all(np.isfinite(window_state)):
+                        print(
+                            f"Refinement window of {window_end - i_time:.0f} s from the "
+                            f"{candidate_name} state gave a non-finite state for probe {probe_name}"
+                        )
+                        break
+                    candidate_state = window_state
+                    window_end = i_time + 2 * (window_end - i_time)
+                parameters_to_estimate.parameter_vector = np.concatenate(
                     [candidate_state, initial_parameters[6:]]
                 )
-                window_observations = observation_manager.get_single_arc_observation_collection(
-                    arc
-                )
-                window_observations.filter_observations(
-                    observations_processing.observation_filter(
-                        observations_processing.ObservationFilterType.time_bounds_filtering,
-                        float(i_time - eps),
-                        float(window_end + eps),
-                        filter_out=True,
-                        use_opposite_condition=True,
+                candidate_input = estimation_input
+                if radial_hold.any():
+                    candidate_apriori = inverse_apriori_covariance.copy()
+                    candidate_apriori[:6, :6] += radial_hold
+                    candidate_input = estimation_analysis.EstimationInput(
+                        probe_observations,
+                        convergence_checker=convergence_checker,
+                        inverse_apriori_covariance=candidate_apriori,
                     )
-                )
-                window_observations.remove_empty_observation_sets()
-                window_input = estimation_analysis.EstimationInput(
-                    window_observations,
-                    convergence_checker=estimation_analysis.estimation_convergence_checker(
-                        maximum_iterations=10,
-                    ),
-                    inverse_apriori_covariance=get_inverse_apriori_covariance_matrix(
-                        window_parameters, inverse_apriori_covariance_per_type
-                    ),
-                )
-                window_input.define_estimation_settings(
-                    reintegrate_variational_equations=True,
-                    save_state_history_per_iteration=False,
-                )
+                    candidate_input.define_estimation_settings(
+                        reintegrate_variational_equations=True,
+                        save_state_history_per_iteration=False,
+                    )
                 try:
-                    window_state = estimation_analysis.Estimator(
-                        bodies_estimation,
-                        window_parameters,
-                        observation_settings,
-                        window_propagator_settings,
-                    ).perform_estimation(window_input).final_parameters[:6]
+                    attempt_output = estimator.perform_estimation(candidate_input)
                 except RuntimeError as e:
                     print(
-                        f"Refinement window of {window_end - i_time:.0f} s from the "
-                        f"{candidate_name} state failed for probe {probe_name}: {e}"
+                        f"Refined estimation from the {candidate_name} state ({restart} start) "
+                        f"failed for probe {probe_name} at time {i_time}: {e}"
                     )
-                    break
-                if not np.all(np.isfinite(window_state)):
-                    print(
-                        f"Refinement window of {window_end - i_time:.0f} s from the "
-                        f"{candidate_name} state gave a non-finite state for probe {probe_name}"
-                    )
-                    break
-                candidate_state = window_state
-                window_end = i_time + 2 * (window_end - i_time)
-            parameters_to_estimate.parameter_vector = np.concatenate(
-                [candidate_state, initial_parameters[6:]]
-            )
-            try:
-                candidate_output = estimator.perform_estimation(estimation_input)
-            except RuntimeError as e:
-                print(
-                    f"Refined estimation from the {candidate_name} state failed for probe "
-                    f"{probe_name} at time {i_time}: {e}"
-                )
+                    continue
+                if restart == "free":
+                    free_output = attempt_output
+                else:
+                    held_output = attempt_output
+            candidate_output = held_output if held_output is not None else free_output
+            if candidate_output is None:
                 continue
             candidate_rms = np.sqrt(np.mean(np.asarray(candidate_output.final_residuals) ** 2))
             print(f"Refinement from the {candidate_name} state: {candidate_rms:.4f} px RMS")

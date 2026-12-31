@@ -1,11 +1,13 @@
 """ Case study Bennu 01 - single case, with the full diagnostic plot set."""
 import argparse
 import ctypes
+import csv
 import sys
 from pathlib import Path
 from time import time
 
 import numpy as np
+import yaml  # type: ignore[import-untyped]
 from scipy.stats import shapiro  # type: ignore[import-untyped]
 from tudatpy.astro.element_conversion import (
     cartesian_to_keplerian,
@@ -84,7 +86,7 @@ libc.mallopt(-1, 512 * 1024 * 1024)   # M_TRIM_THRESHOLD
 arg_parser = argparse.ArgumentParser()
 arg_parser.add_argument("-o", "--output_dir")
 parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
-argument_ditc = {key: value for key, value in vars(parsed_args).items() if value is not None}
+argument_dict = {key: value for key, value in vars(parsed_args).items() if value is not None}
 
 start_time = time()
 
@@ -133,8 +135,8 @@ SRP_REFERENCE_AREA = np.pi * 0.03**2 # m^2
 TARGET_MASS = 0.2 # kg
 
 # Case geometry
-N_OBSERVERS = 2
-N_TARGETS = 150
+N_OBSERVERS = 1
+N_TARGETS = 200
 TIME_BETWEEN_TARGETS = 150.111111 # seconds
 TARGET_LAUNCH_ALTITUDE = 5 # m
 TARGET_MAXIMUM_LAUNCH_SPEED = 0.9 # fraction of the escape velocity at the surface
@@ -198,16 +200,17 @@ IOD_RESIDUAL_LIMIT = 3
 IOD_PATCHED_SEGMENT_LENGTH = 500.0 # seconds, None refines the two-range Gooding state only
 IOD_INITIAL_REFINEMENT_WINDOW = 2000
 IOD_PATCHED_SIGMA_DV = 1e-4 # m/s
+IOD_SURFACE_RADIAL_SIGMA = 1.0 # m, radial hold when the refined start ends inside the body
 
 # Phase - I
 MAX_RESIDUAL_MAGNITUDE = 25.0 # px
-PHASE_I_TRIES = 1
-PHASE_I_MAX_ITERATIONS = 5
+PHASE_I_TRIES = 2
+PHASE_I_MAX_ITERATIONS = 15
 PHASE_I_MAX_FAILS = 3
 PHASE_I_FAIL_ITERATIONS = 4
 
 # Phase - II
-PHASE_II_MAX_ITERATIONS = 10
+PHASE_II_MAX_ITERATIONS = 15
 
 # Phase - III, re-admitting removed arcs from their final range-scan states
 PHASE_III = False
@@ -219,11 +222,11 @@ PHASE_III_SKIP_ILL_CONDITIONED_ARCS = True
 TRUE_TO_FORMAL_ERROR_RATIO_THRESHOLD = 10.0
 RESIDUAL_STD_THRESHOLD = 0.2 # px
 USE_KAULA_PRIORI_FOR_SNR = False
-if "output_dir" in argument_ditc:
-    CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
+if "output_dir" in argument_dict:
+    CASE_STUDY_OUTPUT = Path(argument_dict["output_dir"])
 else:
     CASE_STUDY_OUTPUT = (
-        OUTPUT_DIR / ("Bennu_01_single_case_" + str(SEED) + "_" + str(GRAVITY_FIELD_SEED))
+        OUTPUT_DIR / "Bennu_01" / ("Bennu_01_single_case_" + str(SEED) + "_" + str(GRAVITY_FIELD_SEED))
     )
 CASE_STUDY_OUTPUT.mkdir(parents=True, exist_ok=True)
 
@@ -479,6 +482,7 @@ for target, target_initial_state in zip(target_list, get_rnd_surface_initial_sta
     flight_path_angle_range=(30, 90), # degrees
     seed=SEED+2,
     first_obs_visible=True,
+    visible_to_first_observer_only=True,
     sensor_size=[camera["sensor_size"] for camera in camera_per_observer.values()],
     list_of_observers=[bodies.get(observer) for observer in observer_list],
     initial_times=list(target_initial_times.values()),
@@ -769,6 +773,7 @@ if IOD_RUN:
         patched_segment_length = IOD_PATCHED_SEGMENT_LENGTH,
         patched_sigma_dv = IOD_PATCHED_SIGMA_DV,
         initial_refinement_window=IOD_INITIAL_REFINEMENT_WINDOW,
+        surface_radial_sigma=IOD_SURFACE_RADIAL_SIGMA,
     )
 
     IOD_errors_per_arc = {
@@ -787,6 +792,16 @@ if IOD_RUN:
         arc_id: (np.linalg.norm(error[:3]), np.linalg.norm(error[3:]))
         for arc_id, error in IOD_N_Gooding_errors_per_arc.items()
     }
+
+# IOD errors per arc written to CSV (Claude, 2026-12-06)
+if IOD_RUN:
+    with open(CASE_STUDY_OUTPUT / "iod_errors_per_arc.csv", "w") as iod_file:
+        iod_file.write("arc,iod_position_error,iod_velocity_error,iod_residual_std\n")
+        for arc_id, (position_error, velocity_error) in IOD_errors_per_arc_mags.items():
+            residual_std = IOD_results.residuals_std_per_arc.get(arc_id, float("nan"))
+            iod_file.write(
+                f'"{arc_id}",{position_error:.6g},{velocity_error:.6g},{residual_std:.6g}\n'
+            )
 
 # %%
 # IOD errors orbit data
@@ -1887,6 +1902,35 @@ if SIMULATE_ESTIMATION:
     for arc_id in arcs_to_remove_next_run:
         print(f"    '{arc_id}',")
 
+    # The same arcs as a removal file: ambiguous or failed arcs with the IOD stability ones, arcs
+    # with a high chi-squared with the high residual ones, on top of this run's manual lists
+    # (Claude, 2026-12-06)
+    with open(CASE_STUDY_OUTPUT / "arcs_to_remove_next_run.yaml", "w") as removal_file:
+        yaml.safe_dump({
+            "corr": sorted(set(ARCS_TO_REMOVE_CORR)),
+            "iod_stab": sorted(
+                set(ARCS_TO_REMOVE_IOD_STAB)
+                | set(final_range_scan.ambiguous_arcs) | set(final_range_scan.failed_arcs)
+            ),
+            "high_res": sorted(set(ARCS_TO_REMOVE_HIGH_RES) | set(arcs_with_large_chi)),
+        }, removal_file)
+
+    # Final fit per arc, also of the removed arcs (the fit covers every arc), with the reason each
+    # arc is flagged (Claude, 2026-12-06)
+    with open(CASE_STUDY_OUTPUT / "final_fit_per_arc.csv", "w") as final_fit_file:
+        final_fit_file.write(
+            "arc,kept,position_error,velocity_error,chi_squared_per_residual,ambiguous,failed,"
+            "high_chi_squared\n"
+        )
+        for arc_id, (position_error, velocity_error) in final_post_fit_errors_mags.items():
+            final_fit_file.write(
+                f'"{arc_id}",{arc_id in optical_observations_manager.arc_dict},'
+                f"{position_error:.6g},{velocity_error:.6g},"
+                f"{final_range_scan.chi_squared_per_residual.get(arc_id, float('nan')):.6g},"
+                f"{arc_id in final_range_scan.ambiguous_arcs},"
+                f"{arc_id in final_range_scan.failed_arcs},{arc_id in arcs_with_large_chi}\n"
+            )
+
 # %%
 # Plot final estimation error coefficient, scaled as the IOD one
 if SIMULATE_ESTIMATION:
@@ -2215,6 +2259,12 @@ if SIMULATE_ESTIMATION:
             "Phase I": phase_i_errors_per_arc_mags,
             "Phase II": true_errors_per_arc_mags,
             "Final fit": final_post_fit_errors_mags,
+            # The final fit covers every arc, also the removed ones (Claude, 2026-12-06)
+            "Final fit (kept arcs)": {
+                arc_id: final_post_fit_errors_mags[arc_id]
+                for arc_id in optical_observations_manager.arc_dict
+                if arc_id in final_post_fit_errors_mags
+            },
             **({
                 "Phase III": phase_iii_errors_per_arc_mags,
                 "Phase III (Phase II arcs)": {
@@ -2238,6 +2288,60 @@ if SIMULATE_ESTIMATION:
         label="tab: arc initial state errors per estimation stage",
     )
 
+
+# %%
+# Estimation performance written to CSV files, to compare runs (Claude, 2026-12-06)
+if SIMULATE_ESTIMATION:
+    harmonic_block_est = estimation_indices.harmonic_blocks[SMALL_BODY_NAME]
+    harmonic_block_cov = covariance_indices.harmonic_blocks[SMALL_BODY_NAME]
+    signal_values = get_snr_signal_values(harmonic_block_est, truth_parameters)
+    with open(CASE_STUDY_OUTPUT / "gravity_field_performance.csv", "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow([
+            "coefficient", "degree", "order", "signal", "true_error", "formal_error",
+            "formal_SNR", "true_SNR", "true_to_formal",
+        ])
+        for kind, degree, order in sorted(
+            harmonic_block_est.index_per_coefficient,
+            key=lambda key: (key[1], key[2], key[0] == "sine"),
+        ):
+            index = harmonic_block_est.index_per_coefficient[(kind, degree, order)]
+            cov_index = harmonic_block_cov.index_per_coefficient[(kind, degree, order)]
+            signal = abs(signal_values[index])
+            true_error = abs(true_errors[index])
+            formal_error = abs(formal_errors_covariance_analysis[cov_index])
+            writer.writerow([
+                f"{'C' if kind == 'cosine' else 'S'}{degree},{order}", degree, order,
+                f"{signal:.8g}", f"{true_error:.8g}", f"{formal_error:.8g}",
+                f"{signal / formal_error:.8g}", f"{signal / true_error:.8g}",
+                f"{true_error / formal_error:.8g}",
+            ])
+
+    with open(CASE_STUDY_OUTPUT / "arc_performance.csv", "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow([
+            "arc", "true_position_error", "true_velocity_error", "formal_position_error",
+            "formal_velocity_error", "true_to_formal_position", "true_to_formal_velocity",
+            "residual_per_arc",
+        ])
+        for arc_id, (position_error, velocity_error) in true_errors_per_arc_mags.items():
+            writer.writerow([
+                arc_id, f"{position_error:.8g}", f"{velocity_error:.8g}",
+                f"{np.linalg.norm(cov_formal_errors_per_arc.get(arc_id, np.full(6, np.nan))[:3]):.8g}",
+                f"{np.linalg.norm(cov_formal_errors_per_arc.get(arc_id, np.full(6, np.nan))[3:]):.8g}",
+                f"{true_to_formal_error_ratio_per_arc[arc_id][0]:.8g}",
+                f"{true_to_formal_error_ratio_per_arc[arc_id][1]:.8g}",
+                f"{res_per_arc_scalar.get(arc_id, np.nan):.8g}",
+            ])
+
+    (CASE_STUDY_OUTPUT / "removed_arcs.txt").write_text("\n".join([
+        f"arcs: {len(optical_observations_manager.full_arc_dict)}, "
+        f"used in the estimation: {len(optical_observations_manager.arc_dict)}",
+        f"removed by conditioning: {sorted(arcs_removed_by_conditioning)}",
+        f"removed by IOD stability: {sorted(set(arcs_removed_by_iod_stability))}",
+        f"manual removals: {ARCS_TO_REMOVE_CORR + ARCS_TO_REMOVE_IOD_STAB + ARCS_TO_REMOVE_HIGH_RES}",
+        f"range-basin scan, to remove next run: {arcs_to_remove_next_run}",
+    ]) + "\n")
 
 # %%
 run_time = time() - start_time

@@ -45,6 +45,8 @@ def fit_arcs_to_field(
         ambiguity_threshold: float = 4.0,
         maximum_iterations: int = 15,
         light_time_buffer: float = 1e-4,
+        arc_end_margin: float = 400.0,
+        arc_end_termination_depth: float = 0.1,
 ) -> ArcRangeScanResult:
     """Refit each arc on its own from several ranges along the line of sight and keep the best.
 
@@ -127,6 +129,31 @@ def fit_arcs_to_field(
         line_of_sight = np.asarray(arc_initial_state[:3]) - observer_position
         line_of_sight /= np.linalg.norm(line_of_sight)
         estimate_srp = target in bodies_to_estimate_srp
+        # Past the last observation, as in create_optical_arcs_propagator
+        termination_settings = propagation_setup.propagator.hybrid_termination(
+            [
+                propagation_setup.propagator.time_termination(arc.arc_end_time + arc_end_margin),
+                propagation_setup.propagator.hybrid_termination(
+                    [
+                        propagation_setup.propagator.time_termination(arc.arc_end_time),
+                        propagation_setup.propagator.dependent_variable_termination(
+                            dependent_variable_settings=(
+                                propagation_setup.dependent_variable.relative_distance(
+                                    central_body, target
+                                )
+                            ),
+                            limit_value=bodies.get(central_body).shape_model.average_radius
+                            * (1.0 - arc_end_termination_depth),
+                            use_as_lower_limit=True,
+                        ),
+                    ],
+                    fulfill_single_condition=False,
+                ),
+            ],
+            fulfill_single_condition=True,
+        ) if arc_end_margin > 0.0 else propagation_setup.propagator.time_termination(
+            arc.arc_end_time
+        )
 
         minima = []
         for shift in range_shifts:
@@ -144,9 +171,7 @@ def fit_arcs_to_field(
                     initial_states=start,
                     initial_time=initial_time,
                     integrator_settings=integrator_settings,
-                    termination_settings=propagation_setup.propagator.time_termination(
-                        arc.arc_end_time
-                    ),
+                    termination_settings=termination_settings,
                     propagator=propagation_setup.propagator.cowell,
                 )
             ])

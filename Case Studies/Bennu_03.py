@@ -27,6 +27,13 @@ from tudatpy.estimation import estimation_analysis, observable_models_setup
 from tudatpy.estimation.observations import observations_processing
 
 from ASGARD import DATA_DIR, INPUT_DIR, OUTPUT_DIR
+from ASGARD.data_processing.case_summaries import (
+    TESSERAL_SECTORAL,
+    ZONAL,
+    Summary,
+    best_per_degree,
+    formal_snr_per_degree,
+)
 from ASGARD.data_processing.data_handling import (
     CaseResults,
     CovarianceRecord,
@@ -35,13 +42,6 @@ from ASGARD.data_processing.data_handling import (
     ParameterIndices,
     get_harmonic_magnitudes_per_degree,
     load_all_spice_kernels,
-)
-from ASGARD.data_processing.case_summaries import (
-    TESSERAL_SECTORAL,
-    ZONAL,
-    Summary,
-    best_per_degree,
-    formal_snr_per_degree,
 )
 from ASGARD.data_processing.plotting import (
     plot_coefficient_SNR_per_case_parameter,
@@ -73,7 +73,7 @@ arg_parser = argparse.ArgumentParser()
 arg_parser.add_argument("-o", "--output_dir")
 arg_parser.add_argument("-c", "--cases_file")
 parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
-argument_ditc = {key: value for key, value in vars(parsed_args).items() if value is not None}
+argument_dict = {key: value for key, value in vars(parsed_args).items() if value is not None}
 
 start_time = time()
 
@@ -154,13 +154,13 @@ LIGHT_TIME_BUFFER = 1e-4 # seconds
 # Plotting
 VERBOSE_PLOTTING = True
 USE_KAULA_PRIORI_FOR_SNR = False
-if "output_dir" in argument_ditc:
-    CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
+if "output_dir" in argument_dict:
+    CASE_STUDY_OUTPUT = Path(argument_dict["output_dir"])
 else:
-    CASE_STUDY_OUTPUT = OUTPUT_DIR / "Bennu_03"
+    CASE_STUDY_OUTPUT = OUTPUT_DIR / "Bennu_03" / "Bennu_03"
 
-if "cases_file" in argument_ditc:
-    CASES_FILE = Path(argument_ditc["cases_file"])
+if "cases_file" in argument_dict:
+    CASES_FILE = Path(argument_dict["cases_file"])
 else:
     CASES_FILE = INPUT_DIR / "Bennu_03_cases.yaml"
 

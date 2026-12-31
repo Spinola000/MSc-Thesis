@@ -1,6 +1,7 @@
 """Dynamic environment analysis with one single-arc propagator per body."""
 
 import argparse
+import dataclasses
 import sys
 from pathlib import Path
 
@@ -15,12 +16,18 @@ from tudatpy.interface import spice
 from ASGARD import DATA_DIR, OUTPUT_DIR
 from ASGARD.data_processing.data_handling import load_all_spice_kernels
 from ASGARD.data_processing.plotting import trajectory_3d, trajectory_3d_no_identification
+from ASGARD.simulation.scenario_bodies import DefaultScenarioBodies, add_scenario_body_settings
 from ASGARD.simulation.simulation_inputs import get_rnd_surface_initial_states
 
 arg_parser = argparse.ArgumentParser()
 arg_parser.add_argument("-o", "--output_dir")
+# Bennu uses its real gravity field (bennu_SH.txt) and IAU_Bennu rotation; Apophis and Ryugu the
+# Kaula draw and rotation of scenario_bodies, with Bennu's lengths and speeds scaled to them
+arg_parser.add_argument(
+    "-b", "--body", choices=[body.value.name for body in DefaultScenarioBodies], default="Bennu"
+)
 parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
-argument_ditc = {key: value for key, value in vars(parsed_args).items() if value is not None}
+argument_dict = {key: value for key, value in vars(parsed_args).items() if value is not None}
 
 # ============================================================================
 # EASILY MODIFIABLE PARAMETERS
@@ -28,10 +35,21 @@ argument_ditc = {key: value for key, value in vars(parsed_args).items() if value
 
 IGNORE_EARTH_GRAVITY_PLOTS = False
 
-small_body_name = "Bennu"
+scenario_body = DefaultScenarioBodies[argument_dict["body"].upper()].value
+small_body_name = scenario_body.name
+# Apophis: gravity field of the radar shape model at the enclosing-sphere radius R_B, which replaces
+# the reference radius (launch sphere, shape, scaling), as in the Apophis case studies
+APOPHIS_SPHERICAL_HARMONIC_FILE = DATA_DIR / "Apophis_SH_v233s7_deg20.txt"
+if small_body_name == "Apophis":
+    scenario_body = dataclasses.replace(
+        scenario_body,
+        reference_radius=float(np.loadtxt(APOPHIS_SPHERICAL_HARMONIC_FILE, max_rows=1)[1]),
+    )
 global_frame_origin = small_body_name
 global_frame_orientation = "J2000"
-gravitational_parameter = 4.89044967462
+gravitational_parameter = (
+    4.89044967462 if small_body_name == "Bennu" else scenario_body.gravitational_parameter
+)
 
 number_of_random_probes = 100
 time_separation_between_probes = 150.1111111  # s
@@ -64,10 +82,13 @@ spherical_harmonics_to_measure = [
     (3, 3), # C33 and S33 term
 ]
 
-if "output_dir" in argument_ditc:
-    CASE_STUDY_OUTPUT = Path(argument_ditc["output_dir"])
+if "output_dir" in argument_dict:
+    CASE_STUDY_OUTPUT = Path(argument_dict["output_dir"])
 else:
-    CASE_STUDY_OUTPUT = OUTPUT_DIR / ("dynamic_environment_analysis_" + str(probe_random_seed))
+    CASE_STUDY_OUTPUT = OUTPUT_DIR / "Numerical_Analysis" / (
+        "dynamic_environment_analysis_" + str(probe_random_seed)
+        + ("" if small_body_name == "Bennu" else "_" + small_body_name)
+    )
 CASE_STUDY_OUTPUT.mkdir(parents=True, exist_ok=True)
 
 # ============================================================================
@@ -76,11 +97,11 @@ CASE_STUDY_OUTPUT.mkdir(parents=True, exist_ok=True)
 
 load_all_spice_kernels()
 
-surface_radius = spice.get_average_radius(small_body_name) + 30.0
+surface_radius = (spice.get_average_radius("Bennu") + 30.0) * scenario_body.length_scale
 
 observer_name = "Observer"
 observer_initial_state = keplerian_to_cartesian_elementwise(
-    semi_major_axis=4000.0,
+    semi_major_axis=4000.0 * scenario_body.length_scale,
     eccentricity=0.1,
     inclination=np.deg2rad(62.0),
     argument_of_periapsis=np.deg2rad(97.15),
@@ -106,9 +127,9 @@ probe_initial_states = {
             surface_radius=surface_radius,
             latitude_range=(-90.0, 90.0),
             longitude_range=(-180.0, 180.0),
-            speed_mean=0.06,
-            speed_std=0.04,
-            speed_min=0.02,
+            speed_mean=0.06 * scenario_body.speed_scale,
+            speed_std=0.04 * scenario_body.speed_scale,
+            speed_min=0.02 * scenario_body.speed_scale,
             flight_path_angle_range=(30.0, 90.0),
             seed=probe_random_seed,
         ),
@@ -150,26 +171,47 @@ body_settings = environment_setup.get_default_body_settings(
     global_frame_orientation,
 )
 
-body_settings.add_empty_settings(small_body_name)
-small_body_settings = body_settings.get(small_body_name)
-small_body_settings.ephemeris_settings = environment_setup.ephemeris.direct_spice(
-    frame_orientation=global_frame_orientation
-)
-small_body_settings.rotation_model_settings = environment_setup.rotation_model.simple_from_spice(
-    global_frame_orientation,
-    small_body_name,
-    "IAU_Bennu",
-    t_init,
-)
-small_body_settings.shape_settings = environment_setup.shape.spherical(surface_radius)
-small_body_settings.gravity_field_settings = (
-    environment_setup.gravity_field.from_file_spherical_harmonic(
-        str(DATA_DIR / "bennu_SH.txt"),
+if small_body_name == "Bennu":
+    body_settings.add_empty_settings(small_body_name)
+    small_body_settings = body_settings.get(small_body_name)
+    small_body_settings.ephemeris_settings = environment_setup.ephemeris.direct_spice(
+        frame_orientation=global_frame_orientation
+    )
+    small_body_settings.rotation_model_settings = environment_setup.rotation_model.simple_from_spice(
+        global_frame_orientation,
+        small_body_name,
+        "IAU_Bennu",
+        t_init,
+    )
+    small_body_settings.shape_settings = environment_setup.shape.spherical(surface_radius)
+    small_body_settings.gravity_field_settings = (
+        environment_setup.gravity_field.from_file_spherical_harmonic(
+            str(DATA_DIR / "bennu_SH.txt"),
+            gravity_field_degree,
+            gravity_field_order,
+            small_body_name,
+        )
+    )
+else:
+    add_scenario_body_settings(
+        body_settings,
+        scenario_body,
+        t_init,
         gravity_field_degree,
         gravity_field_order,
-        small_body_name,
+        2003,
+        global_frame_orientation=global_frame_orientation,
     )
-)
+    if small_body_name == "Apophis":
+        body_settings.get(small_body_name).gravity_field_settings = (
+            environment_setup.gravity_field.from_file_spherical_harmonic(
+                str(APOPHIS_SPHERICAL_HARMONIC_FILE), gravity_field_degree,
+                gravity_field_order, small_body_name,
+            )
+        )
+    body_settings.get(small_body_name).shape_settings = environment_setup.shape.spherical(
+        surface_radius
+    )
 
 def create_probe_termination_settings(probe_name: str):
     return propagation_setup.propagator.hybrid_termination(
@@ -478,6 +520,33 @@ acceleration_history_per_probe = {
     probe_name: get_accelerations_dict(simulator, spherical_harmonics_to_measure)
     for probe_name, simulator in probe_simulators.items()
 }
+
+summary_lines = [
+    f"{small_body_name}: observer a {4000.0 * scenario_body.length_scale:.0f} m, {number_of_random_probes} "
+    f"probes launched at {0.06 * scenario_body.speed_scale:.4f} +- {0.04 * scenario_body.speed_scale:.4f} m/s "
+    f"from {surface_radius:.1f} m",
+    "body | acceleration | median magnitude m/s^2 | max magnitude m/s^2 | median ratio to point mass",
+]
+for label, histories in (
+    ("observer", [acceleration_history_per_body[observer_name]]),
+    ("probes", list(acceleration_history_per_probe.values())),
+):
+    for acceleration_name in histories[0]:
+        if acceleration_name == "Times":
+            continue
+        magnitudes = np.concatenate([
+            np.linalg.norm(history[acceleration_name], axis=1) for history in histories
+        ])
+        ratios = magnitudes / np.concatenate([
+            np.linalg.norm(history["Point-mass gravity"], axis=1) for history in histories
+        ])
+        nonzero = magnitudes > 0 # radiation pressure is zero in eclipse
+        summary_lines.append(
+            f"{label} | {acceleration_name} | {np.median(magnitudes[nonzero]):.3e} | "
+            f"{magnitudes.max():.3e} | {np.median(ratios[nonzero]):.3e}"
+        )
+(CASE_STUDY_OUTPUT / "summary.txt").write_text("\n".join(summary_lines) + "\n")
+print("\n".join(summary_lines))
 
 observer_acceleration_fig, observer_acceleration_ax = plot_acceleration_magnitudes(
     acceleration_history_per_body[observer_name],

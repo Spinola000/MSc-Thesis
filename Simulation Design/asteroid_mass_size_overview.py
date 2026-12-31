@@ -11,9 +11,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+plt.rcParams.update({"font.size": 10, "axes.titlesize": 10, "axes.labelsize": 10,
+                     "xtick.labelsize": 9, "ytick.labelsize": 9,
+                     "svg.fonttype": "path"})
+
 ROOT = Path(__file__).resolve().parents[1]
 DATA_FILE = ROOT / "data" / "carry_2012_density_table.csv"
-OUTPUT_DIR = ROOT / "output" / "asteroid_mass_size_overview"
+OUTPUT_DIR = ROOT / "output" / "Numerical_Analysis" / "asteroid_mass_size_overview"
 
 STUDIED_TARGETS = ["Bennu", "Apophis", "Ryugu"]
 
@@ -55,7 +59,7 @@ MISSION_TARGETS = [
     # Shepard et al. (2021): diameter 222 km; Siltala & Granvik (2021): 1.117e-11 solar masses
     ("Psyche", "Psyche", 222.0, 1.117e-11 * 1.98847e30, False),
     # Brozovic et al. (2018): diameter 340 m; GM 3 m^3/s^2 as assumed by Pedros-Faura et al. (2024)
-    ("Apophis", "OSIRIS-APEX, RAMSES", 0.34, 3.0 / 6.6743e-11, False),
+    ("Apophis", "OSIRIS-APEX,\nRAMSES", 0.34, 3.0 / 6.6743e-11, False),
 ]
 
 
@@ -90,14 +94,14 @@ def main():
     population = pd.read_csv(DATA_FILE)
     population = population[population["rank"] != "X"]
 
-    fig, (ax_all, ax_zoom) = plt.subplots(1, 2, figsize=(14, 6.5))
+    fig, (ax_all, ax_zoom) = plt.subplots(1, 2, figsize=(8, 5.0))
 
     ax_all.scatter(population["diameter_km"], population["mass_kg"], s=10, color="0.75",
                    zorder=2, label=f"Carry (2012), {len(population)} bodies")
     plot_density_lines(ax_all, (0.1, 3000.0), labelled=False)
     plot_targets(ax_all, {
         "Eros": (6, -10), "Lutetia": (6, -10), "67P": (6, -10), "Vesta": (-48, -2),
-        "Ceres": (6, -22), "Psyche": (6, -14), "Itokawa": (-20, 10), "Didymos": (6, -10),
+        "Ceres": (-40, 8), "Psyche": (6, -14), "Itokawa": (6, -14), "Didymos": (6, -6),
     })
     ax_all.set_xlim(0.1, 3000.0)
     ax_all.set_ylim(1e9, 1e22)
@@ -106,7 +110,7 @@ def main():
     ax_zoom.scatter(population["diameter_km"], population["mass_kg"], s=10, color="0.75", zorder=2)
     plot_density_lines(ax_zoom, (0.15, 1.5))
     plot_targets(ax_zoom, {
-        "Itokawa": (-62, -22), "Apophis": (8, -6), "Bennu": (8, -10),
+        "Itokawa": (8, -16), "Apophis": (-66, 4), "Bennu": (8, -10),
         "Didymos": (-40, 10), "Ryugu": (8, -12),
     })
     ax_zoom.set_xlim(0.15, 1.5)
@@ -125,9 +129,9 @@ def main():
     ax_all.plot([], [], "o", markerfacecolor="white", markeredgecolor="tab:blue",
                 label="Mission target, ground-based estimate")
     ax_all.plot([], [], "*", color="tab:blue", markersize=11, label="Studied in this thesis")
-    ax_all.legend(loc="upper left", fontsize=9)
+    fig.legend(loc="lower center", ncol=2, fontsize=8, frameon=False)
 
-    fig.tight_layout()
+    fig.tight_layout(rect=(0, 0.09, 1, 1))
     fig.savefig(OUTPUT_DIR / "asteroid_mass_size.svg")
     fig.savefig(OUTPUT_DIR / "asteroid_mass_size.png", dpi=150)
 

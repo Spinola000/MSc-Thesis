@@ -1,5 +1,5 @@
 # Copy of Bennu_04_cases_observation_median.yaml (Claude, 2026-11-20) with the main observer also
-# observing the secondaries (main_observes_secondaries: true). Compare with output/Bennu_04_observation_median.
+# observing the secondaries (main_observes_secondaries: true). Compare with output/Bennu_04/Bennu_04_observation_median.
 # Cases for Case Studies/Bennu_04.py.
 # Set `enabled: false` to keep a case defined but out of the run.
 # The main observer (ASTERIA, a = 4 km) is the same in every case. secondary_semi_major_axis
