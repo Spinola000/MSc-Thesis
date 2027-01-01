@@ -57,6 +57,9 @@ from ASGARD.simulation.simulation_inputs import (
 
 arg_parser = argparse.ArgumentParser()
 arg_parser.add_argument("-o", "--output_dir")
+arg_parser.add_argument("--n_observers", type=int)
+arg_parser.add_argument("--secondary_camera", choices=["primary", "secondary"])
+arg_parser.add_argument("--no_iod_sh_estimation", action="store_true", default=None)
 parsed_args, _unknown_args = arg_parser.parse_known_args(sys.argv[1:])
 argument_dict = {key: value for key, value in vars(parsed_args).items() if value is not None}
 
@@ -97,13 +100,16 @@ SECONDARY_CAMERA = {
     "noise_std": 1.0, # px
 }
 
+# "primary" gives the secondary observers the same camera as the main one
+SECONDARIES_USE_PRIMARY_CAMERA = argument_dict.get("secondary_camera", "secondary") == "primary"
+
 # Optical target properties
 SRP_COEFFICIENT = 1.2
 SRP_REFERENCE_AREA = np.pi * 0.03**2 # m^2
 TARGET_MASS = 0.2 # kg
 
 # Case geometry
-N_OBSERVERS = 2
+N_OBSERVERS = argument_dict.get("n_observers", 2)
 N_TARGETS = 500
 TIME_BETWEEN_TARGETS = 150.111111 # seconds
 TARGET_LAUNCH_ALTITUDE = 5 # m
@@ -133,8 +139,10 @@ LIGHT_TIME_BUFFER = 1e-4 # seconds
 
 # IOD settings
 IOD_INITIAL_GUESS_GRAVITATIONAL_PARAMETER = 3.0 # m^3/s^2
-IOD_MAX_DEGREE_TO_ESTIMATE = 4
-IOD_MAX_ORDER_TO_ESTIMATE = 4
+# Without estimation the refinement keeps point mass + the fixed J2 guess (degree 2, order 0)
+IOD_ESTIMATE_SPHERICAL_HARMONICS = not argument_dict.get("no_iod_sh_estimation", False)
+IOD_MAX_DEGREE_TO_ESTIMATE = 4 if IOD_ESTIMATE_SPHERICAL_HARMONICS else 2
+IOD_MAX_ORDER_TO_ESTIMATE = 4 if IOD_ESTIMATE_SPHERICAL_HARMONICS else 0
 IOD_MAXIMUM_GOODING_DURATION = 1e5 # seconds
 IOD_OCCLUSION_PENALTY_WEIGHT = 1e2
 IOD_OBSERVER_STATE_PERTURBATION = [5, 5, 5, 0.01, 0.01, 0.01] # m and m/s
@@ -237,7 +245,7 @@ small_body_settings.shape_settings = environment_setup.shape.spherical(
 # %%
 # Environment - observers
 camera_per_observer = {
-    observer: PRIMARY_CAMERA if i == 0 else SECONDARY_CAMERA
+    observer: PRIMARY_CAMERA if i == 0 or SECONDARIES_USE_PRIMARY_CAMERA else SECONDARY_CAMERA
     for i, observer in enumerate(observer_list)
 }
 
@@ -579,7 +587,7 @@ IOD_results = IOD_N_Gooding(
     enable_occlusion_penalty = True,
     occlusion_penalty_weight = IOD_OCCLUSION_PENALTY_WEIGHT,
     maximum_gooding_duration = IOD_MAXIMUM_GOODING_DURATION,
-    estimate_spherical_harmonics = True,
+    estimate_spherical_harmonics = IOD_ESTIMATE_SPHERICAL_HARMONICS,
     maximum_degree_to_estimate = IOD_MAX_DEGREE_TO_ESTIMATE,
     maximum_order_to_estimate = IOD_MAX_ORDER_TO_ESTIMATE,
     initial_guess_J2 = J2_GUESS,
@@ -718,12 +726,15 @@ fig.savefig(CASE_STUDY_OUTPUT / "IOD_errors_per_mean_altitude.svg", dpi=300)
 # the sky rather than the disc: the line of sight further from the body centre than its angular
 # radius
 percentage_outside_limb = {}
+observers_per_arc = {}
 for arc_id, arc in optical_observations_manager.full_arc_dict.items():
     outside_limb = []
+    observers_per_arc[arc_id] = set()
     for observation_set in arc.observation_sets:
         receiver = observation_set.link_definition.link_end_id(
             observable_models_setup.links.LinkEndType.receiver
         )
+        observers_per_arc[arc_id].add(receiver.body_name)
         times = np.array([time.to_float() for time in observation_set.observation_times])
         lines_of_sight, _ = pixels_to_inertial_lines_of_sight(
             np.array(observation_set.list_of_observations), times,
@@ -742,20 +753,64 @@ for arc_id, arc in optical_observations_manager.full_arc_dict.items():
         )
     percentage_outside_limb[arc_id] = 100 * np.mean(np.concatenate(outside_limb))
 
-fig, axes = plt.subplots(1, 2, figsize=(14, 6), dpi=150)
+# With several observers the arcs are grouped by which cameras observed them: the main observer
+# carries the primary camera, all the others the secondary camera
 refined_errors_per_arc = errors_per_stage["Refined"]
-for ax, quantity in zip(axes, ("position", "velocity")):
-    ax.scatter(
-        [percentage_outside_limb[arc_id] for arc_id in refined_errors_per_arc],
-        [errors[quantity] for errors in refined_errors_per_arc.values()],
-        color=IOD_STAGES["Refined"]["color"], s=20, alpha=0.7,
+main_observer = observer_list[0]
+if N_OBSERVERS == 1:
+    arc_groups = {"All arcs": (list(refined_errors_per_arc), IOD_STAGES["Refined"]["color"])}
+else:
+    arc_groups = {
+        "Seen by main and secondary": ([
+            arc_id for arc_id in refined_errors_per_arc
+            if main_observer in observers_per_arc[arc_id] and len(observers_per_arc[arc_id]) > 1
+        ], "tab:green"),
+        "Seen by main only": ([
+            arc_id for arc_id in refined_errors_per_arc
+            if observers_per_arc[arc_id] == {main_observer}
+        ], "tab:blue"),
+        "Seen by secondary only": ([
+            arc_id for arc_id in refined_errors_per_arc
+            if main_observer not in observers_per_arc[arc_id]
+        ], "tab:red"),
+    }
+
+visibility_statistics_lines = []
+for group_name, (arc_ids, _) in arc_groups.items():
+    position_errors = [refined_errors_per_arc[arc_id]["position"] for arc_id in arc_ids]
+    velocity_errors = [refined_errors_per_arc[arc_id]["velocity"] for arc_id in arc_ids]
+    sky_percentages = [percentage_outside_limb[arc_id] for arc_id in arc_ids]
+    if len(arc_ids) == 0:
+        visibility_statistics_lines.append(f"{group_name}: 0 arcs")
+        continue
+    visibility_statistics_lines.append(
+        f"{group_name}: {len(arc_ids)} arcs, refined position error median "
+        f"{np.median(position_errors):.2f} m / p95 {np.percentile(position_errors, 95):.2f} m / "
+        f"max {np.max(position_errors):.2f} m, refined velocity error median "
+        f"{1e3*np.median(velocity_errors):.2f} mm/s / max {1e3*np.max(velocity_errors):.2f} mm/s, "
+        f"median share against the sky {np.median(sky_percentages):.1f} %, arcs above 40 m: "
+        f"{int(np.sum(np.array(position_errors) > 40))}"
     )
+print("\n".join(visibility_statistics_lines))
+with open(CASE_STUDY_OUTPUT / "IOD_errors_per_observer_visibility.txt", "w") as statistics_file:
+    statistics_file.write("\n".join(visibility_statistics_lines) + "\n")
+
+fig, axes = plt.subplots(1, 2, figsize=(14, 6), dpi=150)
+for ax, quantity in zip(axes, ("position", "velocity")):
+    for group_name, (arc_ids, color) in arc_groups.items():
+        ax.scatter(
+            [percentage_outside_limb[arc_id] for arc_id in arc_ids],
+            [refined_errors_per_arc[arc_id][quantity] for arc_id in arc_ids],
+            color=color, s=20, alpha=0.7, label=f"{group_name} ({len(arc_ids)})",
+        )
 axes[0].set_ylabel("Position error [m]")
 axes[1].set_ylabel("Velocity error [m/s]")
 for ax in axes:
     ax.set_xlabel("Observations outside the limb, against the sky [%]")
     ax.set_yscale("log")
     ax.grid(True, which="both", alpha=0.3)
+    if N_OBSERVERS > 1:
+        ax.legend(loc="best")
 fig.suptitle(
     "Refined IOD errors at the arc start against the share of the arc seen outside the limb"
 )
